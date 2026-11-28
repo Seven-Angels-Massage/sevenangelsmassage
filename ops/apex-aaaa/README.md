@@ -14,6 +14,24 @@ existing Google Cloud VM are outside its write scope. It does not call the
 Cloudflare API and needs no Cloudflare token. It runs on GitHub's standard
 `ubuntu-24.04` hosted runner in this public repository.
 
+## Where this runs
+
+The DNS controller runs only in GitHub Actions. Scheduled checks and the issue
+control do not push Git commits, deploy to Netlify, or request the Netlify website.
+Netlify publishes `public/` and packages its existing `netlify/functions/`;
+the controller directory and its GitHub workflows are outside both locations.
+
+Netlify's `build.ignore` command skips Git-triggered builds when the complete
+change since its cached build is confined to `ops/apex-aaaa/` and the two
+`apex-aaaa.yml` / `apex-aaaa-checks.yml` workflows. Website, function, and Netlify
+configuration changes still build normally, including changes combined with
+controller edits. Missing comparison history and explicit cache-cleared rebuilds
+also continue normally.
+
+A skipped event may still appear in Netlify's deploy list after initial Git
+processing. This is not a controller execution or a new website deployment.
+Netlify build hooks bypass its ignore command.
+
 ## Decision policy
 
 This implements Nathan's DNS-based policy. Cloudflare Pages is deliberately not
@@ -130,7 +148,7 @@ deploy or configure the Worker.
 
 ### 2. Create a restricted deSEC token
 
-Use a new token named `GitHub apex AAAA controller`. Do not give it permission to
+Use a new token named `SAM apex AAAA controller`. Do not give it permission to
 create domains, delete domains, or manage tokens. Create it with
 `auto_policy: true`, which makes deSEC create a restrictive default policy as part
 of token creation. Then add only the specific apex-AAAA allowance. Its final
