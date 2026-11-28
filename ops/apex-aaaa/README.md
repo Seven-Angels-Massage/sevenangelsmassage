@@ -402,6 +402,15 @@ changes itself. A Google Chat or state-storage failure is recorded separately
 and cannot undo a completed deSEC operation. Missing webhook configuration
 cleanly skips notifications.
 
+Publishing a change to the notifier or its workflow on `main` also retries
+already queued messages. This delivery-only run skips the DNS controller and its
+dependencies, does not read a new DNS result, and cannot create a baseline. It
+preserves each queued event's original timestamp, message, and request ID.
+It can deliver pending messages while the ordinary DNS controller is paused.
+If Google rejects a request, the summary shows only recognized error codes and
+fixed diagnostic labels; the webhook URL, credentials, and raw response are
+never logged.
+
 GitHub retains a tiny, sanitized `apex-aaaa-chat-state-v1` artifact with the last
 observed/delivered state and pending notifications. Successful uploads are
 followed by cleanup that keeps the newest two trusted checkpoints; quiet state
@@ -415,7 +424,9 @@ attempted per run. If a prolonged delivery problem fills that queue, an explicit
 notice identifies discarded older events. This is best-effort delivery,
 not a guarantee that every transient state or infrastructure outage is observed.
 The in-workflow notifier cannot send a message if GitHub never starts a run,
-the runner is lost, or the whole job is globally paused. Normal five-minute
+the runner is lost, or the workflow is disabled. Pausing the DNS controller
+prevents new observations, but a delivery-only retry can send an older queued
+message. Normal five-minute
 sampling and GitHub scheduling delays also apply. The issue's STOP/START
 events still request runs immediately, subject to GitHub's queue.
 

@@ -1,6 +1,11 @@
 name: deSEC apex AAAA controller
 
 on:
+  push:
+    branches: [main]
+    paths:
+      - "ops/apex-aaaa/chat_notify.py"
+      - ".github/workflows/apex-aaaa.yml"
   issues:
     types: [closed, reopened]
   schedule:
@@ -23,7 +28,7 @@ jobs:
       github.repository == 'Seven-Angels-Massage/sevenangelsmassage' &&
       github.event.repository.private == false &&
       (github.event_name != 'issues' || github.event.issue.number == 4) &&
-      (vars.APEX_AAAA_PAUSED != 'true' || (github.event_name == 'issues' && github.event.action == 'closed'))
+      (github.event_name == 'push' || vars.APEX_AAAA_PAUSED != 'true' || (github.event_name == 'issues' && github.event.action == 'closed'))
     permissions:
       contents: read
       issues: read
@@ -51,9 +56,11 @@ jobs:
         with:
           python-version: "3.12"
       - name: Install controller dependencies
+        if: ${{ github.event_name != 'push' }}
         run: python -m pip install --disable-pip-version-check --no-input -r ops/apex-aaaa/requirements.txt
       - name: Observe or apply the AAAA decision
         id: dns
+        if: ${{ github.event_name != 'push' }}
         timeout-minutes: 5
         env:
           PYTHONUNBUFFERED: "1"
@@ -89,7 +96,13 @@ jobs:
           APEX_AAAA_RESULT_PATH: ${{ runner.temp }}/apex-aaaa-result.json
           CONTROLLER_OUTCOME: ${{ steps.dns.outcome }}
           STATE_PATH: ${{ runner.temp }}/apex-aaaa-chat/state.json
-        run: python ops/apex-aaaa/chat_notify.py
+        shell: bash
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" == "push" ]]; then
+            python ops/apex-aaaa/chat_notify.py --retry-pending
+          else
+            python ops/apex-aaaa/chat_notify.py
+          fi
       - name: Save Google Chat notification state
         id: chat_state
         if: ${{ always() && steps.chat.outputs.persist_state == 'true' }}

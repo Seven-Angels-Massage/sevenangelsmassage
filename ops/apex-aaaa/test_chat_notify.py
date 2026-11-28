@@ -305,6 +305,36 @@ class NotificationTests(unittest.TestCase):
 
 
 class TransportTests(unittest.TestCase):
+    def test_400_diagnostics_are_allowlisted_and_do_not_disable_request_id(self):
+        actual = result()
+        event = n.build_event(n.classify(actual, "success"), None, actual, "123", 1, NOW, 0)
+        secret = "SECRET_VALUE_THAT_MUST_NOT_LEAK"
+        response = {"error": {"status": "INVALID_ARGUMENT", "message": "Unknown name requestId: " + HOOK,
+                    "details": [{"@type": "type.googleapis.com/google.rpc.ErrorInfo",
+                                 "reason": "API_KEY_INVALID", "metadata": {"token": secret}},
+                                {"@type": "type.googleapis.com/google.rpc.ErrorInfo", "reason": secret},
+                                {"@type": "type.googleapis.com/google.rpc.BadRequest",
+                                 "fieldViolations": [{"field": "request_id", "description": secret},
+                                                     {"field": secret}]}]}}
+        http = FakeHttp([(400, {}, json.dumps(response).encode())])
+        with self.assertRaises(n.NotificationError) as caught:
+            n.deliver(event, HOOK, http, lambda seconds: self.fail("400 must not retry"))
+        message = str(caught.exception)
+        for allowed in ["HTTP 400", "INVALID_ARGUMENT", "API_KEY_INVALID", "field=requestId", "unknown field indicated"]:
+            self.assertIn(allowed, message)
+        for disallowed in [secret, HOOK, "SECRET_KEY", "SECRET_TOKEN", "https:"]:
+            self.assertNotIn(disallowed, message)
+        self.assertEqual(len(http.calls), 1)
+        self.assertIn("requestId=" + event["id"], http.calls[0][1])
+
+    def test_error_diagnostics_ignore_arbitrary_or_malformed_values(self):
+        for body in [b"SECRET_TOKEN", b"[]", b'{"error":null}',
+                     b'{"error":{"status":"SECRET_TOKEN","message":"SECRET_TOKEN","details":[null,1,{}]}}',
+                     b'{"error":{"status":[],"details":{}}}']:
+            with self.subTest(body=body):
+                self.assertEqual(n.chat_error_detail(body), "")
+        self.assertEqual(n.chat_error_detail(b'{"status":"FAILED_PRECONDITION"}'), "FAILED_PRECONDITION")
+
     def test_malformed_or_wrong_space_acknowledgment_is_not_delivery(self):
         actual = result()
         event = n.build_event(n.classify(actual, "success"), None, actual, "123", 1, NOW, 0)

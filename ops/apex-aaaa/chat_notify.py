@@ -27,7 +27,8 @@ ARTIFACT_NAME = "apex-aaaa-chat-state-v1"
 API = "https://api.github.com/repos/" + REPOSITORY
 MAX_BYTES = 262144
 MAX_PENDING = 16
-EVENTS = {"schedule", "issues", "workflow_dispatch"}
+CONTROLLER_EVENTS = {"schedule", "issues", "workflow_dispatch"}
+EVENTS = CONTROLLER_EVENTS | {"push"}
 STATUSES = {"ACTIVE", "STOPPED", "AUTO_WITHDRAWN", "HOLD", "ERROR", "OBSERVE", "UNKNOWN"}
 REASONS = {
     "VERIFIED": "deSEC API state confirmed",
@@ -376,11 +377,76 @@ def webhook_url(value):
         raise NotificationError("Google Chat webhook URL is invalid") from exc
 
 
+def chat_error_detail(body):
+    """Return fixed diagnostic labels only; Google can echo webhook credentials."""
+    try:
+        decoded = decode_json(body)
+    except NotificationError:
+        return ""
+    error = decoded.get("error", decoded) if isinstance(decoded, dict) else None
+    if not isinstance(error, dict):
+        return ""
+    labels = []
+    statuses = {"CANCELLED", "UNKNOWN", "INVALID_ARGUMENT", "DEADLINE_EXCEEDED",
+                "NOT_FOUND", "ALREADY_EXISTS", "PERMISSION_DENIED", "UNAUTHENTICATED",
+                "RESOURCE_EXHAUSTED", "FAILED_PRECONDITION", "ABORTED", "OUT_OF_RANGE",
+                "UNIMPLEMENTED", "INTERNAL", "UNAVAILABLE", "DATA_LOSS"}
+    status = error.get("status")
+    if isinstance(status, str) and status in statuses:
+        labels.append(status)
+    reasons = {"API_KEY_INVALID", "API_KEY_SERVICE_BLOCKED", "API_KEY_IP_ADDRESS_BLOCKED",
+               "API_KEY_HTTP_REFERRER_BLOCKED", "API_KEY_ANDROID_APP_BLOCKED",
+               "API_KEY_IOS_APP_BLOCKED", "API_KEY_NOT_FOUND", "SERVICE_DISABLED",
+               "API_DISABLED", "ACCESS_TOKEN_SCOPE_INSUFFICIENT", "CREDENTIALS_MISSING",
+               "AUTH_TOKEN_INVALID", "AUTH_TOKEN_EXPIRED", "RATE_LIMIT_EXCEEDED"}
+    fields = {"requestId": "requestId", "request_id": "requestId", "text": "text",
+              "message.text": "message.text", "parent": "parent", "key": "key",
+              "token": "token", "message": "message", "messageId": "messageId",
+              "message_id": "messageId", "threadKey": "threadKey", "thread_key": "threadKey"}
+    details = error.get("details", [])
+    if isinstance(details, list):
+        for detail in details[:16]:
+            if not isinstance(detail, dict):
+                continue
+            if detail.get("@type") == "type.googleapis.com/google.rpc.ErrorInfo":
+                reason = detail.get("reason")
+                if isinstance(reason, str) and reason in reasons:
+                    labels.append(reason)
+            if detail.get("@type") == "type.googleapis.com/google.rpc.BadRequest":
+                violations = detail.get("fieldViolations", [])
+                if isinstance(violations, list):
+                    for violation in violations[:16]:
+                        field = violation.get("field") if isinstance(violation, dict) else None
+                        if isinstance(field, str) and field in fields:
+                            labels.append("field=" + fields[field])
+    # Text wording is not an API contract. These labels aid diagnosis only and
+    # never change retry behavior, credentials, or the idempotency request ID.
+    message = error.get("message")
+    if isinstance(message, str):
+        lowered = message.lower()
+        hints = {
+            "API key rejected": ("api key not valid", "invalid api key"),
+            "token rejected": ("invalid token", "token is invalid", "invalid authentication credentials"),
+            "requestId mentioned": ("requestid", "request_id", "request id"),
+            "unknown field indicated": ("unknown name", "cannot find field", "could not be found in request message"),
+            "unsupported operation indicated": ("not supported", "unsupported"),
+            "JSON payload rejected": ("invalid json payload",),
+            "empty message indicated": ("message cannot be empty", "message must not be empty"),
+            "webhook mentioned": ("webhook",),
+            "space mentioned": ("space",),
+        }
+        for label, phrases in hints.items():
+            if any(phrase in lowered for phrase in phrases):
+                labels.append(label)
+    return "; ".join(dict.fromkeys(labels))
+
+
 def deliver(event, webhook, http, sleep=time.sleep):
     parsed, pairs = webhook_url(webhook)
     url = urlunsplit((parsed.scheme, parsed.netloc, parsed.path, urlencode(pairs + [("requestId", event["id"])]), ""))
     payload = json.dumps({"text": event["message"]}, ensure_ascii=False).encode()
     for attempt in range(3):
+        body = b""
         try:
             status, _, body = http.request("POST", url, {"Content-Type": "application/json; charset=UTF-8"}, payload)
         except NotificationError:
@@ -397,7 +463,10 @@ def deliver(event, webhook, http, sleep=time.sleep):
             # A successful HTTP status alone cannot confirm a delivered message.
             status = 0
         if status not in {0, 408, 429, 500, 502, 503, 504} or attempt == 2:
-            raise NotificationError("Google Chat notification delivery failed" + (" (HTTP " + str(status) + ")" if status else ""))
+            detail = chat_error_detail(body) if status else ""
+            raise NotificationError("Google Chat notification delivery failed"
+                                    + (" (HTTP " + str(status) + ")" if status else "")
+                                    + (" [" + detail + "]" if detail else ""))
         sleep(2 ** attempt)
 
 
@@ -523,9 +592,42 @@ def notify(env, github, http, now=None, sleep=time.sleep):
     return 0
 
 
+def retry_pending(env, github, http, now=None, sleep=time.sleep):
+    """Retry frozen messages only. Never read results or create an observation."""
+    now = now or utcnow()
+    saved, _ = github.restore()
+    if saved is None or not saved["pending"]:
+        output(False, env)
+        note("Google Chat: no pending notifications to retry. DNS controller was not run.", env)
+        return 0
+    # The existing remote checkpoint already protects the queue. A local copy
+    # also lets the always-run upload preserve partial progress after a timeout.
+    save_checkpoint(saved, env, now)
+    delivered, problem = 0, None
+    for _ in range(min(len(saved["pending"]), 4)):
+        try:
+            deliver(saved["pending"][0], env["GOOGLE_CHAT_WEBHOOK_URL"], http, sleep)
+        except NotificationError as exc:
+            problem = str(exc)
+            break
+        saved["pending"].pop(0)
+        delivered += 1
+        save_checkpoint(saved, env, now)
+        if saved["pending"]:
+            sleep(1)
+    note("Google Chat delivery-only retry: " + str(delivered) + " notification(s) delivered; "
+         + str(len(saved["pending"])) + " event(s) pending. DNS controller was not run.", env)
+    if problem:
+        note(problem + "; the original notification remains queued for a later retry.", env, True)
+        return 1
+    return 0
+
+
 def main(argv=None, environ=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--prune", action="store_true", help="Remove older trusted checkpoints after a successful upload")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--prune", action="store_true", help="Remove older trusted checkpoints after a successful upload")
+    mode.add_argument("--retry-pending", action="store_true", help="Retry queued messages without observing or changing DNS")
     args = parser.parse_args(argv)
     env = os.environ if environ is None else environ
     try:
@@ -537,6 +639,8 @@ def main(argv=None, environ=None):
                 or env.get("GITHUB_EVENT_NAME") not in EVENTS
                 or env.get("GITHUB_WORKFLOW_REF") != REPOSITORY + "/" + WORKFLOW_PATH + "@refs/heads/main"):
             raise NotificationError("Notification execution is restricted to the trusted main workflow")
+        if not args.prune and (args.retry_pending != (env.get("GITHUB_EVENT_NAME") == "push")):
+            raise NotificationError("Push runs may only retry pending notifications; DNS observations require a controller event")
         if not args.prune:
             webhook_url(env["GOOGLE_CHAT_WEBHOOK_URL"])
         http = Http()
@@ -545,6 +649,8 @@ def main(argv=None, environ=None):
             removed = github.prune()
             note("Notification checkpoint cleanup completed; removed " + str(removed) + " older checkpoint(s).", env)
             return 0
+        if args.retry_pending:
+            return retry_pending(env, github, http)
         return notify(env, github, http)
     except (NotificationError, OSError) as exc:
         safe = str(exc) if isinstance(exc, NotificationError) else "Notification state could not be saved"
