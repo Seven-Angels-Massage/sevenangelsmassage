@@ -101,9 +101,12 @@ python -m pip install -r ops/apex-aaaa/requirements.txt
 python ops/apex-aaaa/controller.py
 ```
 
-The checks workflow runs unit tests and a public DNS observation on the proposed
-changes without receiving any deSEC secret. Its logs and job summary explain the
-observations and proposed action.
+The checks job runs unit tests and a public DNS observation without receiving
+any deSEC secret. Pull requests run only that job. On `main`, a separate
+credential job also checks the saved secret using read-only deSEC requests.
+Preparing a token requires an explicit manual workflow selection and its exact
+token ID. Neither credential mode writes DNS records or enables the controller.
+Logs and job summaries do not include secret values or the account's token list.
 
 Nameserver addresses are independently resolved through Google and Quad9 using
 DNS over HTTPS with HTTP/2 support. The report shows each resolver's transport
@@ -173,7 +176,59 @@ DESEC_APEX_AAAA_TOKEN
 
 Never put the secret in a committed file, issue, pull request, or workflow log.
 
-#### One-time credential setup from Windows 11
+#### Browser setup when a temporary token is already saved in GitHub
+
+Use this route if you have already pasted your one-hour temporary setup token
+into the GitHub secret. It restricts that same token in place, so the saved
+secret value does not need to be copied again. No PowerShell download is needed.
+
+Keep these three different values separate:
+
+| Value | Where it belongs |
+| --- | --- |
+| `DESEC_APEX_AAAA_TOKEN` | The **Name** of the GitHub repository Actions secret. |
+| The long secret value shown by deSEC when the token was created | The **Secret** field in GitHub; never paste it into a workflow input, issue, or chat. |
+| That same token's ID, formatted as a UUID | The workflow's **deSEC token ID** input. This ID is not the secret. |
+
+1. In [deSEC's token dashboard](https://desec.io/tokens), find the exact temporary
+   token whose secret you saved in GitHub. Its name must be
+   `SAM AAAA temporary setup`. If needed, rename that same token; do not choose a
+   different token by name alone. It must still be within its one-hour maximum
+   age, with **Can manage tokens** enabled and domain creation/deletion disabled.
+2. Copy that token's **ID** (UUID). The current deSEC token table does not have
+   an ID column: its trash icon opens a confirmation dialog displaying the
+   token's name and ID. Open that dialog for this exact token, copy only the ID,
+   and choose **Cancel**. **Do not press Delete or press Enter in that dialog.**
+   Confirm this is the token
+   whose secret is saved as `DESEC_APEX_AAAA_TOKEN`. The helper never guesses a
+   token from its name, creation time, or last-used time.
+3. Open [Check apex AAAA controller](https://github.com/Seven-Angels-Massage/sevenangelsmassage/actions/workflows/apex-aaaa-checks.yml),
+   choose **Run workflow**, and keep the branch on **main**. Leaving the checkbox
+   off performs only a credential audit: whether the expected secret is present,
+   whether deSEC accepts it for this domain, and whether it can manage tokens.
+   Audit success alone does not certify the exact write scope or expiry.
+4. To prepare the saved token, check **Restrict saved temporary token**, paste
+   the UUID into **deSEC token ID**, then select **Run workflow**. The checkbox
+   confirms that this UUID belongs to the temporary token saved as the GitHub
+   secret. Do not enter the secret value in that field.
+5. Open the run and read **Verify or prepare saved deSEC token**. Preparation
+   first creates and verifies the deny-by-default policy and the single apex
+   AAAA allowance shown above. Its final update removes token-management and
+   domain-management permissions, removes the one-hour and unused-time expiry,
+   and renames the token to `SAM apex AAAA controller`. The same secret remains
+   saved in GitHub. Keep this prepared token; it is now the controller credential.
+
+Preparation is serialized with controller runs. It does not update GitHub
+variables, create or delete DNS records, or change the START/STOP issue.
+Complete the observation and activation steps below separately.
+
+If the token has already expired, it cannot prepare itself. Create a fresh
+one-hour temporary token with the settings above, update the existing GitHub
+secret's **value**, and use the new token's UUID. If a run reports an interrupted
+or unverified final update, inspect that exact token in deSEC before trying
+again; a green read-only audit cannot prove that the expiry was removed.
+
+#### Alternative: one-time credential setup from Windows 11
 
 [Set-DeSECSecret.ps1](./Set-DeSECSecret.ps1) automates this token creation and stores the secret directly
 in GitHub using the official GitHub CLI. It does not write DNS records. It leaves
@@ -183,7 +238,8 @@ the controller in observation mode for the final authenticated check.
    open a fresh PowerShell terminal and run
    `gh auth login --hostname github.com --web --git-protocol https`.
 2. In [deSEC's token dashboard](https://desec.io/tokens), create a temporary setup
-   token with **Can manage tokens** enabled. Leave domain creation and deletion
+   token named `SAM AAAA temporary setup` with **Can manage tokens** enabled.
+   Leave domain creation and deletion
    off. A maximum age of one hour is sufficient for setup. This temporary token
    stays on your PC and is not sent to GitHub.
 3. Review `Set-DeSECSecret.ps1`, then run it in PowerShell. Paste the temporary

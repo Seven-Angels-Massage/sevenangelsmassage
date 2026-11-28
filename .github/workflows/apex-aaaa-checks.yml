@@ -7,10 +7,21 @@ on:
       - ".github/workflows/apex-aaaa*.yml"
   push:
     branches:
+      - "main"
       - "dns/apex-aaaa-controller"
     paths:
       - "ops/apex-aaaa/**"
       - ".github/workflows/apex-aaaa*.yml"
+  workflow_dispatch:
+    inputs:
+      prepare_token:
+        description: "Restrict saved temporary token: I confirm this ID matches DESEC_APEX_AAAA_TOKEN"
+        type: boolean
+        default: false
+      token_id:
+        description: "deSEC token ID (UUID, not its secret); required only when preparing"
+        type: string
+        required: false
 
 permissions:
   contents: read
@@ -18,7 +29,8 @@ permissions:
 
 concurrency:
   group: apex-aaaa-checks-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
+  queue: max
 
 jobs:
   checks:
@@ -46,3 +58,42 @@ jobs:
           PYTHONUNBUFFERED: "1"
           GITHUB_TOKEN: ${{ github.token }}
         run: python ops/apex-aaaa/controller.py
+
+  credential:
+    name: Verify or prepare saved deSEC token
+    needs: checks
+    if: >-
+      github.repository == 'Seven-Angels-Massage/sevenangelsmassage' &&
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    permissions:
+      contents: read
+    concurrency:
+      group: sevenangelsmassage-desec-apex-aaaa
+      cancel-in-progress: false
+      queue: max
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Check out credential helper only
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+          sparse-checkout: ops/apex-aaaa
+      - name: Set up Python
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.12"
+      - name: Verify secret or explicitly prepare its token
+        shell: bash
+        env:
+          PYTHONUNBUFFERED: "1"
+          DESEC_APEX_AAAA_TOKEN: ${{ secrets.DESEC_APEX_AAAA_TOKEN }}
+          PREPARE_REQUESTED: ${{ github.event_name == 'workflow_dispatch' && inputs.prepare_token }}
+          TARGET_TOKEN_ID: ${{ inputs.token_id }}
+        run: |
+          if [[ "$PREPARE_REQUESTED" == "true" ]]; then
+            python ops/apex-aaaa/saved_token.py --prepare --token-id "$TARGET_TOKEN_ID" --confirm-token-id-matches-secret
+          else
+            python ops/apex-aaaa/saved_token.py
+          fi
