@@ -292,6 +292,133 @@ cached AAAA can remain usable for roughly 15 minutes after withdrawal, even if
 the GitHub job succeeds immediately. Negative caching can also delay restored
 IPv6 answers.
 
+## Google Chat notifications on status changes
+
+The existing GitHub controller can post directly to one Google Chat space. It
+reports its actual observed result after a run, using the same clean text
+layout as the `cf-to-desec-sync` Worker's notifications. It does not send a
+healthy message on every five-minute check or a daily report. Telegram, the VM,
+Netlify, and ChatGPT scheduled tasks are not used for this delivery.
+
+The first enabled run sends a clearly identified baseline. Later messages cover:
+
+| Actual result | Notification |
+| --- | --- |
+| Live, API-verified synchronization | Active baseline, changed IPv6 set/TTL, or a verified repair. |
+| Closed control issue and API-verified withdrawal | STOP completed. |
+| Open control issue and API-verified automatic withdrawal | Automatic DNS withdrawal active. |
+| Verified synchronization after STOP, withdrawal, hold, or error | Resumed/restored or recovered, with the current full address set. |
+| Held, observation-only, failed, or possibly committed but unverified | Explicit uncertainty; never a false success or deletion confirmation. |
+| Same state and same addresses/TTL | No new message. |
+
+Counts use the Worker's RRset convention: this controller can create/update or
+delete **one RRset** in an operation. An RRset can contain two, three, or more
+IPv6 addresses; the message lists the complete verified set separately.
+Timing fields and the difference between `changed` and `already matches` do not
+cause repetitive status-change messages.
+
+Example layout (illustrative values, not a delivered notification):
+
+```text
+✅ DNS sync completed.
+Time: 2026-11-29 06:00:00 PHT
+Zone: sevenangelsmassage.com
+Changes: 1
+Created/updated: 1
+Deleted: 0
+Dry-run: false
+Duration: 18350 ms
+Record: @ AAAA
+Status: ACTIVE
+Verification: deSEC API confirmed
+IPv6 records: 2
+2606:4700:3034::6815:4157
+2606:4700:3035::ac43:bdb3
+TTL: 900 seconds
+Run: https://github.com/Seven-Angels-Massage/sevenangelsmassage/actions/runs/...
+```
+
+### 1. Create the Google Chat destination on your Windows PC
+
+Google's straightforward incoming-webhook method requires an eligible
+**Business or Enterprise Google Workspace account**, with incoming webhooks
+allowed by the administrator. Personal/free Google Chat accounts cannot create
+these webhooks. An existing eligible Workspace account needs no new hosting
+service for this integration. Do not purchase an upgrade just to follow these
+steps; if the account is personal, a different authentication method needs to
+be assessed first.
+
+1. Open [Google Chat](https://chat.google.com/) in your desktop browser using the
+   account where you want the notifications.
+2. Open or create a private space named **SAM — AAAA DNS Status**. Keep its
+   membership limited to the people intended to receive these operational updates.
+3. Open the menu beside the space title, then **Apps & integrations → Add webhooks**.
+4. Name the webhook **SAM AAAA Controller** and save it.
+5. Open the webhook's **More** menu and choose **Copy link**.
+
+Webhook configuration is a browser task, not a Google Chat mobile-app setting.
+If **Add webhooks** is absent or disabled, check the account eligibility and
+Workspace administrator setting before continuing.
+
+### 2. Save the complete webhook URL as a GitHub secret
+
+Open this exact form, which is a **repository secret form**, not a file editor:
+
+[Add the Google Chat repository secret](https://github.com/Seven-Angels-Massage/sevenangelsmassage/settings/secrets/actions/new)
+
+Use:
+
+```text
+Name: GOOGLE_CHAT_APEX_AAAA_WEBHOOK
+Secret: the entire URL copied from Google Chat
+```
+
+Click **Add secret**. The URL contains a private token. Keep it out of issues,
+repository files, screenshots, and chat messages. This is a separate secret
+from `DESEC_APEX_AAAA_TOKEN`; it does not replace or alter the deSEC credential.
+The webhook secret is available only to the notification step on `main`.
+
+### 3. Verify the first delivery
+
+The next controller execution with the saved secret sends its baseline result.
+To run now, open
+[deSEC apex AAAA controller](https://github.com/Seven-Angels-Massage/sevenangelsmassage/actions/workflows/apex-aaaa.yml),
+select **Run workflow**, choose `main`, and select `apply` only for the normal
+authorized live reconciliation. Leaving `apply` unchecked produces an honest
+observation-only baseline; it is not proof of a live DNS update.
+
+Check **Notify Google Chat when actual status changes** in that run and verify
+that the corresponding message arrived in the intended space. A baseline from
+a manual run does not establish that scheduled GitHub runs are working.
+
+For phone/desktop alerts, open the Chat space's **Notifications** menu and choose
+**All**, then save. Allow Google Chat notifications on the desired device.
+Do Not Disturb and device/browser permissions still apply.
+
+### Delivery and stored state
+
+The notifier reads the controller's atomic JSON result and never invokes DNS
+changes itself. A Google Chat or state-storage failure is recorded separately
+and cannot undo a completed deSEC operation. Missing webhook configuration
+cleanly skips notifications.
+
+GitHub retains a tiny, sanitized `apex-aaaa-chat-state-v1` artifact with the last
+observed/delivered state and pending notifications. Successful uploads are
+followed by cleanup that keeps the newest two trusted checkpoints; quiet state
+is refreshed weekly. Retention is 90 days. No webhook or deSEC secret is stored
+in artifacts. The job's `actions: write` permission is used for this checkpoint
+cleanup, not repository edits or workflow dispatch.
+
+Delivery uses bounded retries and a stable Google Chat request ID. Pending
+observed changes can be retried on later runs, up to 16 queued events with four
+attempted per run. If a prolonged delivery problem fills that queue, an explicit
+notice identifies discarded older events. This is best-effort delivery,
+not a guarantee that every transient state or infrastructure outage is observed.
+The in-workflow notifier cannot send a message if GitHub never starts a run,
+the runner is lost, or the whole job is globally paused. Normal five-minute
+sampling and GitHub scheduling delays also apply. The issue's STOP/START
+events still request runs immediately, subject to GitHub's queue.
+
 ## Pause and rollback
 
 Set `APEX_AAAA_PAUSED=true` to skip automatic and ordinary manual controller jobs.
@@ -319,10 +446,12 @@ back. Never re-enable two writers for the same RRset.
   the earlier DNSViz report.
 - GitHub may disable scheduled workflows in public repositories after 60 days
   without repository activity. Check that the schedule remains active.
-- This workflow uses standard public-repository runners, no larger runner, no
-  VM, no paid plan, and no uploaded artifacts. It checks out only the controller
-  path and reads DNS/API responses, not website assets. GitHub's current public
-  runner compute policy is free; general service limits still apply.
+- This workflow uses standard public-repository runners, no larger runner and
+  no VM. Optional Google Chat notifications store only small, sanitized state
+  artifacts, retaining the newest two checkpoints. It checks out only the
+  controller path and reads DNS/API responses, not website assets. GitHub's
+  public runner compute policy is free; artifact storage and general service
+  limits still apply. Google Chat webhook eligibility is separate from GitHub.
 
 ## Verification
 
@@ -346,6 +475,11 @@ credentials or DNS writes.
 
 - [GitHub scheduled workflow limits](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#schedule)
 - [GitHub Actions billing](https://docs.github.com/en/billing/concepts/product-billing/github-actions)
+- [Google Chat incoming webhooks and eligibility](https://developers.google.com/workspace/chat/quickstart/webhooks)
+- [Google Chat account feature differences](https://support.google.com/chat/answer/9291345)
+- [Google Chat notification settings](https://support.google.com/chat/answer/7655718)
+- [Google Chat message creation and request IDs](https://developers.google.com/workspace/chat/api/reference/rest/v1/spaces.messages/create)
+- [GitHub artifact API](https://docs.github.com/en/rest/actions/artifacts)
 - [deSEC RRset API](https://desec.readthedocs.io/en/latest/dns/rrsets.html)
 - [deSEC token policies](https://desec.readthedocs.io/en/latest/auth/tokens.html#token-scoping-policies)
 - [deSEC domain minimum TTL](https://desec.readthedocs.io/en/latest/dns/domains.html)

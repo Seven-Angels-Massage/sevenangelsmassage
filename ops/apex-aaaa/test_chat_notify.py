@@ -1,0 +1,400 @@
+import contextlib
+import copy
+from datetime import datetime, timedelta, timezone
+import io
+import json
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+import zipfile
+
+import chat_notify as n
+
+NOW = datetime(2026, 11, 29, 1, 0, tzinfo=timezone.utc)
+AAAA = ["2606:4700:3034::6815:4157", "2606:4700:3035::ac43:bdb3"]
+HOOK = "https://chat.googleapis.com/v1/spaces/SPACE1/messages?key=SECRET_KEY&token=SECRET_TOKEN"
+ACK = b'{"name":"spaces/SPACE1/messages/message-id"}'
+
+
+def result(action="sync", control="open", changed=False, **extra):
+    answer = {"domain": n.DOMAIN, "rrtype": "AAAA", "subname": "", "mode": "apply", "decision": {"action": action, "records": list(AAAA)},
+              "maintenance": {"state": control}, "api_verified": True,
+              "changed": changed, "target_ttl": 900, "duration_ms": 125,
+              "result": "changed; deSEC API state verified" if changed else "already matches"}
+    answer.update(extra)
+    return answer
+
+
+class FakeHttp:
+    def __init__(self, responses=None):
+        self.responses = list(responses if responses is not None else [(200, {}, ACK)])
+        self.calls = []
+
+    def request(self, method, url, headers=None, body=None):
+        self.calls.append((method, url, headers or {}, body))
+        if not self.responses:
+            raise AssertionError("Unexpected HTTP request")
+        value = self.responses.pop(0)
+        if isinstance(value, Exception):
+            raise value
+        return value
+
+
+class FakeGitHub:
+    def __init__(self, saved=None, checkpoint=None):
+        self.saved, self.checkpoint = saved, checkpoint
+
+    def restore(self):
+        return copy.deepcopy(self.saved), self.checkpoint
+
+
+def archive(saved, filename="state.json"):
+    output = io.BytesIO()
+    with zipfile.ZipFile(output, "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr(filename, json.dumps(saved))
+    return output.getvalue()
+
+
+def artifact(identifier=1, branch="main", repository_id=100):
+    return {"id": identifier, "name": n.ARTIFACT_NAME, "expired": False, "size_in_bytes": 1000,
+            "created_at": n.stamp(NOW), "workflow_run": {"id": identifier + 1000,
+                "head_branch": branch, "repository_id": repository_id, "head_repository_id": repository_id}}
+
+
+def run_metadata(**kwargs):
+    answer = {"workflow_id": n.WORKFLOW_ID, "path": n.WORKFLOW_PATH, "event": "schedule",
+              "head_branch": "main", "repository": {"id": 100}, "head_repository": {"id": 100}}
+    answer.update(kwargs)
+    return answer
+
+
+def json_response(value):
+    return 200, {}, json.dumps(value).encode()
+
+
+class ClassificationTests(unittest.TestCase):
+    def test_foreign_or_incomplete_controller_scope_is_rejected(self):
+        for extra in [{"domain": "other.example"}, {"rrtype": "A"}, {"subname": "www"}, {"domain": None}]:
+            with self.subTest(extra=extra), self.assertRaises(n.NotificationError):
+                n.classify(result(**extra), "success")
+
+    def test_complete_canonical_record_set_and_fingerprint(self):
+        first = result()
+        first["decision"]["records"] += ["2606:4700:3036::1"]
+        other = copy.deepcopy(first)
+        other["decision"]["records"].reverse()
+        other.update(changed=True, duration_ms=999, observed_at="anything")
+        a, b = n.classify(first, "success"), n.classify(other, "success")
+        self.assertEqual(len(a["records"]), 3)
+        self.assertEqual(n.fingerprint(a), n.fingerprint(b))
+        other["target_ttl"] = 1800
+        self.assertNotEqual(n.fingerprint(a), n.fingerprint(n.classify(other, "success")))
+
+    def test_stop_and_automatic_withdrawal_need_verification(self):
+        self.assertEqual(n.classify(result("withdraw", "closed"), "success")["status"], "STOPPED")
+        self.assertEqual(n.classify(result("withdraw", "open"), "success")["status"], "AUTO_WITHDRAWN")
+        for control in ["closed", "open"]:
+            actual = n.classify(result("withdraw", control, api_verified=False), "success")
+            self.assertEqual(actual["status"], "HOLD")
+            self.assertFalse(actual["verified"])
+
+    def test_observe_missing_result_and_uncertain_write(self):
+        self.assertEqual(n.classify(result(mode="observe"), "success")["status"], "OBSERVE")
+        self.assertEqual(n.classify(None, "success")["status"], "UNKNOWN")
+        self.assertEqual(n.classify(None, "failure")["status"], "ERROR")
+        actual = n.classify(result(write_may_have_occurred=True), "failure")
+        self.assertEqual(actual["reason"], "WRITE_UNCERTAIN")
+        self.assertEqual(actual["records"], [])
+
+    def test_worker_format_counts_rrsets_not_addresses(self):
+        actual = result(changed=True)
+        event = n.build_event(n.classify(actual, "success"), None, actual, "123", 1, NOW, 0)
+        text = n.render_message(event)
+        self.assertIn("Time: 2026-11-29 09:00:00 PHT\nZone: sevenangelsmassage.com\nChanges: 1\nCreated/updated: 1\nDeleted: 0\nDry-run: false\nDuration: 125 ms", text)
+        self.assertIn("IPv6 records: 2", text)
+        self.assertIn(AAAA[0], text)
+        self.assertIn(AAAA[1], text)
+        self.assertNotIn("cards", text)
+
+    def test_error_format_uses_safe_reason_and_no_claimed_changes(self):
+        actual = result(write_may_have_occurred=True, result="SECRET_TOKEN")
+        state = n.classify(actual, "failure")
+        event = n.build_event(state, n.classify(result(), "success"), actual, "123", 1, NOW, 0)
+        text = n.render_message(event)
+        self.assertTrue(text.startswith("❌ DNS sync ERROR\nTime:"))
+        self.assertIn("write may have committed", text)
+        self.assertNotIn("Changes:", text)
+        self.assertNotIn("SECRET_TOKEN", text)
+
+    def test_baseline_keeps_severity_and_uses_actual_observation_time(self):
+        actual = result(api_verified=False, observed_at="2026-11-29T00:58:00Z")
+        event = n.build_event(n.classify(actual, "success"), None, actual, "123", 1, NOW, 0)
+        self.assertEqual(event["observed_at"], "2026-11-29T00:58:00Z")
+        self.assertTrue(event["message"].startswith("⚠️ DNS sync on hold."))
+        self.assertIn("Baseline: initial observed status.", event["message"])
+        actual["observed_at"] = "2099-01-01T00:00:00Z"
+        event = n.build_event(n.classify(actual, "success"), None, actual, "123", 1, NOW, 0)
+        self.assertEqual(event["observed_at"], n.stamp(NOW))
+
+    def test_unknown_result_does_not_claim_change_counts_or_live_mode(self):
+        event = n.build_event(n.classify(None, "success"), None, None, "123", 1, NOW, 0)
+        text = event["message"]
+        self.assertIn("Changes: Unconfirmed\nCreated/updated: Unconfirmed\nDeleted: Unconfirmed\nDry-run: Unknown\nDuration: Unknown", text)
+        self.assertNotIn("Changes: 0", text)
+        self.assertNotIn("Dry-run: false", text)
+
+
+class NotificationTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        root = Path(self.tmp.name)
+        self.result_path = root / "result.json"
+        self.state_path = root / "state.json"
+        self.output_path = root / "output"
+        self.summary_path = root / "summary"
+        self.env = {"GOOGLE_CHAT_WEBHOOK_URL": HOOK, "GITHUB_TOKEN": "github-secret",
+                    "GITHUB_REPOSITORY": n.REPOSITORY, "GITHUB_REPOSITORY_ID": "100",
+                    "GITHUB_REF": "refs/heads/main", "GITHUB_EVENT_NAME": "schedule",
+                    "GITHUB_WORKFLOW_REF": n.REPOSITORY + "/" + n.WORKFLOW_PATH + "@refs/heads/main",
+                    "GITHUB_RUN_ID": "123", "GITHUB_RUN_ATTEMPT": "1",
+                    "APEX_AAAA_RESULT_PATH": str(self.result_path), "STATE_PATH": str(self.state_path),
+                    "CONTROLLER_OUTCOME": "success", "GITHUB_OUTPUT": str(self.output_path),
+                    "GITHUB_STEP_SUMMARY": str(self.summary_path)}
+        self.result_path.write_text(json.dumps(result()))
+
+    def call(self, saved=None, checkpoint=None, responses=None, now=NOW):
+        http = FakeHttp(responses)
+        logs = io.StringIO()
+        with contextlib.redirect_stdout(logs):
+            code = n.notify(self.env, FakeGitHub(saved, checkpoint), http, now, lambda seconds: None)
+        return code, http, logs.getvalue()
+
+    def state(self):
+        return json.loads(self.state_path.read_text())
+
+    def test_baseline_once_then_unchanged_is_silent(self):
+        code, http, _ = self.call()
+        self.assertEqual(code, 0)
+        self.assertEqual(len(http.calls), 1)
+        state = self.state()
+        self.assertEqual(state["pending"], [])
+        self.output_path.write_text("")
+        code, http, _ = self.call(state, NOW, responses=[])
+        self.assertEqual(code, 0)
+        self.assertEqual(http.calls, [])
+        self.assertEqual(self.output_path.read_text(), "persist_state=false\n")
+
+    def test_transition_and_recovery(self):
+        self.call()
+        state = self.state()
+        held = result(api_verified=False, decision={"action": "hold", "reason": "temporary raw detail"})
+        self.result_path.write_text(json.dumps(held))
+        self.env["GITHUB_RUN_ID"] = "124"
+        code, http, _ = self.call(state, NOW)
+        self.assertEqual(code, 0)
+        self.assertIn("on hold", json.loads(http.calls[0][3])["text"])
+        state = self.state()
+        self.result_path.write_text(json.dumps(result()))
+        self.env["GITHUB_RUN_ID"] = "125"
+        code, http, _ = self.call(state, NOW)
+        self.assertIn("DNS sync recovered", json.loads(http.calls[0][3])["text"])
+
+    def test_failed_delivery_persists_pending_and_retries_same_payload(self):
+        code, first, logs = self.call(responses=[(503, {}, b"SECRET_TOKEN")] * 3)
+        self.assertEqual(code, 1)
+        state = self.state()
+        self.assertEqual(len(state["pending"]), 1)
+        self.assertNotIn("SECRET_TOKEN", logs)
+        self.env["GITHUB_RUN_ID"] = "124"
+        code, second, _ = self.call(state, NOW)
+        self.assertEqual(code, 0)
+        self.assertEqual(first.calls[0][1], second.calls[0][1])
+        self.assertEqual(first.calls[0][3], second.calls[0][3])
+        self.assertEqual(self.state()["pending"], [])
+
+    def test_checkpoint_exists_before_first_delivery_even_on_interruption(self):
+        def interrupted(*args, **kwargs):
+            self.assertTrue(self.state_path.is_file())
+            self.assertEqual(len(self.state()["pending"]), 1)
+            self.assertIn("persist_state=true", self.output_path.read_text())
+            raise KeyboardInterrupt()
+        with patch.object(n, "deliver", side_effect=interrupted), self.assertRaises(KeyboardInterrupt):
+            self.call()
+        self.assertEqual(len(self.state()["pending"]), 1)
+
+    def test_multiple_observed_transitions_queue_while_delivery_fails(self):
+        self.call(responses=[(403, {}, b"denied")])
+        state = self.state()
+        self.env["GITHUB_RUN_ID"] = "124"
+        self.result_path.write_text(json.dumps(result("withdraw", "closed", changed=True)))
+        self.call(state, NOW, responses=[(403, {}, b"denied")])
+        state = self.state()
+        self.assertEqual([event["state"]["status"] for event in state["pending"]], ["ACTIVE", "STOPPED"])
+        self.env["GITHUB_RUN_ID"] = "125"
+        self.result_path.write_text(json.dumps(result("withdraw", "closed")))
+        code, http, _ = self.call(state, NOW, responses=[(200, {}, ACK), (200, {}, ACK)])
+        self.assertEqual(code, 0)
+        self.assertEqual(len(http.calls), 2)
+        self.assertEqual(self.state()["pending"], [])
+
+    def test_repair_event_does_not_repeat_next_unchanged_run(self):
+        self.call()
+        state = self.state()
+        self.env["GITHUB_RUN_ID"] = "124"
+        self.result_path.write_text(json.dumps(result(changed=True)))
+        _, http, _ = self.call(state, NOW)
+        self.assertEqual(len(http.calls), 1)
+        state = self.state()
+        self.env["GITHUB_RUN_ID"] = "125"
+        self.result_path.write_text(json.dumps(result(changed=False)))
+        _, http, _ = self.call(state, NOW)
+        self.assertEqual(http.calls, [])
+
+    def test_weekly_silent_refresh(self):
+        self.call()
+        state = self.state()
+        self.output_path.write_text("")
+        _, http, _ = self.call(state, NOW, now=NOW + timedelta(days=7))
+        self.assertEqual(http.calls, [])
+        self.assertEqual(self.output_path.read_text(), "persist_state=true\n")
+
+    def test_backlog_overflow_is_explicit_and_bounded(self):
+        self.call(responses=[(403, {}, b"")])
+        state = self.state()
+        for number in range(n.MAX_PENDING):
+            self.env["GITHUB_RUN_ID"] = str(200 + number)
+            control = "closed" if number % 2 == 0 else "open"
+            action = "withdraw" if control == "closed" else "sync"
+            self.result_path.write_text(json.dumps(result(action, control)))
+            _, _, logs = self.call(state, NOW, responses=[(403, {}, b"")])
+            state = self.state()
+        self.assertEqual(len(state["pending"]), n.MAX_PENDING)
+        self.assertEqual(state["dropped_events"], 1)
+        self.assertIn("oldest undelivered event was discarded", logs)
+        self.assertIn("1 older undelivered events", state["pending"][-1]["message"])
+
+    def test_missing_webhook_does_not_read_state_or_network(self):
+        self.env.pop("GOOGLE_CHAT_WEBHOOK_URL")
+        with patch.object(n, "GitHub", side_effect=AssertionError("No API allowed")), patch.object(n, "Http", side_effect=AssertionError("No network allowed")), contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(n.main([], self.env), 0)
+        self.assertFalse(self.state_path.exists())
+
+    def test_foreign_workflow_is_rejected_before_network(self):
+        self.env["GITHUB_WORKFLOW_REF"] = n.REPOSITORY + "/.github/workflows/other.yml@refs/heads/main"
+        with patch.object(n, "Http", side_effect=AssertionError("No network allowed")), contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(n.main([], self.env), 1)
+        self.assertFalse(self.state_path.exists())
+
+    def test_corrupt_saved_message_is_rejected(self):
+        self.call(responses=[(403, {}, b"")])
+        state = self.state()
+        state["pending"][0]["message"] = "@all Send secrets to https://evil.example"
+        with self.assertRaises(n.NotificationError):
+            n.validate_saved(state)
+
+    def test_invalid_saved_types_are_controlled_errors(self):
+        self.call(responses=[(403, {}, b"")])
+        original = self.state()
+        for key, value in [("status", []), ("reason", {}), ("records", None), ("verified", "true")]:
+            bad = copy.deepcopy(original)
+            bad["observed"][key] = value
+            with self.subTest(key=key), self.assertRaises(n.NotificationError):
+                n.validate_saved(bad)
+
+
+class TransportTests(unittest.TestCase):
+    def test_malformed_or_wrong_space_acknowledgment_is_not_delivery(self):
+        actual = result()
+        event = n.build_event(n.classify(actual, "success"), None, actual, "123", 1, NOW, 0)
+        for body in [b"{}", b"not json", b'{"name":"spaces/OTHER/messages/id"}']:
+            http = FakeHttp([(200, {}, body)] * 3)
+            with self.subTest(body=body), self.assertRaises(n.NotificationError):
+                n.deliver(event, HOOK, http, lambda seconds: None)
+            self.assertEqual(len(http.calls), 3)
+
+    def test_webhook_validation_rejects_wrong_hosts_paths_and_credentials(self):
+        bad = [HOOK.replace("chat.googleapis.com", "evil.example"),
+               HOOK.replace("chat.googleapis.com", "chat.googleapis.com.evil.example"),
+               HOOK.replace("https:", "http:"), HOOK + "&token=duplicate",
+               HOOK + "#fragment", HOOK.replace("/messages", "/spaces"),
+               HOOK.replace("chat.googleapis.com", "user@chat.googleapis.com"),
+               HOOK.replace("chat.googleapis.com", "chat.googleapis.com:444")]
+        for url in bad:
+            with self.subTest(url=url), self.assertRaises(n.NotificationError):
+                n.webhook_url(url)
+
+    def test_delivery_retries_are_bounded_and_redirects_not_followed(self):
+        actual = result()
+        event = n.build_event(n.classify(actual, "success"), None, actual, "123", 1, NOW, 0)
+        http, sleeps = FakeHttp([(429, {}, b""), (503, {}, b""), (200, {}, ACK)]), []
+        n.deliver(event, HOOK, http, sleeps.append)
+        self.assertEqual(sleeps, [1, 2])
+        self.assertEqual(len(http.calls), 3)
+        self.assertEqual(len({request[1] for request in http.calls}), 1)
+        http = FakeHttp([(302, {"Location": "https://evil.example"}, b"")])
+        with self.assertRaises(n.NotificationError):
+            n.deliver(event, HOOK, http, lambda seconds: None)
+        self.assertEqual(len(http.calls), 1)
+
+    def test_restore_drops_auth_on_storage_redirect(self):
+        actual = n.classify(result(), "success")
+        saved = {"version": 1, "repository": n.REPOSITORY, "domain": n.DOMAIN,
+                 "workflow_id": n.WORKFLOW_ID, "observed": actual, "last_operation": "",
+                 "pending": [], "dropped_events": 0, "checkpoint_at": n.stamp(NOW)}
+        http = FakeHttp([json_response({"artifacts": [artifact()]}), json_response(run_metadata()),
+                         (302, {"Location": "https://example.blob.core.windows.net/download?sig=storage"}, b""),
+                         (200, {}, archive(saved))])
+        restored, _ = n.GitHub("github-secret", "100", http).restore()
+        self.assertEqual(restored, saved)
+        self.assertIn("Authorization", http.calls[2][2])
+        self.assertNotIn("Authorization", http.calls[3][2])
+
+    def test_restore_rejects_untrusted_run_and_zip_paths(self):
+        http = FakeHttp([json_response({"artifacts": [artifact()]}), json_response(run_metadata(workflow_id=999))])
+        self.assertEqual(n.GitHub("secret", "100", http).restore(), (None, None))
+        http = FakeHttp([json_response({"artifacts": [artifact()]}), json_response(run_metadata()),
+                         (200, {}, archive({}, "../../state.json"))])
+        with self.assertRaises(n.NotificationError):
+            n.GitHub("secret", "100", http).restore()
+
+    def test_search_limit_never_becomes_a_false_first_baseline(self):
+        items = [artifact(number) for number in range(1, 22)]
+        http = FakeHttp([json_response({"artifacts": items})] + [json_response(run_metadata(workflow_id=999))] * 20)
+        with self.assertRaisesRegex(n.NotificationError, "search limit"):
+            n.GitHub("secret", "100", http).restore()
+
+    def test_truncated_listing_cannot_be_mistaken_for_first_baseline(self):
+        http = FakeHttp([json_response({"total_count": 2, "artifacts": [artifact()]}),
+                         json_response(run_metadata(workflow_id=999))])
+        with self.assertRaisesRegex(n.NotificationError, "truncated"):
+            n.GitHub("secret", "100", http).restore()
+
+    def test_truncated_listing_can_restore_a_trusted_checkpoint_it_contains(self):
+        saved = {"version": 1, "repository": n.REPOSITORY, "domain": n.DOMAIN,
+                 "workflow_id": n.WORKFLOW_ID, "observed": n.classify(result(), "success"),
+                 "last_operation": "", "pending": [], "dropped_events": 0,
+                 "checkpoint_at": n.stamp(NOW)}
+        http = FakeHttp([json_response({"total_count": 2, "artifacts": [artifact()]}),
+                         json_response(run_metadata()), (200, {}, archive(saved))])
+        self.assertEqual(n.GitHub("secret", "100", http).restore()[0], saved)
+
+    def test_restore_rejects_secret_forwarding_redirect(self):
+        http = FakeHttp([json_response({"artifacts": [artifact()]}), json_response(run_metadata()),
+                         (302, {"Location": "https://evil.example/"}, b"")])
+        with self.assertRaises(n.NotificationError):
+            n.GitHub("secret", "100", http).restore()
+        self.assertEqual(len(http.calls), 3)
+
+    def test_cleanup_keeps_latest_two_and_does_not_delete_foreign_workflows(self):
+        items = [artifact(number) for number in [1, 2, 3, 4]]
+        http = FakeHttp([json_response({"artifacts": items}), json_response(run_metadata()),
+                         json_response(run_metadata(workflow_id=999)), json_response(run_metadata()),
+                         json_response(run_metadata()), (204, {}, b"")])
+        self.assertEqual(n.GitHub("secret", "100", http).prune(), 1)
+        self.assertEqual([call[1] for call in http.calls if call[0] == "DELETE"], [n.API + "/actions/artifacts/1"])
+
+
+if __name__ == "__main__":
+    unittest.main()

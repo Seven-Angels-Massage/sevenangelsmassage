@@ -1,0 +1,556 @@
+#!/usr/bin/env python3
+"""Send sanitized apex AAAA status changes to Google Chat. Never changes DNS."""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import io
+import ipaddress
+import json
+import os
+from pathlib import Path
+import re
+import time
+import uuid
+import zipfile
+from datetime import datetime, timedelta, timezone
+from urllib.error import HTTPError, URLError
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+from urllib.request import HTTPRedirectHandler, Request, build_opener
+from zoneinfo import ZoneInfo
+
+REPOSITORY = "Seven-Angels-Massage/sevenangelsmassage"
+DOMAIN = "sevenangelsmassage.com"
+WORKFLOW_ID = 433965164
+WORKFLOW_PATH = ".github/workflows/apex-aaaa.yml"
+ARTIFACT_NAME = "apex-aaaa-chat-state-v1"
+API = "https://api.github.com/repos/" + REPOSITORY
+MAX_BYTES = 262144
+MAX_PENDING = 16
+EVENTS = {"schedule", "issues", "workflow_dispatch"}
+STATUSES = {"ACTIVE", "STOPPED", "AUTO_WITHDRAWN", "HOLD", "ERROR", "OBSERVE", "UNKNOWN"}
+REASONS = {
+    "VERIFIED": "deSEC API state confirmed",
+    "STOPPED": "STOP requested; deSEC API confirms AAAA withdrawal",
+    "AUTO_WITHDRAWN": "Automatic withdrawal confirmed through the deSEC API",
+    "OBSERVE": "Observation mode; live operation is unconfirmed",
+    "WRITE_UNCERTAIN": "A DNS write may have committed; current state is unconfirmed",
+    "CONTROLLER_FAILED": "Controller execution failed; inspect the linked run",
+    "CONTROLLER_CANCELLED": "Controller execution was cancelled",
+    "RESULT_UNAVAILABLE": "Controller result unavailable; DNS state is unconfirmed",
+    "MAINTENANCE_UNKNOWN": "START/STOP control could not be verified",
+    "CONCURRENT_CHANGE": "Another change was detected; reconciliation held",
+    "CHECKS_INCONCLUSIVE": "DNS checks were inconclusive; reconciliation held",
+}
+
+
+class NotificationError(Exception):
+    """Only fixed, non-secret messages may be used here."""
+
+
+def utcnow():
+    return datetime.now(timezone.utc)
+
+
+def stamp(value):
+    return value.astimezone(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+
+
+def parsed_time(value):
+    if not isinstance(value, str) or len(value) > 40:
+        raise NotificationError("Invalid notification timestamp")
+    try:
+        answer = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        if answer.tzinfo is None:
+            raise ValueError()
+        return answer.astimezone(timezone.utc)
+    except ValueError as exc:
+        raise NotificationError("Invalid notification timestamp") from exc
+
+
+def integer(value, minimum=0, maximum=10**18):
+    return type(value) is int and minimum <= value <= maximum
+
+
+def canonical_records(values):
+    if not isinstance(values, (list, tuple)) or len(values) > 32:
+        raise NotificationError("Invalid notification IPv6 set")
+    records = set()
+    for value in values:
+        if not isinstance(value, str) or len(value) > 45:
+            raise NotificationError("Invalid notification IPv6 set")
+        try:
+            address = ipaddress.IPv6Address(value)
+        except ValueError as exc:
+            raise NotificationError("Invalid notification IPv6 set") from exc
+        if not address.is_global or address.ipv4_mapped is not None:
+            raise NotificationError("Invalid notification IPv6 set")
+        records.add(str(address))
+    return sorted(records)
+
+
+def fingerprint(state):
+    return hashlib.sha256(json.dumps(state, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+def classify(result, outcome):
+    """Build a small allowlisted state; raw diagnostic strings never leave GitHub."""
+    result = result if isinstance(result, dict) else {}
+    if result and (result.get("domain") != DOMAIN or result.get("rrtype") != "AAAA" or result.get("subname") != ""):
+        raise NotificationError("Controller result is outside the expected apex AAAA scope")
+    control = result.get("maintenance", {}).get("state", "unknown") if isinstance(result.get("maintenance"), dict) else "unknown"
+    if control not in {"open", "closed", "unknown"}:
+        control = "unknown"
+    state = {"status": "UNKNOWN", "control": control, "records": [], "ttl": None,
+             "reason": "RESULT_UNAVAILABLE", "verified": False}
+    if result.get("write_may_have_occurred") is True:
+        state.update(status="ERROR", reason="WRITE_UNCERTAIN")
+    elif outcome in {"failure", "cancelled", "timed_out"}:
+        state.update(status="ERROR", reason="CONTROLLER_CANCELLED" if outcome == "cancelled" else "CONTROLLER_FAILED")
+    elif result.get("mode") == "observe":
+        state.update(status="OBSERVE", reason="OBSERVE")
+    elif result.get("mode") == "apply":
+        decision = result.get("decision") if isinstance(result.get("decision"), dict) else {}
+        action = decision.get("action")
+        if result.get("api_verified") is True and control in {"open", "closed"}:
+            if action == "sync" and control == "open":
+                records = canonical_records(decision.get("records"))
+                ttl = result.get("target_ttl")
+                if not records or not integer(ttl, 1, 604800):
+                    raise NotificationError("Invalid verified controller result")
+                state.update(status="ACTIVE", reason="VERIFIED", records=records, ttl=ttl, verified=True)
+            elif action == "withdraw":
+                status = "STOPPED" if control == "closed" else "AUTO_WITHDRAWN"
+                state.update(status=status, reason=status, verified=True)
+        if not state["verified"]:
+            reason = "CHECKS_INCONCLUSIVE"
+            diagnostic = str(result.get("result", "")) + " " + str(decision.get("reason", ""))
+            if control == "unknown":
+                reason = "MAINTENANCE_UNKNOWN"
+            elif "changed during sampling" in diagnostic or "another writer" in diagnostic:
+                reason = "CONCURRENT_CHANGE"
+            state.update(status="HOLD", reason=reason)
+    return state
+
+
+def display_metadata(result, state):
+    verified_change = isinstance(result, dict) and result.get("changed") is True and state["verified"]
+    duration = result.get("duration_ms") if isinstance(result, dict) else None
+    if not integer(duration, 0, 3600000):
+        duration = None
+    return {"changed": bool(verified_change), "duration_ms": duration,
+            "dry_run": isinstance(result, dict) and result.get("mode") == "observe"}
+
+
+def render_message(event):
+    """Plain-text Worker-style template, deliberately isolated from transport/state."""
+    state, meta = event["state"], event["display"]
+    status, kind = state["status"], event["kind"]
+    headings = {"ACTIVE": "✅ DNS sync completed.", "STOPPED": "⏹️ DNS sync STOP confirmed.",
+                "AUTO_WITHDRAWN": "⚠️ DNS sync automatic withdrawal.", "HOLD": "⚠️ DNS sync on hold.",
+                "ERROR": "❌ DNS sync ERROR", "OBSERVE": "ℹ️ DNS sync observation only.",
+                "UNKNOWN": "⚠️ DNS sync status unconfirmed."}
+    heading = headings[status]
+    if kind == "recovery" and status == "ACTIVE":
+        heading = "✅ DNS sync recovered."
+    when = parsed_time(event["observed_at"]).astimezone(ZoneInfo("Asia/Manila")).strftime("%Y-%m-%d %H:%M:%S PHT")
+    duration = "Unknown" if meta["duration_ms"] is None else str(meta["duration_ms"]) + " ms"
+    lines = [heading, "Time: " + when, "Zone: " + DOMAIN]
+    if status == "ERROR":
+        lines += ["Duration: " + duration, "Message: " + REASONS[state["reason"]]]
+    else:
+        change = int(meta["changed"])
+        created = change if status == "ACTIVE" else 0
+        deleted = change if status in {"STOPPED", "AUTO_WITHDRAWN"} else 0
+        counts = [str(change), str(created), str(deleted)] if status != "UNKNOWN" else ["Unconfirmed"] * 3
+        dry_run = str(meta["dry_run"]).lower() if status != "UNKNOWN" else "Unknown"
+        lines += ["Changes: " + counts[0], "Created/updated: " + counts[1],
+                  "Deleted: " + counts[2], "Dry-run: " + dry_run,
+                  "Duration: " + duration]
+    labels = {"ACTIVE": "ACTIVE", "STOPPED": "STOPPED", "AUTO_WITHDRAWN": "AUTOMATIC WITHDRAWAL",
+              "HOLD": "ON HOLD", "ERROR": "ERROR", "OBSERVE": "OBSERVATION ONLY", "UNKNOWN": "UNCONFIRMED"}
+    lines += ["Record: @ AAAA", "Status: " + labels[status]]
+    if kind == "baseline":
+        lines.append("Baseline: initial observed status.")
+    lines += ["Verification: " + ("deSEC API confirmed" if state["verified"] else "Unconfirmed"),
+              "IPv6 records: " + (str(len(state["records"])) if state["verified"] else "Unconfirmed")]
+    lines.extend(state["records"])
+    if state["ttl"] is not None:
+        lines.append("TTL: " + str(state["ttl"]) + " seconds")
+    if status in {"HOLD", "OBSERVE", "UNKNOWN"}:
+        lines.append("Message: " + REASONS[state["reason"]])
+    if event.get("dropped_events", 0):
+        lines.append("Notification backlog: " + str(event["dropped_events"]) + " older undelivered events were discarded.")
+    lines.append("Run: https://github.com/" + REPOSITORY + "/actions/runs/" + event["run_id"])
+    return "\n".join(lines)
+
+
+def validate_state_item(state):
+    if not isinstance(state, dict) or set(state) != {"status", "control", "records", "ttl", "reason", "verified"}:
+        raise NotificationError("Invalid saved notification state")
+    if any(not isinstance(state[key], str) for key in ("status", "control", "reason")) or state["status"] not in STATUSES or state["control"] not in {"open", "closed", "unknown"} or state["reason"] not in REASONS or type(state["verified"]) is not bool:
+        raise NotificationError("Invalid saved notification state")
+    if canonical_records(state["records"]) != state["records"]:
+        raise NotificationError("Invalid saved notification state")
+    if state["ttl"] is not None and not integer(state["ttl"], 1, 604800):
+        raise NotificationError("Invalid saved notification state")
+    verified = state["status"] in {"ACTIVE", "STOPPED", "AUTO_WITHDRAWN"}
+    if state["verified"] != verified or (not verified and (state["records"] or state["ttl"] is not None)):
+        raise NotificationError("Invalid saved notification state")
+    if state["status"] == "ACTIVE" and (not state["records"] or state["ttl"] is None or state["control"] != "open"):
+        raise NotificationError("Invalid saved notification state")
+    if state["status"] in {"STOPPED", "AUTO_WITHDRAWN"} and (state["records"] or state["ttl"] is not None):
+        raise NotificationError("Invalid saved notification state")
+    if state["status"] == "STOPPED" and state["control"] != "closed":
+        raise NotificationError("Invalid saved notification state")
+    if state["status"] == "AUTO_WITHDRAWN" and state["control"] != "open":
+        raise NotificationError("Invalid saved notification state")
+
+
+def _validate_saved(saved):
+    required = {"version", "repository", "domain", "workflow_id", "observed", "last_operation", "pending", "dropped_events", "checkpoint_at"}
+    if not isinstance(saved, dict) or set(saved) != required or type(saved["version"]) is not int or saved["version"] != 1 or saved["repository"] != REPOSITORY or saved["domain"] != DOMAIN or saved["workflow_id"] != WORKFLOW_ID:
+        raise NotificationError("Invalid saved notification state")
+    validate_state_item(saved["observed"])
+    if not isinstance(saved["last_operation"], str) or not re.fullmatch(r"[0-9]{1,20}:[0-9]{1,6}|", saved["last_operation"]):
+        raise NotificationError("Invalid saved notification operation")
+    parsed_time(saved["checkpoint_at"])
+    if not integer(saved["dropped_events"], 0, 1000000) or not isinstance(saved["pending"], list) or len(saved["pending"]) > MAX_PENDING:
+        raise NotificationError("Invalid saved notification backlog")
+    ids = set()
+    for event in saved["pending"]:
+        keys = {"id", "kind", "observed_at", "run_id", "run_attempt", "state", "display", "dropped_events", "message"}
+        if not isinstance(event, dict) or set(event) != keys:
+            raise NotificationError("Invalid saved notification event")
+        try:
+            if str(uuid.UUID(event["id"])) != event["id"] or event["id"] in ids:
+                raise ValueError()
+        except (ValueError, TypeError, AttributeError) as exc:
+            raise NotificationError("Invalid saved notification event") from exc
+        ids.add(event["id"])
+        if event["kind"] not in {"baseline", "transition", "recovery", "repair"} or not isinstance(event["run_id"], str) or not re.fullmatch(r"[0-9]{1,20}", event["run_id"]) or not integer(event["run_attempt"], 1, 999999):
+            raise NotificationError("Invalid saved notification event")
+        parsed_time(event["observed_at"])
+        validate_state_item(event["state"])
+        display = event["display"]
+        if not isinstance(display, dict) or set(display) != {"changed", "duration_ms", "dry_run"} or type(display["changed"]) is not bool or type(display["dry_run"]) is not bool or (display["duration_ms"] is not None and not integer(display["duration_ms"], 0, 3600000)):
+            raise NotificationError("Invalid saved notification display")
+        if not integer(event["dropped_events"], 0, 1000000) or not isinstance(event["message"], str) or len(event["message"]) > 6000 or event["message"] != render_message(event):
+            raise NotificationError("Invalid saved notification message")
+    return saved
+
+
+def validate_saved(saved):
+    try:
+        return _validate_saved(saved)
+    except (TypeError, KeyError, AttributeError, ValueError) as exc:
+        raise NotificationError("Invalid saved notification state") from exc
+
+
+class NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+class Http:
+    def __init__(self):
+        self.opener = build_opener(NoRedirect())
+
+    def request(self, method, url, headers=None, body=None):
+        try:
+            request = Request(url, data=body, headers=headers or {}, method=method)
+            try:
+                response = self.opener.open(request, timeout=5)
+            except HTTPError as exc:
+                response = exc
+            with response:
+                data = response.read(MAX_BYTES + 1)
+                if len(data) > MAX_BYTES:
+                    raise NotificationError("Notification response exceeded the size limit")
+                return response.code, dict(response.headers), data
+        except (OSError, URLError, ValueError) as exc:
+            raise NotificationError("Notification transport unavailable") from exc
+
+
+def decode_json(data):
+    if len(data) > MAX_BYTES:
+        raise NotificationError("Notification JSON exceeded the size limit")
+    try:
+        return json.loads(data.decode("utf-8"))
+    except (ValueError, UnicodeError) as exc:
+        raise NotificationError("Notification JSON is invalid") from exc
+
+
+class GitHub:
+    def __init__(self, token, repository_id, http=None):
+        if not token or not re.fullmatch(r"[0-9]{1,20}", repository_id):
+            raise NotificationError("GitHub notification state credentials are unavailable")
+        self.headers = {"Authorization": "Bearer " + token, "Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28"}
+        self.repository_id = int(repository_id)
+        self.http = http or Http()
+        self.listing_truncated = False
+
+    def get(self, path):
+        status, _, body = self.http.request("GET", API + path, self.headers)
+        if status != 200:
+            raise NotificationError("GitHub notification state read failed (HTTP " + str(status) + ")")
+        return decode_json(body)
+
+    def artifacts(self):
+        result = self.get("/actions/artifacts?name=" + ARTIFACT_NAME + "&per_page=100")
+        if not isinstance(result, dict) or not isinstance(result.get("artifacts"), list):
+            raise NotificationError("Invalid GitHub artifact listing")
+        total = result.get("total_count", len(result["artifacts"]))
+        if not integer(total) or len(result["artifacts"]) > 100:
+            raise NotificationError("Invalid GitHub artifact listing")
+        self.listing_truncated = total > len(result["artifacts"])
+        answer = []
+        for artifact in result["artifacts"]:
+            if not isinstance(artifact, dict) or artifact.get("name") != ARTIFACT_NAME or artifact.get("expired") is not False:
+                continue
+            origin = artifact.get("workflow_run", {})
+            if not isinstance(origin, dict) or origin.get("head_branch") != "main" or origin.get("repository_id") != self.repository_id or origin.get("head_repository_id") != self.repository_id:
+                continue
+            if not integer(artifact.get("id"), 1) or not integer(origin.get("id"), 1) or not integer(artifact.get("size_in_bytes"), 1, MAX_BYTES):
+                continue
+            parsed_time(artifact.get("created_at"))
+            answer.append(artifact)
+        return sorted(answer, key=lambda item: (parsed_time(item["created_at"]), item["id"]), reverse=True)
+
+    def trusted(self, artifact):
+        run = self.get("/actions/runs/" + str(artifact["workflow_run"]["id"]))
+        return (isinstance(run, dict) and run.get("workflow_id") == WORKFLOW_ID and run.get("path") == WORKFLOW_PATH
+                and run.get("head_branch") == "main" and isinstance(run.get("event"), str) and run.get("event") in EVENTS
+                and isinstance(run.get("repository"), dict) and run["repository"].get("id") == self.repository_id
+                and isinstance(run.get("head_repository"), dict) and run["head_repository"].get("id") == self.repository_id)
+
+    def restore(self):
+        candidates = self.artifacts()
+        for artifact in candidates[:20]:
+            if not self.trusted(artifact):
+                continue
+            status, headers, body = self.http.request("GET", API + "/actions/artifacts/" + str(artifact["id"]) + "/zip", self.headers)
+            if status in {302, 307}:
+                location = next((v for k, v in headers.items() if k.lower() == "location"), "")
+                parsed = urlsplit(location)
+                host = parsed.hostname or ""
+                if parsed.scheme != "https" or parsed.username or parsed.password or parsed.port or not (host.endswith(".blob.core.windows.net") or host.endswith(".githubusercontent.com")):
+                    raise NotificationError("Untrusted artifact download redirect")
+                status, _, body = self.http.request("GET", location, {})
+            if status != 200:
+                raise NotificationError("GitHub notification checkpoint download failed")
+            try:
+                with zipfile.ZipFile(io.BytesIO(body)) as archive:
+                    members = archive.infolist()
+                    if len(members) != 1 or members[0].filename != "state.json" or members[0].file_size > MAX_BYTES:
+                        raise NotificationError("Invalid notification checkpoint archive")
+                    saved = validate_saved(decode_json(archive.read(members[0])))
+            except (zipfile.BadZipFile, RuntimeError, OSError) as exc:
+                raise NotificationError("Invalid notification checkpoint archive") from exc
+            return saved, parsed_time(artifact["created_at"])
+        if len(candidates) > 20:
+            raise NotificationError("Notification checkpoint search limit reached; previous state is unknown")
+        if self.listing_truncated:
+            raise NotificationError("Notification checkpoint listing was truncated; previous state is unknown")
+        return None, None
+
+    def prune(self):
+        trusted = [item for item in self.artifacts()[:20] if self.trusted(item)]
+        for artifact in trusted[2:]:
+            status, _, _ = self.http.request("DELETE", API + "/actions/artifacts/" + str(artifact["id"]), self.headers)
+            if status not in {204, 404}:
+                raise NotificationError("GitHub notification checkpoint cleanup failed")
+        return max(0, len(trusted) - 2)
+
+
+def webhook_url(value):
+    try:
+        parsed = urlsplit(value)
+        pairs = parse_qsl(parsed.query, keep_blank_values=True, strict_parsing=True)
+        if parsed.scheme != "https" or parsed.hostname != "chat.googleapis.com" or parsed.username or parsed.password or parsed.port or parsed.fragment or not re.fullmatch(r"/v1/spaces/[A-Za-z0-9_-]+/messages", parsed.path):
+            raise ValueError()
+        if len(pairs) != 2 or {key for key, _ in pairs} != {"key", "token"} or any(not val or len(val) > 4096 for _, val in pairs):
+            raise ValueError()
+        return parsed, pairs
+    except (ValueError, TypeError) as exc:
+        raise NotificationError("Google Chat webhook URL is invalid") from exc
+
+
+def deliver(event, webhook, http, sleep=time.sleep):
+    parsed, pairs = webhook_url(webhook)
+    url = urlunsplit((parsed.scheme, parsed.netloc, parsed.path, urlencode(pairs + [("requestId", event["id"])]), ""))
+    payload = json.dumps({"text": event["message"]}, ensure_ascii=False).encode()
+    for attempt in range(3):
+        try:
+            status, _, body = http.request("POST", url, {"Content-Type": "application/json; charset=UTF-8"}, payload)
+        except NotificationError:
+            status = 0
+        if 200 <= status < 300:
+            try:
+                acknowledgment = decode_json(body)
+                space = parsed.path.split("/")[3]
+                name = acknowledgment.get("name") if isinstance(acknowledgment, dict) else None
+                if isinstance(name, str) and re.fullmatch(r"spaces/" + re.escape(space) + r"/messages/[A-Za-z0-9._~-]{1,256}", name):
+                    return
+            except NotificationError:
+                pass
+            # A successful HTTP status alone cannot confirm a delivered message.
+            status = 0
+        if status not in {0, 408, 429, 500, 502, 503, 504} or attempt == 2:
+            raise NotificationError("Google Chat notification delivery failed" + (" (HTTP " + str(status) + ")" if status else ""))
+        sleep(2 ** attempt)
+
+
+def note(message, env, warning=False):
+    print(("::warning::" if warning else "") + message)
+    path = env.get("GITHUB_STEP_SUMMARY")
+    if path:
+        try:
+            with Path(path).open("a", encoding="utf-8") as stream:
+                stream.write("\n### Google Chat notifications\n\n" + message + "\n")
+        except OSError:
+            print("::warning::Notification summary could not be saved")
+
+
+def output(persist, env):
+    path = env.get("GITHUB_OUTPUT")
+    if path:
+        with Path(path).open("a", encoding="utf-8") as stream:
+            stream.write("persist_state=" + str(persist).lower() + "\n")
+
+
+def build_event(current, old, result, run_id, attempt, now, dropped):
+    kind = "baseline" if old is None else "transition"
+    if old is not None and fingerprint(old) == fingerprint(current):
+        kind = "repair"
+    elif old is not None and current["status"] == "ACTIVE" and old["status"] in {"HOLD", "ERROR", "UNKNOWN", "AUTO_WITHDRAWN", "STOPPED", "OBSERVE"}:
+        kind = "recovery"
+    identity = REPOSITORY + ":" + run_id + ":" + str(attempt) + ":" + fingerprint(current) + ":" + kind
+    observed = now
+    if isinstance(result, dict) and result.get("observed_at"):
+        try:
+            candidate = parsed_time(result["observed_at"])
+            if now - timedelta(days=1) <= candidate <= now + timedelta(minutes=5):
+                observed = candidate
+        except NotificationError:
+            pass
+    event = {"id": str(uuid.uuid5(uuid.NAMESPACE_URL, identity)), "kind": kind,
+             "observed_at": stamp(observed), "run_id": run_id, "run_attempt": attempt,
+             "state": current, "display": display_metadata(result, current), "dropped_events": dropped}
+    event["message"] = render_message(event)
+    return event
+
+
+def save_checkpoint(saved, env, now):
+    saved["checkpoint_at"] = stamp(now)
+    validate_saved(saved)
+    path = Path(env.get("STATE_PATH", ""))
+    if path.name != "state.json":
+        raise NotificationError("Notification state path must end in state.json")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temp = path.with_suffix(".tmp")
+    temp.write_text(json.dumps(saved, sort_keys=True, indent=2) + "\n", encoding="utf-8")
+    temp.replace(path)
+    output(True, env)
+
+
+def notify(env, github, http, now=None, sleep=time.sleep):
+    now = now or utcnow()
+    run_id, attempt_text = env.get("GITHUB_RUN_ID", ""), env.get("GITHUB_RUN_ATTEMPT", "1")
+    if not re.fullmatch(r"[0-9]{1,20}", run_id) or not re.fullmatch(r"[1-9][0-9]{0,5}", attempt_text):
+        raise NotificationError("GitHub notification run identity is unavailable")
+    saved, checkpoint = github.restore()
+    original = json.dumps(saved, sort_keys=True)
+    try:
+        result_path = Path(env.get("APEX_AAAA_RESULT_PATH", ""))
+        if not result_path.is_file() or result_path.stat().st_size > MAX_BYTES:
+            result = None
+        else:
+            result = decode_json(result_path.read_bytes())
+    except (OSError, NotificationError):
+        result = None
+    current = classify(result, env.get("CONTROLLER_OUTCOME", "unknown"))
+    old = saved["observed"] if saved else None
+    if saved is None:
+        saved = {"version": 1, "repository": REPOSITORY, "domain": DOMAIN, "workflow_id": WORKFLOW_ID,
+                 "observed": current, "last_operation": "", "pending": [], "dropped_events": 0,
+                 "checkpoint_at": stamp(now)}
+    operation = run_id + ":" + attempt_text
+    repair = display_metadata(result, current)["changed"] and saved["last_operation"] != operation
+    if old is None or fingerprint(old) != fingerprint(current) or repair:
+        if len(saved["pending"]) >= MAX_PENDING:
+            saved["pending"].pop(0)
+            saved["dropped_events"] += 1
+            note("Notification backlog limit reached; the oldest undelivered event was discarded.", env, True)
+        event = build_event(current, old, result, run_id, int(attempt_text), now, saved["dropped_events"])
+        if not any(item["id"] == event["id"] for item in saved["pending"]):
+            saved["pending"].append(event)
+        saved["observed"] = current
+    if repair:
+        saved["last_operation"] = operation
+    refresh = checkpoint is None or now - checkpoint >= timedelta(days=7)
+    persisted = original
+    persist = original != json.dumps(saved, sort_keys=True) or refresh
+    if persist:
+        # Save new observations before delivery so an ordinary step timeout still
+        # leaves a pending queue for the workflow's always-run artifact upload.
+        save_checkpoint(saved, env, now)
+        persisted = json.dumps(saved, sort_keys=True)
+    delivered, problem = 0, None
+    # Bound one invocation's traffic; a remaining backlog is retried by later runs.
+    for _ in range(min(len(saved["pending"]), 4)):
+        try:
+            deliver(saved["pending"][0], env["GOOGLE_CHAT_WEBHOOK_URL"], http, sleep)
+        except NotificationError as exc:
+            problem = str(exc)
+            break
+        saved["pending"].pop(0)
+        delivered += 1
+        if saved["pending"]:
+            sleep(1)
+    if persisted != json.dumps(saved, sort_keys=True):
+        save_checkpoint(saved, env, now)
+        persist = True
+    if not persist:
+        output(False, env)
+    message = ("Google Chat: " + str(delivered) + " notification(s) delivered; "
+               + str(len(saved["pending"])) + " event(s) pending. "
+               + ("Checkpoint will be saved." if persist else "Status unchanged; no checkpoint upload needed."))
+    note(message, env)
+    if problem:
+        note(problem + "; pending events will be retried by a later controller run. DNS execution was not repeated.", env, True)
+        return 1
+    return 0
+
+
+def main(argv=None, environ=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--prune", action="store_true", help="Remove older trusted checkpoints after a successful upload")
+    args = parser.parse_args(argv)
+    env = os.environ if environ is None else environ
+    try:
+        if not args.prune and not env.get("GOOGLE_CHAT_WEBHOOK_URL"):
+            note("Google Chat notifications are not configured; no message or state operation was attempted.", env)
+            output(False, env)
+            return 0
+        if (env.get("GITHUB_REPOSITORY") != REPOSITORY or env.get("GITHUB_REF") != "refs/heads/main"
+                or env.get("GITHUB_EVENT_NAME") not in EVENTS
+                or env.get("GITHUB_WORKFLOW_REF") != REPOSITORY + "/" + WORKFLOW_PATH + "@refs/heads/main"):
+            raise NotificationError("Notification execution is restricted to the trusted main workflow")
+        if not args.prune:
+            webhook_url(env["GOOGLE_CHAT_WEBHOOK_URL"])
+        http = Http()
+        github = GitHub(env.get("GITHUB_TOKEN", ""), env.get("GITHUB_REPOSITORY_ID", ""), http)
+        if args.prune:
+            removed = github.prune()
+            note("Notification checkpoint cleanup completed; removed " + str(removed) + " older checkpoint(s).", env)
+            return 0
+        return notify(env, github, http)
+    except (NotificationError, OSError) as exc:
+        safe = str(exc) if isinstance(exc, NotificationError) else "Notification state could not be saved"
+        note(safe + ". DNS execution was not repeated or changed.", env, True)
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

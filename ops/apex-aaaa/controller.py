@@ -14,6 +14,7 @@ import argparse
 import base64
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass
+from datetime import datetime, timezone
 import ipaddress
 import json
 import os
@@ -640,17 +641,34 @@ def main(argv=None) -> int:
     parser.add_argument("--apply", action="store_true", help="Permit the single deSEC apex AAAA mutation")
     parser.add_argument("--maintenance-only", action="store_true",
                         help="Withdraw only if the maintenance issue is currently closed; never automatically sync")
+    parser.add_argument("--result-file", help="Atomically save the sanitized result for the notification step")
     args = parser.parse_args(argv)
+    started = time.monotonic()
+    exit_code = 0
     try:
-        write_summary(run(args.apply, maintenance_only=args.maintenance_only))
-        return 0
+        result = run(args.apply, maintenance_only=args.maintenance_only)
     except ControllerError as exc:
         uncertain = isinstance(exc, ApiError) and exc.uncertain
-        write_summary({"mode": "apply" if args.apply else "observe",
-                       "result": "error; a write may have committed" if uncertain else "held: " + str(exc),
-                       "decision": {"action": "hold", "reason": str(exc)},
-                       "write_may_have_occurred": uncertain})
-        return 1 if args.apply else 0
+        result = {"domain": DOMAIN, "rrtype": "AAAA", "subname": "",
+                  "mode": "apply" if args.apply else "observe",
+                  "result": "error; a write may have committed" if uncertain else "held: " + str(exc),
+                  "decision": {"action": "hold", "reason": str(exc)},
+                  "write_may_have_occurred": uncertain}
+        exit_code = 1 if args.apply else 0
+    result["duration_ms"] = max(0, round((time.monotonic() - started) * 1000))
+    result["observed_at"] = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+    if args.result_file:
+        try:
+            path = Path(args.result_file)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            temporary = path.with_name(path.name + ".tmp")
+            temporary.write_text(json.dumps(result, sort_keys=True) + "\n", encoding="utf-8")
+            temporary.replace(path)
+        except OSError:
+            # Notification transport must never change a completed DNS outcome.
+            print("::warning::The notification result file could not be saved; the DNS result below is unchanged.")
+    write_summary(result)
+    return exit_code
 
 
 if __name__ == "__main__":

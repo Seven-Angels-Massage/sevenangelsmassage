@@ -1,6 +1,8 @@
 """Focused safety tests. No external requests and no DNS mutations are made."""
 
 import json
+from pathlib import Path
+import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
@@ -651,6 +653,47 @@ class ReconciliationTests(unittest.TestCase):
             result = c.run(False, {})
         self.assertEqual(result["decision"]["action"], "hold")
         self.assertFalse(result["changed"])
+
+
+class NotificationResultFileTests(unittest.TestCase):
+    def test_result_file_failure_preserves_successful_dns_exit_and_summary(self):
+        report = {"mode": "apply", "decision": {"action": "sync"}, "api_verified": True}
+        with tempfile.TemporaryDirectory() as folder, \
+                patch.object(c, "run", return_value=report), \
+                patch.object(c.Path, "write_text", side_effect=OSError("sensitive-path-detail")), \
+                patch.object(c, "write_summary") as summary, \
+                patch("builtins.print") as output:
+            self.assertEqual(c.main(["--apply", "--result-file", str(Path(folder) / "result.json")]), 0)
+            summary.assert_called_once_with(report)
+            self.assertNotIn("sensitive-path-detail", str(output.call_args_list))
+
+    def test_completed_result_is_saved_without_repeating_dns_work(self):
+        report = {"mode": "apply", "decision": {"action": "sync", "records": list(AAAA)},
+                  "api_verified": True, "changed": True, "result": "changed; deSEC API state verified"}
+        with tempfile.TemporaryDirectory() as folder, \
+                patch.object(c, "run", return_value=report) as run, \
+                patch.object(c, "write_summary"):
+            path = Path(folder) / "notification" / "result.json"
+            self.assertEqual(c.main(["--apply", "--result-file", str(path)]), 0)
+            saved = json.loads(path.read_text())
+            self.assertTrue(saved["api_verified"])
+            self.assertEqual(saved["decision"]["records"], list(AAAA))
+            self.assertIsInstance(saved["duration_ms"], int)
+            self.assertTrue(saved["observed_at"].endswith("Z"))
+            self.assertFalse(path.with_name("result.json.tmp").exists())
+            run.assert_called_once_with(True, maintenance_only=False)
+
+    def test_uncertain_write_is_saved_for_an_honest_failure_notification(self):
+        with tempfile.TemporaryDirectory() as folder, \
+                patch.object(c, "run", side_effect=c.ApiError("API verification unavailable", uncertain=True)) as run, \
+                patch.object(c, "write_summary"):
+            path = Path(folder) / "result.json"
+            self.assertEqual(c.main(["--apply", "--result-file", str(path)]), 1)
+            saved = json.loads(path.read_text())
+            self.assertTrue(saved["write_may_have_occurred"])
+            self.assertFalse(saved.get("api_verified", False))
+            self.assertEqual(saved["decision"]["action"], "hold")
+            run.assert_called_once_with(True, maintenance_only=False)
 
 
 if __name__ == "__main__":
