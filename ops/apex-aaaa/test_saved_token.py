@@ -2,10 +2,12 @@
 
 import copy
 from decimal import Decimal
+import errno
 import io
 import json
 from pathlib import Path
 import ssl
+import socket
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -161,8 +163,13 @@ class PreparationTests(unittest.TestCase):
         cases = [
             ({"id": OTHER_ID}, "target_metadata_unverified"),
             ({"name": PRIVATE_NAME}, "temporary_name_mismatch"),
-            ({"max_age": None}, "temporary_expiry_mismatch"),
-            ({"max_age": "02:00:00"}, "temporary_expiry_mismatch"),
+            ({"max_age": "00:00:00"}, "temporary_expiry_invalid"),
+            ({"max_age": "-01:00:00"}, "temporary_expiry_invalid"),
+            ({"max_age": SECRET}, "temporary_expiry_invalid"),
+            ({"max_age": "NaN"}, "temporary_expiry_invalid"),
+            ({"max_age": "Infinity"}, "temporary_expiry_invalid"),
+            ({"max_age": 3600}, "temporary_expiry_invalid"),
+            ({"max_age": True}, "temporary_expiry_invalid"),
             ({"mfa": False}, "unexpected_token_identity"),
             ({"user_override": "private-account"}, "unexpected_token_identity"),
             ({"perm_create_domain": True}, "unexpected_token_permissions"),
@@ -179,11 +186,29 @@ class PreparationTests(unittest.TestCase):
                 self.assertFalse(server.mutations)
                 self.assertNotIn(PRIVATE_NAME, report.render())
                 self.assertNotIn(OTHER_ID, report.render())
+                self.assertNotIn(SECRET, report.render())
         metadata = temporary()
         del metadata["mfa"]
         server = Server(metadata)
         self.assertEqual(self.run_prepare(server).outcome, "target_metadata_unverified")
         self.assertFalse(server.mutations)
+
+    def test_null_and_positive_lifetimes_pass_without_early_lifetime_changes(self):
+        for max_age, seconds in ((None, None), ("02:00:00", Decimal(7200)),
+                                 ("P2D", Decimal(172800)), ("PT0.5S", Decimal("0.5"))):
+            with self.subTest(max_age=max_age):
+                server = Server(temporary(max_age=max_age))
+                report = self.run_prepare(server)
+                self.assertEqual(report.outcome, "prepared_and_verified")
+                self.assertEqual(report.starting_max_age,
+                                 "no_max_age_limit" if max_age is None else "finite_positive")
+                self.assertEqual(report.starting_max_age_seconds, seconds)
+                for _, _, payload in server.mutations[:-1]:
+                    self.assertNotIn("max_age", payload)
+                    self.assertNotIn("max_unused_period", payload)
+                self.assertEqual(server.mutations[-1], ("PATCH", TOKEN_PATH, s.FINAL_PATCH))
+                if max_age is not None:
+                    self.assertNotIn(max_age, report.render())
 
     def test_unexpected_or_overbroad_policies_cannot_be_repaired_implicitly(self):
         cases = [
@@ -231,9 +256,9 @@ class PreparationTests(unittest.TestCase):
 
     def test_bad_final_guard_preserves_expiry(self):
         server = Server()
-        server.faults[("GET", TOKEN_PATH, 2)] = s.Reply(200, temporary(auto_policy=True, max_age="00:30:00"))
+        server.faults[("GET", TOKEN_PATH, 2)] = s.Reply(200, temporary(auto_policy=True, max_age="00:00:00"))
         report = self.run_prepare(server)
-        self.assertEqual(report.outcome, "temporary_expiry_mismatch")
+        self.assertEqual(report.outcome, "temporary_expiry_invalid")
         self.assertFalse(report.final_mutation_attempted)
         self.assertEqual(len(server.mutations), 2)
 
@@ -355,6 +380,27 @@ class EntryPointTests(unittest.TestCase):
             for hidden in (SECRET, PRIVATE_NAME, OTHER_ID, "Authorization"):
                 self.assertNotIn(hidden, text)
 
+    def test_audit_reports_http_status_and_safe_transport_category(self):
+        server = Server()
+        server.faults[("GET", s.DOMAIN_PATH, 1)] = urllib.error.URLError(socket.gaierror(-2, SECRET))
+        server.faults[("GET", s.TOKENS_PATH, 1)] = s.Reply(503, {"error": SECRET})
+        code, text, server = self.invoke([], server)
+        self.assertNotEqual(code, 0)
+        self.assertIn("Domain HTTP status: `none`; error category: `dns_error`", text)
+        self.assertIn("Management HTTP status: `503`; error category: `none`", text)
+        self.assertNotIn(SECRET, text)
+        self.assertFalse(server.mutations)
+        self.assertEqual(len(server.calls), 2)
+
+    def test_diagnostic_fields_cannot_render_arbitrary_status_or_error_text(self):
+        for status in (SECRET, 99, 600, True, None):
+            with self.subTest(status_type=type(status).__name__):
+                safe_status, category = s.diagnostics(s.Reply(status, error=SECRET))
+                self.assertIsNone(safe_status)
+                self.assertEqual(category, "request_failed")
+        self.assertEqual(s.diagnostics(s.Reply(200)), (200, "none"))
+        self.assertEqual(s.diagnostics(s.Reply(403)), (403, "none"))
+
     def test_unexpected_exception_with_nonstring_args_is_redacted(self):
         def bad_factory(*args):
             raise ValueError({"token": SECRET})
@@ -427,6 +473,27 @@ class TransportTests(unittest.TestCase):
             reply = client.request("GET", s.DOMAIN_PATH)
             self.assertEqual(reply.status, status)
             self.assertNotIn(SECRET, repr(reply))
+
+    def test_transport_failure_categories_use_types_and_codes_only(self):
+        cases = [
+            (ssl.SSLError(SECRET), "tls_error"),
+            (socket.gaierror(-2, SECRET), "dns_error"),
+            (TimeoutError(SECRET), "timeout"),
+            (ConnectionResetError(SECRET), "connection_error"),
+            (OSError(errno.ENETUNREACH, SECRET), "connection_error"),
+            (OSError(errno.ETIMEDOUT, SECRET), "timeout"),
+            (OSError(SECRET), "request_failed"),
+            (OSError([SECRET], SECRET), "request_failed"),
+        ]
+        for error, category in cases:
+            for wrapped in (error, urllib.error.URLError(error)):
+                with self.subTest(category=category, wrapped=isinstance(wrapped, urllib.error.URLError)):
+                    client, _, _ = self.transport(wrapped)
+                    reply = client.request("GET", s.DOMAIN_PATH)
+                    self.assertEqual(reply.error, category)
+                    self.assertNotIn(SECRET, repr(reply))
+        client, _, _ = self.transport(urllib.error.URLError(SECRET))
+        self.assertEqual(client.request("GET", s.DOMAIN_PATH).error, "request_failed")
 
     def test_no_other_token_dns_write_or_external_url_is_allowed(self):
         client, opener, _ = self.transport(Response(body={}))

@@ -11,10 +11,12 @@ from __future__ import annotations
 import argparse
 from dataclasses import dataclass, field
 from decimal import Decimal, InvalidOperation
+import errno
 import json
 import os
 from pathlib import Path
 import re
+import socket
 import ssl
 import sys
 from typing import Any
@@ -32,6 +34,10 @@ TEMPORARY_NAME = "SAM AAAA temporary setup"
 FINAL_NAME = "SAM apex AAAA controller"
 TIMEOUT_SECONDS = 12
 MAX_RESPONSE_BYTES = 262_144
+SAFE_ERRORS = frozenset({
+    "request_not_allowed", "invalid_response", "response_too_large", "request_failed",
+    "tls_error", "dns_error", "timeout", "connection_error",
+})
 DEFAULT_DENY = {"domain": None, "subname": None, "type": None, "perm_write": False}
 EXACT_ALLOW = {"domain": DOMAIN, "subname": "", "type": "AAAA", "perm_write": True}
 FINAL_PATCH = {
@@ -94,6 +100,37 @@ class Reply:
     status: int | None = None
     body: Any = field(default=None, repr=False)
     error: str | None = None
+
+
+def transport_error(error: Exception) -> str:
+    """Classify by known exception types/codes, never messages or class names."""
+    if isinstance(error, urllib.error.URLError) and isinstance(error.reason, Exception):
+        error = error.reason
+    if isinstance(error, ssl.SSLError):
+        return "tls_error"
+    if isinstance(error, socket.gaierror):
+        return "dns_error"
+    if isinstance(error, TimeoutError):
+        return "timeout"
+    if isinstance(error, ConnectionError):
+        return "connection_error"
+    if isinstance(error, OSError) and type(error.errno) is int:
+        if error.errno == errno.ETIMEDOUT:
+            return "timeout"
+        if error.errno in {
+            errno.ECONNREFUSED, errno.ECONNRESET, errno.ECONNABORTED,
+            errno.ENETUNREACH, errno.EHOSTUNREACH, errno.ENETDOWN, errno.EPIPE,
+        }:
+            return "connection_error"
+    return "request_failed"
+
+
+def diagnostics(reply: Reply) -> tuple[int | None, str]:
+    status = reply.status if type(reply.status) is int and 100 <= reply.status <= 599 else None
+    if reply.error is None:
+        return status, "none"
+    category = reply.error if isinstance(reply.error, str) and reply.error in SAFE_ERRORS else "request_failed"
+    return status, category
 
 
 class NoRedirects(urllib.request.HTTPRedirectHandler):
@@ -160,20 +197,20 @@ class DeSEC:
                 return Reply(status, body)
         except urllib.error.HTTPError as error:
             # Do not read, print, or propagate the body, URL, headers or reason.
-            status = error.code if type(error.code) is int else None
+            status = error.code if type(error.code) is int and 100 <= error.code <= 599 else None
             error.close()
             return Reply(status)
-        except Exception:
-            return Reply(error="request_failed")
+        except Exception as error:
+            return Reply(error=transport_error(error))
 
 
 def call(client: DeSEC, method: str, path: str, payload: dict | None = None) -> Reply:
     try:
         response = client.request(method, path, payload)
         return response if isinstance(response, Reply) else Reply(error="invalid_response")
-    except Exception:
+    except Exception as error:
         # Includes unexpected transport exceptions, which can contain headers.
-        return Reply(error="request_failed")
+        return Reply(error=transport_error(error))
 
 
 def response_state(reply: Reply) -> str:
@@ -184,16 +221,20 @@ def response_state(reply: Reply) -> str:
     }.get(reply.status, "unverified")
 
 
-def domain_access(client: DeSEC) -> str:
+def domain_access(client: DeSEC, report: Report | None = None) -> str:
     reply = call(client, "GET", DOMAIN_PATH)
+    if report is not None:
+        report.domain_http_status, report.domain_error = diagnostics(reply)
     if reply.status == 200 and reply.error is None and isinstance(reply.body, dict):
         if reply.body.get("name") == DOMAIN:
             return "verified"
     return response_state(reply)
 
 
-def management_access(client: DeSEC) -> str:
+def management_access(client: DeSEC, report: Report | None = None) -> str:
     reply = call(client, "GET", TOKENS_PATH)
+    if report is not None:
+        report.management_http_status, report.management_error = diagnostics(reply)
     if reply.error is None and reply.status in (200, 403):
         return "enabled" if reply.status == 200 else "disabled"
     return response_state(reply)
@@ -249,8 +290,10 @@ def metadata_problem(reply: Reply, token_id: str, *, final: bool = False) -> str
         if (metadata["max_age"] is not None or metadata["max_unused_period"] is not None
                 or metadata["auto_policy"] is not True):
             return "final_metadata_unverified"
-    elif duration_seconds(metadata["max_age"]) != Decimal(3600):
-        return "temporary_expiry_mismatch"
+    elif metadata["max_age"] is not None:
+        lifetime = duration_seconds(metadata["max_age"])
+        if lifetime is None or lifetime <= 0:
+            return "temporary_expiry_invalid"
     return None
 
 
@@ -260,6 +303,12 @@ class Report:
     secret_present: bool = False
     domain: str = "not_checked"
     management: str = "not_checked"
+    domain_http_status: int | None = None
+    domain_error: str = "not_checked"
+    management_http_status: int | None = None
+    management_error: str = "not_checked"
+    starting_max_age: str = "not_checked"
+    starting_max_age_seconds: Decimal | None = None
     policy_read: str = "not_checked"
     scope_verified: bool = False
     identity_verified: bool = False
@@ -276,15 +325,18 @@ class Report:
         return self
 
     def render(self) -> str:
-        # Every value below is generated by this program, never copied from a
-        # response, exception, user-supplied UUID or token secret.
+        # Render fixed labels and validated numeric diagnostics only, never
+        # response text, exception text, a user-supplied UUID or token secret.
         yesno = lambda value: "yes" if value else "no"
         lines = [
             "## Saved deSEC credential check", "",
             f"- Operation: `{self.mode}`.",
             f"- Expected secret `{SECRET_NAME}` available: **{yesno(self.secret_present)}**.",
             f"- Exact domain read: `{self.domain}`.",
+            f"- Domain HTTP status: `{self.domain_http_status if self.domain_http_status is not None else 'none'}`; error category: `{self.domain_error}`.",
             f"- Token-management access: `{self.management}`.",
+            f"- Management HTTP status: `{self.management_http_status if self.management_http_status is not None else 'none'}`; error category: `{self.management_error}`.",
+            f"- Starting max_age: `{self.starting_max_age}`; duration in seconds: `{format(self.starting_max_age_seconds, 'f') if self.starting_max_age_seconds is not None else 'none'}`.",
             f"- Own policy read: `{self.policy_read}`.",
             f"- Exact apex AAAA write scope verified: **{yesno(self.scope_verified)}**.",
             f"- Current-secret ownership verified by postchecks: **{yesno(self.identity_verified)}**.",
@@ -302,7 +354,7 @@ class Report:
         elif self.final_mutation_attempted:
             lines.append("The final change was attempted. A partial or lost response is not proof of a permanent credential. Do not retry automatically; inspect this same token in deSEC before activation.")
         elif self.mutation_attempted:
-            lines.append("Scope setup was attempted. This run did not request removal of the temporary expiry. Inspect the same token before a manual retry.")
+            lines.append("Scope setup was attempted. This run did not request any lifetime change. Inspect the same token before a manual retry.")
         else:
             lines.append("No mutation was attempted.")
         if self.outcome == "temporary_name_mismatch":
@@ -312,8 +364,8 @@ class Report:
 
 def audit(client: DeSEC, report: Report) -> Report:
     report.stage = "read_only_audit"
-    report.domain = domain_access(client)
-    report.management = management_access(client)
+    report.domain = domain_access(client, report)
+    report.management = management_access(client, report)
     complete = report.domain == "verified" and report.management in ("enabled", "disabled")
     return report.finish("audit_complete" if complete else "audit_incomplete", 0 if complete else 1)
 
@@ -322,8 +374,8 @@ def postchecks(client: DeSEC, report: Report, policy_path: str) -> None:
     policies = call(client, "GET", policy_path)
     report.scope_verified = policy_state(policies) == "exact"
     report.policy_read = "verified" if report.scope_verified else response_state(policies)
-    report.management = management_access(client)
-    report.domain = domain_access(client)
+    report.management = management_access(client, report)
+    report.domain = domain_access(client, report)
     # Once management is denied, deSEC permits reading policies only when the
     # path UUID is the actual authenticated token. Never infer from a name.
     report.identity_verified = report.scope_verified and report.management == "disabled"
@@ -333,8 +385,8 @@ def prepare(client: DeSEC, report: Report, token_id: str) -> Report:
     token_path = TOKENS_PATH + token_id + "/"
     policy_path = token_path + "policies/rrsets/"
     report.stage = "preparation_preflight"
-    report.domain = domain_access(client)
-    report.management = management_access(client)
+    report.domain = domain_access(client, report)
+    report.management = management_access(client, report)
     if report.domain != "verified":
         return report.finish("domain_access_unverified")
     if report.management == "disabled":
@@ -348,6 +400,17 @@ def prepare(client: DeSEC, report: Report, token_id: str) -> Report:
 
     report.stage = "temporary_token_guards"
     metadata = call(client, "GET", token_path)
+    if (metadata.status == 200 and metadata.error is None and isinstance(metadata.body, dict)
+            and metadata.body.get("id") == token_id and "max_age" in metadata.body):
+        max_age = metadata.body["max_age"]
+        lifetime = duration_seconds(max_age)
+        if max_age is None:
+            report.starting_max_age = "no_max_age_limit"
+        elif lifetime is not None and lifetime > 0:
+            report.starting_max_age = "finite_positive"
+            report.starting_max_age_seconds = lifetime
+        else:
+            report.starting_max_age = "invalid"
     problem = metadata_problem(metadata, token_id)
     if problem:
         return report.finish(problem)
@@ -379,8 +442,8 @@ def prepare(client: DeSEC, report: Report, token_id: str) -> Report:
     report.scope_verified = True
     report.policy_read = "verified"
 
-    # Recheck temporary identity, permissions and lifetime immediately before
-    # the one request that removes the temporary expiry and all admin rights.
+    # Recheck setup identity, permissions and a valid lifetime immediately before
+    # the one request that sets the final lifetime and removes all admin rights.
     report.stage = "final_metadata_guard"
     fresh = call(client, "GET", token_path)
     problem = metadata_problem(fresh, token_id)

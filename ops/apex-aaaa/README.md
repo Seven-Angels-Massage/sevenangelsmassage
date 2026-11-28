@@ -178,7 +178,7 @@ Never put the secret in a committed file, issue, pull request, or workflow log.
 
 #### Browser setup when a temporary token is already saved in GitHub
 
-Use this route if you have already pasted your one-hour temporary setup token
+Use this route if you have already pasted your temporary setup token
 into the GitHub secret. It restricts that same token in place, so the saved
 secret value does not need to be copied again. No PowerShell download is needed.
 
@@ -193,8 +193,11 @@ Keep these three different values separate:
 1. In [deSEC's token dashboard](https://desec.io/tokens), find the exact temporary
    token whose secret you saved in GitHub. Its name must be
    `SAM AAAA temporary setup`. If needed, rename that same token; do not choose a
-   different token by name alone. It must still be within its one-hour maximum
-   age, with **Can manage tokens** enabled and domain creation/deletion disabled.
+   different token by name alone. It must still be valid, with **Can manage
+   tokens** enabled and domain creation/deletion disabled. An existing valid
+   token may have no expiration or a positive maximum age; exactly one hour is
+   not required. Its current lifetime remains unchanged until the final
+   permission update.
 2. Copy that token's **ID** (UUID). The current deSEC token table does not have
    an ID column: its trash icon opens a confirmation dialog displaying the
    token's name and ID. Open that dialog for this exact token, copy only the ID,
@@ -210,11 +213,13 @@ Keep these three different values separate:
 4. To prepare the saved token, check **Restrict saved temporary token**, paste
    the UUID into **deSEC token ID**, then select **Run workflow**. The checkbox
    confirms that this UUID belongs to the temporary token saved as the GitHub
-   secret. Do not enter the secret value in that field.
+   secret. The current ID is prefilled from Nathan's confirmed preparation run.
+   If you replace the GitHub secret with another token, replace this ID with
+   that new token's UUID as well. Do not enter the secret value in that field.
 5. Open the run and read **Verify or prepare saved deSEC token**. Preparation
    first creates and verifies the deny-by-default policy and the single apex
    AAAA allowance shown above. Its final update removes token-management and
-   domain-management permissions, removes the one-hour and unused-time expiry,
+   domain-management permissions, clears any maximum-age and unused-time expiry,
    and renames the token to `SAM apex AAAA controller`. The same secret remains
    saved in GitHub. Keep this prepared token; it is now the controller credential.
 
@@ -222,8 +227,8 @@ Preparation is serialized with controller runs. It does not update GitHub
 variables, create or delete DNS records, or change the START/STOP issue.
 Complete the observation and activation steps below separately.
 
-If the token has already expired, it cannot prepare itself. Create a fresh
-one-hour temporary token with the settings above, update the existing GitHub
+If a token with an expiration has already expired, it cannot prepare itself.
+Create a fresh temporary token with the settings above, update the existing GitHub
 secret's **value**, and use the new token's UUID. If a run reports an interrupted
 or unverified final update, inspect that exact token in deSEC before trying
 again; a green read-only audit cannot prove that the expiry was removed.

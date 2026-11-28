@@ -19,9 +19,10 @@ on:
         type: boolean
         default: false
       token_id:
-        description: "deSEC token ID (UUID, not its secret); required only when preparing"
+        description: "deSEC token ID (UUID). Prefilled for your saved token; replace if that token changes."
         type: string
         required: false
+        default: "84ffb6b4-8785-450c-b118-5a86a6ed8baa"
 
 permissions:
   contents: read
