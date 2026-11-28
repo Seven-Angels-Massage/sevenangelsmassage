@@ -420,7 +420,7 @@ def chat_error_detail(body):
                         if isinstance(field, str) and field in fields:
                             labels.append("field=" + fields[field])
     # Text wording is not an API contract. These labels aid diagnosis only and
-    # never change retry behavior, credentials, or the idempotency request ID.
+    # never change retry behavior, credentials, or request parameters.
     message = error.get("message")
     if isinstance(message, str):
         lowered = message.lower()
@@ -443,7 +443,10 @@ def chat_error_detail(body):
 
 def deliver(event, webhook, http, sleep=time.sleep):
     parsed, pairs = webhook_url(webhook)
-    url = urlunsplit((parsed.scheme, parsed.netloc, parsed.path, urlencode(pairs + [("requestId", event["id"])]), ""))
+    # Incoming webhooks rejected requestId in the live diagnostic run. Use the
+    # documented key/token URL. Event IDs still deduplicate our saved queue;
+    # webhook delivery itself cannot promise exactly-once acknowledgment.
+    url = urlunsplit((parsed.scheme, parsed.netloc, parsed.path, urlencode(pairs), ""))
     payload = json.dumps({"text": event["message"]}, ensure_ascii=False).encode()
     for attempt in range(3):
         body = b""

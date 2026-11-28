@@ -122,7 +122,7 @@ class RetryPendingTests(unittest.TestCase):
         self.assertEqual(len(http.calls), 1)
         method, url, _, body = http.calls[0]
         self.assertEqual(method, "POST")
-        self.assertEqual(parse_qs(urlsplit(url).query)["requestId"], [original["pending"][0]["id"]])
+        self.assertEqual(parse_qs(urlsplit(url).query), {"key": ["SECRET_KEY"], "token": ["SECRET_TOKEN"]})
         self.assertEqual(json.loads(body), {"text": original["pending"][0]["message"]})
         recovered = self.state()
         self.assertEqual(recovered["pending"], [])

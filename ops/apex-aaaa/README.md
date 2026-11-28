@@ -405,7 +405,7 @@ cleanly skips notifications.
 Publishing a change to the notifier or its workflow on `main` also retries
 already queued messages. This delivery-only run skips the DNS controller and its
 dependencies, does not read a new DNS result, and cannot create a baseline. It
-preserves each queued event's original timestamp, message, and request ID.
+preserves each queued event's original timestamp, message, and internal event ID.
 It can deliver pending messages while the ordinary DNS controller is paused.
 If Google rejects a request, the summary shows only recognized error codes and
 fixed diagnostic labels; the webhook URL, credentials, and raw response are
@@ -418,7 +418,13 @@ is refreshed weekly. Retention is 90 days. No webhook or deSEC secret is stored
 in artifacts. The job's `actions: write` permission is used for this checkpoint
 cleanup, not repository edits or workflow dispatch.
 
-Delivery uses bounded retries and a stable Google Chat request ID. Pending
+Delivery uses the incoming webhook's documented `key`/`token` URL and bounded
+retries. Google rejected the extra `requestId` parameter for incoming webhooks
+during live verification, so it is not sent. Stable internal event IDs prevent
+the same event from being queued repeatedly, and acknowledged messages are
+removed from the saved queue. If Google accepts a message but its response or
+the subsequent checkpoint upload is lost, a retry can produce a duplicate;
+incoming webhook delivery is not guaranteed to be exactly once. Pending
 observed changes can be retried on later runs, up to 16 queued events with four
 attempted per run. If a prolonged delivery problem fills that queue, an explicit
 notice identifies discarded older events. This is best-effort delivery,
@@ -489,7 +495,7 @@ credentials or DNS writes.
 - [Google Chat incoming webhooks and eligibility](https://developers.google.com/workspace/chat/quickstart/webhooks)
 - [Google Chat account feature differences](https://support.google.com/chat/answer/9291345)
 - [Google Chat notification settings](https://support.google.com/chat/answer/7655718)
-- [Google Chat message creation and request IDs](https://developers.google.com/workspace/chat/api/reference/rest/v1/spaces.messages/create)
+- [Google Chat message creation](https://developers.google.com/workspace/chat/api/reference/rest/v1/spaces.messages/create)
 - [GitHub artifact API](https://docs.github.com/en/rest/actions/artifacts)
 - [deSEC RRset API](https://desec.readthedocs.io/en/latest/dns/rrsets.html)
 - [deSEC token policies](https://desec.readthedocs.io/en/latest/auth/tokens.html#token-scoping-policies)

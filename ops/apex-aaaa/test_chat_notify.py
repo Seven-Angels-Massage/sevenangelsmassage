@@ -305,7 +305,7 @@ class NotificationTests(unittest.TestCase):
 
 
 class TransportTests(unittest.TestCase):
-    def test_400_diagnostics_are_allowlisted_and_do_not_disable_request_id(self):
+    def test_400_diagnostics_are_allowlisted_and_do_not_retry_invalid_requests(self):
         actual = result()
         event = n.build_event(n.classify(actual, "success"), None, actual, "123", 1, NOW, 0)
         secret = "SECRET_VALUE_THAT_MUST_NOT_LEAK"
@@ -325,7 +325,17 @@ class TransportTests(unittest.TestCase):
         for disallowed in [secret, HOOK, "SECRET_KEY", "SECRET_TOKEN", "https:"]:
             self.assertNotIn(disallowed, message)
         self.assertEqual(len(http.calls), 1)
-        self.assertIn("requestId=" + event["id"], http.calls[0][1])
+        self.assertEqual(http.calls[0][1], HOOK)
+
+    def test_webhook_request_contains_only_copied_credentials_and_text(self):
+        actual = result()
+        event = n.build_event(n.classify(actual, "success"), None, actual, "123", 1, NOW, 0)
+        http = FakeHttp()
+        n.deliver(event, HOOK, http, lambda seconds: None)
+        method, url, headers, body = http.calls[0]
+        self.assertEqual((method, url), ("POST", HOOK))
+        self.assertEqual(headers, {"Content-Type": "application/json; charset=UTF-8"})
+        self.assertEqual(json.loads(body), {"text": event["message"]})
 
     def test_error_diagnostics_ignore_arbitrary_or_malformed_values(self):
         for body in [b"SECRET_TOKEN", b"[]", b'{"error":null}',
