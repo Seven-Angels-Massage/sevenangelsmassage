@@ -10,7 +10,7 @@ on:
     types: [closed, reopened]
   schedule:
     # GitHub's minimum is five minutes; schedules can still be delayed.
-    - cron: "2-57/5 * * * *"
+    - cron: "1-56/5 * * * *"
   workflow_dispatch:
     inputs:
       apply:
