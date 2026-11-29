@@ -77,7 +77,8 @@ DUAL_REASONS = {
     "DUAL_SYNC": "Desired apex AAAA set obtained exclusively from Cloudflare www; see destination verification",
     "DUAL_STOP": "STOP requested; managed apex AAAA withdrawal",
     "DUAL_SOURCE_NODATA": "Both Cloudflare www authorities returned NODATA throughout the confirmation window",
-    "DUAL_DNS_DOWN": "Cloudflare www and apex authorities unreachable; deSEC DNS control passed",
+    "DUAL_DNS_DOWN": "Cloudflare www and zone SOA unreachable throughout confirmation; independent authoritative root SOA control passed",
+    "DUAL_STATE_HOLD": "Persistent reconciliation state unavailable or could not be safely invalidated; no DNS writes authorized",
     "DUAL_APEX_NODATA": "Cloudflare apex AAAA repeatedly absent and could not be restored; deSEC withdrawal",
     "DUAL_APEX_HOLD": "Cloudflare publication not confirmed; retain deSEC unless withdrawal is independently justified",
     "DUAL_DISCOVERY_HOLD": "Independent nameserver discovery did not agree; reconciliation held",
@@ -494,7 +495,7 @@ def display_metadata(result, state):
             source = canonical_records(decision.get("records"))
             if source:
                 meta["source_records"] = source
-        if all(item.get("verification") in ("NONE", "DNS", "API", "API_AND_DNS") for item in providers.values()):
+        if all(item.get("verification") in ("NONE", "DNS", "API", "API_AND_DNS", "CHECKPOINT") for item in providers.values()):
             meta["provider_verification"] = {name: item["verification"] for name, item in providers.items()}
     meta["resolver_checks"] = resolver_metadata(result)
     return meta
@@ -527,7 +528,8 @@ def render_message(event):
             lines.append(label + ": " + PROVIDER_REASONS[state["providers"][name]])
             if "provider_verification" in meta:
                 evidence = {"NONE": "Not verified", "DNS": "Authoritative DNS (no API call)",
-                            "API": "API confirmed", "API_AND_DNS": "API and authoritative DNS confirmed"}
+                            "API": "API confirmed", "API_AND_DNS": "API and authoritative DNS confirmed",
+                            "CHECKPOINT": "Last successful API operation (no current API call)"}
                 lines.append(label + " verification: " + evidence[meta["provider_verification"][name]])
             if name in changes:
                 lines.append(label + " API change: " + ("AAAA updated" if changes[name] == "sync" else "AAAA withdrawn"))
@@ -659,7 +661,7 @@ def _validate_saved(saved):
         if "provider_verification" in display:
             evidence = display["provider_verification"]
             if ("providers" not in event["state"] or not isinstance(evidence, dict) or set(evidence) != {"cloudflare", "desec"}
-                    or any(value not in ("NONE", "DNS", "API", "API_AND_DNS") for value in evidence.values())):
+                    or any(value not in ("NONE", "DNS", "API", "API_AND_DNS", "CHECKPOINT") for value in evidence.values())):
                 raise NotificationError("Invalid saved provider verification")
         if "provider_changes" in display:
             changes = display["provider_changes"]
@@ -714,13 +716,15 @@ def decode_json(data):
 
 
 class GitHub:
-    def __init__(self, token, repository_id, http=None):
+    def __init__(self, token, repository_id, http=None, *, artifact_name=ARTIFACT_NAME, validator=None):
         if not token or not re.fullmatch(r"[0-9]{1,20}", repository_id):
             raise NotificationError("GitHub notification state credentials are unavailable")
         self.headers = {"Authorization": "Bearer " + token, "Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28"}
         self.repository_id = int(repository_id)
         self.http = http or Http()
         self.listing_truncated = False
+        self.artifact_name = artifact_name
+        self.validator = validator or validate_saved
 
     def get(self, path):
         status, _, body = self.http.request("GET", API + path, self.headers)
@@ -729,7 +733,7 @@ class GitHub:
         return decode_json(body)
 
     def artifacts(self):
-        result = self.get("/actions/artifacts?name=" + ARTIFACT_NAME + "&per_page=100")
+        result = self.get("/actions/artifacts?name=" + self.artifact_name + "&per_page=100")
         if not isinstance(result, dict) or not isinstance(result.get("artifacts"), list):
             raise NotificationError("Invalid GitHub artifact listing")
         total = result.get("total_count", len(result["artifacts"]))
@@ -738,7 +742,7 @@ class GitHub:
         self.listing_truncated = total > len(result["artifacts"])
         answer = []
         for artifact in result["artifacts"]:
-            if not isinstance(artifact, dict) or artifact.get("name") != ARTIFACT_NAME or artifact.get("expired") is not False:
+            if not isinstance(artifact, dict) or artifact.get("name") != self.artifact_name or artifact.get("expired") is not False:
                 continue
             origin = artifact.get("workflow_run", {})
             if not isinstance(origin, dict) or origin.get("head_branch") != "main" or origin.get("repository_id") != self.repository_id or origin.get("head_repository_id") != self.repository_id:
@@ -776,7 +780,7 @@ class GitHub:
                     members = archive.infolist()
                     if len(members) != 1 or members[0].filename != "state.json" or members[0].file_size > MAX_BYTES:
                         raise NotificationError("Invalid notification checkpoint archive")
-                    saved = validate_saved(decode_json(archive.read(members[0])))
+                    saved = self.validator(decode_json(archive.read(members[0])))
             except (zipfile.BadZipFile, RuntimeError, OSError) as exc:
                 raise NotificationError("Invalid notification checkpoint archive") from exc
             return saved, parsed_time(artifact["created_at"])

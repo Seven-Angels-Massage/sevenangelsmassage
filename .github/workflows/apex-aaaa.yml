@@ -72,6 +72,7 @@ jobs:
         timeout-minutes: 5
         env:
           PYTHONUNBUFFERED: "1"
+          DNS_STATE_PATH: ${{ runner.temp }}/apex-aaaa-reconcile/state.json
           GITHUB_TOKEN: ${{ github.token }}
           DESEC_APEX_AAAA_TOKEN: ${{ github.ref == 'refs/heads/main' && secrets.DESEC_APEX_AAAA_TOKEN || '' }}
           EXCLUSIVE_APEX_AAAA_OWNER: ${{ vars.EXCLUSIVE_APEX_AAAA_OWNER }}
@@ -104,6 +105,23 @@ jobs:
           else
             python "$controller" --result-file "$result_file"
           fi
+      - name: Save verified DNS reconciliation state
+        id: dns_state
+        if: ${{ always() && github.ref == 'refs/heads/main' && vars.APEX_AAAA_DUAL_MODE == 'enabled' && !(github.event_name == 'workflow_dispatch' && inputs.dual_preview) && steps.dns.outcome == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: apex-aaaa-reconcile-state-v1
+          path: ${{ runner.temp }}/apex-aaaa-reconcile/state.json
+          if-no-files-found: ignore
+          retention-days: 90
+          overwrite: true
+      - name: Retain only the latest DNS reconciliation checkpoints
+        if: ${{ always() && steps.dns_state.outcome == 'success' && steps.dns_state.outputs.artifact-id != '' }}
+        continue-on-error: true
+        timeout-minutes: 1
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python ops/apex-aaaa/dual_controller.py --prune-state
       - name: Notify Google Chat when actual status changes
         id: chat
         if: ${{ always() && github.ref == 'refs/heads/main' && steps.checkout.outcome == 'success' && !(github.event_name == 'workflow_dispatch' && inputs.dual_preview) }}

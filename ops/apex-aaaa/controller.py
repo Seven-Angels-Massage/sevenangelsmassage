@@ -310,15 +310,16 @@ def discover_at(resolver: str, hostname: str) -> Discovery:
         return Discovery(detail="DoH failure: " + type(exc).__name__, http_status=status, http_version=protocol)
 
 
-def discover(diagnostics: dict | None = None) -> tuple[dict[str, tuple[str, ...]], bool]:
-    jobs = [(hostname, resolver) for hostname in (*CF_NS, *DESEC_NS)
+def discover(diagnostics: dict | None = None, *, include_desec: bool = True) -> tuple[dict[str, tuple[str, ...]], bool]:
+    nameservers = (*CF_NS, *DESEC_NS) if include_desec else CF_NS
+    jobs = [(hostname, resolver) for hostname in nameservers
             for resolver in DOH_RESOLVERS]
     with ThreadPoolExecutor(max_workers=len(jobs)) as pool:
         answers = list(pool.map(lambda job: discover_at(job[1], job[0]), jobs))
     endpoints = {}
     trusted_cf = True
     width = len(DOH_RESOLVERS)
-    for index, hostname in enumerate((*CF_NS, *DESEC_NS)):
+    for index, hostname in enumerate(nameservers):
         observations = answers[width * index:width * (index + 1)]
         # Vote on complete, normalized endpoint sets, not nonempty responses
         # or individual addresses. Failed lookups do not vote.
