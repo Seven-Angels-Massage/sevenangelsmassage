@@ -323,6 +323,8 @@ def status(code, *, verified=False, changed=False, action=None, verification="NO
 
 
 def ds_error(exc):
+    if isinstance(exc, c.RateLimitError):
+        return {**status("DESEC_API_HTTP_429"), "retry_after_seconds": exc.retry_after_seconds}
     code = n.desec_failure_reason({"write_may_have_occurred": isinstance(exc, c.ApiError) and exc.uncertain},
                                   {"reason": str(exc)})
     return status(code or "DESEC_API_RESPONSE")
@@ -350,9 +352,13 @@ def read_ds(api):
     try:
         minimum = api.minimum_ttl()
         initial = api.snapshot()
-        return initial, status("DESEC_TTL_BLOCKED" if minimum > TTL else "DESEC_READY")
+        result = status("DESEC_TTL_BLOCKED" if minimum > TTL else "DESEC_READY")
     except c.ControllerError as exc:
-        return None, ds_error(exc)
+        initial, result = None, ds_error(exc)
+    wait = getattr(api, "rate_limit_retry_seconds", None)
+    if type(wait) is int:
+        result["preview_retry_wait_seconds"] = wait
+    return initial, result
 
 
 def run(apply=False, environ=None, *, maintenance_only=False, maintenance_reader=None,
@@ -390,7 +396,9 @@ def run(apply=False, environ=None, *, maintenance_only=False, maintenance_reader
         return finish("hold", (), "DUAL_CONTROL_HOLD", *retained, save_state=False)
     cf_token, ds_token = env.get("CLOUDFLARE_APEX_AAAA_TOKEN", ""), env.get("DESEC_APEX_AAAA_TOKEN", "")
     cf_api = cf_api or (Cloudflare(cf_token) if cf_token else None)
-    ds_api = ds_api or (c.DeSEC(ds_token, read_attempts=4) if ds_token else None)
+    ds_api = ds_api or (c.DeSEC(ds_token, read_attempts=4,
+                                preview_rate_limit_retry=not apply and env.get("DUAL_PREVIEW") == "true")
+                        if ds_token else None)
     diag = result["bootstrap_diagnostics"]
     closed = maintenance.state == "closed"
     samples, endpoints, trusted = [], {}, False

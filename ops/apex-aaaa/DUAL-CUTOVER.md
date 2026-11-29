@@ -47,7 +47,11 @@ is read-only and does not send Chat messages. Never enable live dual mode before
   DNSSEC records. API read errors have bounded retry budgets. Ambiguous writes
   are reread first; if already committed, do not repeat; if unchanged baseline,
   retry up to three times; if unknown or concurrent change, hold for a later run.
-  Authentication errors and rate limits are not blindly retried.
+  Authentication errors and rate limits are not blindly retried. The explicit
+  read-only dual preview may honor one numeric Retry-After of at most five
+  seconds across both deSEC GET requests, within the existing attempt budget.
+  Live apply and all writes retain their no-429-retry policy. The preview
+  reports validated retry timing or null; never logs raw response headers.
 - The state artifact apex-aaaa-reconcile-state-v1 stores public DNS data only:
   last confirmed source, separate last successful API-verified provider RRsets,
   verified Cloudflare endpoints/time, and manual control. Unknown/pending

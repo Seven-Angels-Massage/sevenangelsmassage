@@ -78,6 +78,23 @@ class ApiError(ControllerError):
         self.uncertain = uncertain
 
 
+class RateLimitError(ApiError):
+    """Only the validated numeric Retry-After is safe to expose."""
+    def __init__(self, retry_after_seconds: int | None, *, preview_retry_used=False):
+        super().__init__("deSEC API rate-limited (429); no further retry" if preview_retry_used
+                         else "deSEC API rate-limited (429); no retry in this run")
+        self.retry_after_seconds = retry_after_seconds
+
+
+def retry_after_seconds(response) -> int | None:
+    value = getattr(response, "headers", {}).get("Retry-After")
+    # deSEC documents delay-seconds, not an HTTP-date. Bound to its daily window.
+    if not isinstance(value, str) or not 1 <= len(value) <= 6 or not value.isascii() or not value.isdecimal():
+        return None
+    seconds = int(value)
+    return seconds if seconds <= 86400 else None
+
+
 @dataclass(frozen=True)
 class Probe:
     state: str  # healthy, nodata (confirmed empty AAAA), down, or unknown
@@ -445,7 +462,8 @@ def assert_patch_scope(payload):
 
 
 class DeSEC:
-    def __init__(self, token: str, session=None, sleep: Callable[[float], None] = time.sleep, *, read_attempts: int = 2):
+    def __init__(self, token: str, session=None, sleep: Callable[[float], None] = time.sleep, *,
+                 read_attempts: int = 2, preview_rate_limit_retry: bool = False):
         if not token or "\n" in token or "\r" in token:
             raise ControllerError("A dedicated DESEC_APEX_AAAA_TOKEN is required")
         self.session = session or requests.Session()
@@ -454,6 +472,8 @@ class DeSEC:
         if type(read_attempts) is not int or not 1 <= read_attempts <= 4:
             raise ControllerError("Invalid deSEC read retry budget")
         self.read_attempts = read_attempts
+        self.preview_rate_limit_retry = preview_rate_limit_retry is True
+        self.rate_limit_retry_seconds = None
 
     def request(self, method: str, url: str, payload=None):
         if method == "GET":
@@ -481,7 +501,15 @@ class DeSEC:
             if method == "GET" and url == API_RRSET and status == 404:
                 return None
             if status == 429:
-                raise ApiError("deSEC API rate-limited (429); no retry in this run")
+                delay = retry_after_seconds(response)
+                # One retry across the entire explicit read-only preview, never a write.
+                if (method == "GET" and self.preview_rate_limit_retry
+                        and self.rate_limit_retry_seconds is None
+                        and delay is not None and delay <= 5 and attempt + 1 < attempts):
+                    self.rate_limit_retry_seconds = max(1, delay)
+                    self.sleep(self.rate_limit_retry_seconds)
+                    continue
+                raise RateLimitError(delay, preview_retry_used=self.rate_limit_retry_seconds is not None)
             if status not in (200, 201, 204):
                 raise ApiError(f"deSEC API returned HTTP {status}; stopping", uncertain=method == "PATCH" and status >= 500)
             if status == 204:
@@ -692,6 +720,8 @@ def main(argv=None) -> int:
                   "result": "error; a write may have committed" if uncertain else "held: " + str(exc),
                   "decision": {"action": "hold", "reason": str(exc)},
                   "write_may_have_occurred": uncertain}
+        if isinstance(exc, RateLimitError):
+            result["desec_retry_after_seconds"] = exc.retry_after_seconds
         exit_code = 1 if args.apply else 0
     result["duration_ms"] = max(0, round((time.monotonic() - started) * 1000))
     result["observed_at"] = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")

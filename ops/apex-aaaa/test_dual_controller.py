@@ -168,6 +168,18 @@ class PolicyTests(unittest.TestCase):
         self.assertEqual(state["status"], "ERROR")
         self.assertEqual(state["providers"], {"cloudflare": "CF_VERIFIED", "desec": "DESEC_API_HTTP_502"})
 
+    def test_preview_rate_limit_diagnostics_are_numeric_and_provider_specific(self):
+        self.ds.minimum_ttl.side_effect = c.RateLimitError(12)
+        self.ds.rate_limit_retry_seconds = 2
+        result, _, _ = self.run_case(apply=False)
+        provider = result["providers"]["desec"]
+        self.assertEqual(provider["code"], "DESEC_API_HTTP_429")
+        self.assertEqual(provider["retry_after_seconds"], 12)
+        self.assertEqual(provider["preview_retry_wait_seconds"], 2)
+        self.assertFalse(result["changed"])
+        self.ds.replace.assert_not_called()
+        self.cf.replace.assert_not_called()
+
     def test_both_apis_fail_and_keep_outstanding_state(self):
         self.cf.snapshot.side_effect = d.CFError("CF_API_HTTP_503")
         self.ds.minimum_ttl.side_effect = c.ApiError("deSEC API returned HTTP 502; stopping")

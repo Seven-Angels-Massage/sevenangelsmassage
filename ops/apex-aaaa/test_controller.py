@@ -37,9 +37,10 @@ def api_rrset(records=AAAA, ttl=900, touched="one"):
 
 
 class Response:
-    def __init__(self, status, body=None):
+    def __init__(self, status, body=None, headers=None):
         self.status_code = status
         self.body = body
+        self.headers = headers or {}
 
     def json(self):
         return self.body
@@ -582,6 +583,63 @@ class APITests(unittest.TestCase):
     def test_429_stops_without_retry(self):
         api, session = self.client(Response(429))
         with self.assertRaisesRegex(c.ApiError, "429"):
+            api.snapshot()
+        self.assertEqual(len(session.calls), 1)
+        api.sleep.assert_not_called()
+
+    def test_429_live_records_delay_without_retry(self):
+        api, session = self.client(Response(429, headers={"Retry-After": "1"}))
+        with self.assertRaises(c.RateLimitError) as caught:
+            api.snapshot()
+        self.assertEqual(caught.exception.retry_after_seconds, 1)
+        self.assertEqual(len(session.calls), 1)
+        api.sleep.assert_not_called()
+
+    def test_preview_short_retry_succeeds(self):
+        session = Session([Response(429, headers={"Retry-After": "2"}), Response(200, api_rrset())])
+        api = c.DeSEC("test-token", session=session, sleep=Mock(), preview_rate_limit_retry=True)
+        self.assertEqual(api.snapshot().records, AAAA)
+        api.sleep.assert_called_once_with(2)
+        self.assertEqual(api.rate_limit_retry_seconds, 2)
+        self.assertEqual(len(session.calls), 2)
+
+    def test_preview_retry_is_single_across_multiple_reads(self):
+        session = Session([Response(429, headers={"Retry-After": "1"}),
+                           Response(200, {"name": c.DOMAIN, "minimum_ttl": 900}),
+                           Response(429, headers={"Retry-After": "1"})])
+        api = c.DeSEC("test-token", session=session, sleep=Mock(), preview_rate_limit_retry=True)
+        self.assertEqual(api.minimum_ttl(), 900)
+        with self.assertRaises(c.RateLimitError) as caught:
+            api.snapshot()
+        self.assertEqual(caught.exception.retry_after_seconds, 1)
+        self.assertEqual(len(session.calls), 3)
+        api.sleep.assert_called_once_with(1)
+
+    def test_preview_long_missing_or_invalid_delay_never_retries(self):
+        for value, expected in ((None, None), ("6", 6), ("86400", 86400), ("86401", None),
+                                ("-1", None), ("1.5", None), ("secret", None), ("999999999999", None)):
+            with self.subTest(value=value):
+                session = Session([Response(429, headers={} if value is None else {"Retry-After": value})])
+                api = c.DeSEC("test-token", session=session, sleep=Mock(), preview_rate_limit_retry=True)
+                with self.assertRaises(c.RateLimitError) as caught:
+                    api.snapshot()
+                self.assertEqual(caught.exception.retry_after_seconds, expected)
+                self.assertEqual(len(session.calls), 1)
+                api.sleep.assert_not_called()
+
+    def test_preview_flag_never_retries_throttled_patch(self):
+        session = Session([Response(429, headers={"Retry-After": "1"})])
+        api = c.DeSEC("test-token", session=session, sleep=Mock(), preview_rate_limit_retry=True)
+        with self.assertRaises(c.RateLimitError) as caught:
+            api.replace(AAAA, 900)
+        self.assertFalse(caught.exception.uncertain)
+        self.assertEqual(len(session.calls), 1)
+        api.sleep.assert_not_called()
+
+    def test_preview_retry_respects_existing_attempt_budget(self):
+        session = Session([Response(429, headers={"Retry-After": "1"})])
+        api = c.DeSEC("test-token", session=session, sleep=Mock(), read_attempts=1, preview_rate_limit_retry=True)
+        with self.assertRaises(c.RateLimitError):
             api.snapshot()
         self.assertEqual(len(session.calls), 1)
         api.sleep.assert_not_called()
