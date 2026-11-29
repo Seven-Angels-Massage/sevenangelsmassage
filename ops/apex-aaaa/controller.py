@@ -444,12 +444,15 @@ def assert_patch_scope(payload):
 
 
 class DeSEC:
-    def __init__(self, token: str, session=None, sleep: Callable[[float], None] = time.sleep):
+    def __init__(self, token: str, session=None, sleep: Callable[[float], None] = time.sleep, *, read_attempts: int = 2):
         if not token or "\n" in token or "\r" in token:
             raise ControllerError("A dedicated DESEC_APEX_AAAA_TOKEN is required")
         self.session = session or requests.Session()
         self.token = token
         self.sleep = sleep
+        if type(read_attempts) is not int or not 1 <= read_attempts <= 4:
+            raise ControllerError("Invalid deSEC read retry budget")
+        self.read_attempts = read_attempts
 
     def request(self, method: str, url: str, payload=None):
         if method == "GET":
@@ -459,7 +462,7 @@ class DeSEC:
             assert_patch_scope(payload)
         else:
             raise ControllerError("Scope guard rejected API operation")
-        attempts = 2 if method == "GET" else 1
+        attempts = self.read_attempts if method == "GET" else 1
         for attempt in range(attempts):
             try:
                 response = self.session.request(method, url,

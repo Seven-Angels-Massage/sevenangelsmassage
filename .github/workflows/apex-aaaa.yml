@@ -36,7 +36,7 @@ jobs:
       github.repository == 'Seven-Angels-Massage/sevenangelsmassage' &&
       github.event.repository.private == false &&
       (github.event_name != 'issues' || github.event.issue.number == 4) &&
-      (github.event_name == 'push' || vars.APEX_AAAA_PAUSED != 'true' || (github.event_name == 'issues' && github.event.action == 'closed'))
+      (github.event_name == 'push' || vars.APEX_AAAA_PAUSED != 'true' || (github.event_name == 'workflow_dispatch' && inputs.dual_preview) || (github.event_name == 'issues' && github.event.action == 'closed'))
     permissions:
       contents: read
       issues: read

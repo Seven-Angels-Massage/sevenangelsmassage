@@ -214,23 +214,27 @@ class Sample:
     apex_ttl_ok: bool
     cf_soa_ok: bool
     control_ok: bool
+    desec_apex: tuple[c.Probe, c.Probe]
+    desec_ttl_ok: bool
 
 
 def sample(endpoints):
     cf_jobs = [(h, a) for h in c.CF_NS for a in endpoints.get(h, ())]
-    ds_jobs = [a for h in c.DESEC_NS for a in endpoints.get(h, ())]
+    ds_jobs = [(h, a) for h in c.DESEC_NS for a in endpoints.get(h, ())]
     with ThreadPoolExecutor(max_workers=32) as pool:
         sources = [(h, pool.submit(probe, a, SOURCE_OWNER)) for h, a in cf_jobs]
         apexes = [(h, pool.submit(probe, a, c.OWNER)) for h, a in cf_jobs]
         cf_soa = [pool.submit(c.control_address, a) for _, a in cf_jobs]
-        ds_soa = [pool.submit(c.control_address, a) for a in ds_jobs]
-        def grouped(jobs):
+        ds_soa = [pool.submit(c.control_address, a) for _, a in ds_jobs]
+        ds_apexes = [(h, pool.submit(probe, a, c.OWNER)) for h, a in ds_jobs]
+        def grouped(jobs, nameservers):
             results = [(h, f.result()) for h, f in jobs]
             return (tuple(c.combine_probes([p[0] for host, p in results if host == h])
-                          for h in c.CF_NS), bool(results) and all(p[1] for _, p in results))
-        src, _ = grouped(sources)
-        apex, ttl_ok = grouped(apexes)
-        return Sample(src, apex, ttl_ok, any(f.result() for f in cf_soa), any(f.result() for f in ds_soa))
+                          for h in nameservers), bool(results) and all(p[1] for _, p in results))
+        src, _ = grouped(sources, c.CF_NS)
+        apex, ttl_ok = grouped(apexes, c.CF_NS)
+        ds_apex, ds_ttl_ok = grouped(ds_apexes, c.DESEC_NS)
+        return Sample(src, apex, ttl_ok, any(f.result() for f in cf_soa), any(f.result() for f in ds_soa), ds_apex, ds_ttl_ok)
 
 
 def consistent(samples, field, state):
@@ -262,10 +266,10 @@ def decide(samples, trusted):
     return "hold", (), "DUAL_DNS_INCONCLUSIVE"
 
 
-def publication_matches(endpoints, desired):
-    """Check CF authoritative apex after mutation; no cached resolver result."""
-    jobs = [a for h in c.CF_NS for a in endpoints.get(h, ())]
-    if not jobs or any(not endpoints.get(h) for h in c.CF_NS):
+def publication_matches(endpoints, desired, nameservers=c.CF_NS):
+    """Check the selected authoritative apex after mutation; no cached result."""
+    jobs = [a for h in nameservers for a in endpoints.get(h, ())]
+    if not jobs or any(not endpoints.get(h) for h in nameservers):
         return False
     with ThreadPoolExecutor(max_workers=16) as pool:
         values = list(pool.map(lambda a: probe(a, c.OWNER), jobs))
@@ -274,8 +278,8 @@ def publication_matches(endpoints, desired):
     return all(p.state == "nodata" for p, _ in values)
 
 
-def status(code, *, verified=False, changed=False, action=None):
-    return {"code": code, "verified": verified, "changed": changed, "action": action}
+def status(code, *, verified=False, changed=False, action=None, verification="NONE"):
+    return {"code": code, "verified": verified, "changed": changed, "action": action, "verification": verification}
 
 
 def ds_error(exc):
@@ -311,6 +315,17 @@ def read_ds(api):
         return None, ds_error(exc)
 
 
+def destination_matches(observation, field, desired):
+    ttl_ok = observation.apex_ttl_ok if field == "apex" else observation.desec_ttl_ok
+    if desired:
+        return common_records([observation], field) == desired and ttl_ok
+    return consistent([observation], field, "nodata")
+
+
+def destination_observable(observation, field):
+    return all(p.state in ("healthy", "nodata") for p in getattr(observation, field))
+
+
 def run(apply=False, environ=None, *, maintenance_only=False, maintenance_reader=None,
         cf_api=None, ds_api=None):
     env = os.environ if environ is None else environ
@@ -322,107 +337,130 @@ def run(apply=False, environ=None, *, maintenance_only=False, maintenance_reader
         "api_verified": False, "changed": False, "rounds": [], "bootstrap_diagnostics": {},
         "providers": {"cloudflare": status("CF_RETAINED"), "desec": status("DESEC_RETAINED")}}
     def finish(action, desired, reason, cf, ds):
+        confirmed = (ds["code"] == "DESEC_VERIFIED" and ds["verified"] and
+                     (cf["code"] == "CF_VERIFIED" and cf["verified"] or cf["code"] == "CF_RETAINED_DNS_DOWN"))
+        api_verified = (confirmed and ds["verification"] in ("API", "API_AND_DNS") and
+                        (cf["verification"] in ("API", "API_AND_DNS") or cf["code"] == "CF_RETAINED_DNS_DOWN"))
         result.update(decision={"action": action, "records": list(desired), "reason": reason},
                       notification_reason=reason, providers={"cloudflare": cf, "desec": ds},
-                      changed=cf["changed"] or ds["changed"],
-                      api_verified=ds["verified"] and (cf["verified"] or cf["code"] == "CF_RETAINED_DNS_DOWN"))
-        result["result"] = ("changed; provider state verified" if result["changed"] and result["api_verified"] else
-            "already matches" if result["api_verified"] else "held or partial; inspect provider states")
+                      changed=cf["changed"] or ds["changed"], api_verified=bool(api_verified),
+                      destinations_verified=bool(confirmed))
+        result["result"] = ("changed; provider state verified" if result["changed"] and confirmed else
+            "already matches" if confirmed else "held or partial; inspect provider states")
         return result
+
     if (maintenance.state == "unknown" or (maintenance_only and maintenance.state != "closed")
             or (apply and (env.get("EXCLUSIVE_APEX_AAAA_OWNER") != "true" or env.get("APEX_AAAA_DUAL_MODE") != "enabled"))):
         return finish("hold", (), "DUAL_CONTROL_HOLD", status("CF_RETAINED"), status("DESEC_RETAINED"))
     cf_token, ds_token = env.get("CLOUDFLARE_APEX_AAAA_TOKEN", ""), env.get("DESEC_APEX_AAAA_TOKEN", "")
     cf_api = cf_api or (Cloudflare(cf_token) if cf_token else None)
-    ds_api = ds_api or (c.DeSEC(ds_token) if ds_token else None)
+    ds_api = ds_api or (c.DeSEC(ds_token, read_attempts=4) if ds_token else None)
     diag = result["bootstrap_diagnostics"]
     closed = maintenance.state == "closed"
-    with ThreadPoolExecutor(max_workers=4) as pool:
-        f_cf, f_ds = pool.submit(read_cf, cf_api), pool.submit(read_ds, ds_api)
-        if not closed:
-            f_discover = pool.submit(c.discover, diag)
-            f_ranges = pool.submit(c.fetch_cf_ipv6_ranges)
-            endpoints, trusted = f_discover.result()
-            if not trusted:
-                # One immediate recovery attempt for intermittent DoH connection errors.
-                # The independent agreement criterion is never weakened.
-                endpoints, trusted = c.discover(diag)
-            samples = [sample(endpoints)]
-            initial_cf, cf = f_cf.result()
-            initial_ds, ds = f_ds.result()
-            source = common_records(samples, "source")
-            try:
-                ranges = f_ranges.result()
-            except c.ControllerError:
-                ranges = ()
-            fast = (trusted and source and ranges and initial_cf is not None and initial_cf.matches(source)
-                    and ds["code"] == "DESEC_READY" and c.matches(initial_ds, source, TTL)
-                    and common_records(samples, "apex") == source and samples[0].apex_ttl_ok
-                    and samples[0].cf_soa_ok)
-            if fast:
-                try:
-                    c.validate_publish(source, ranges)
-                except c.ControllerError:
-                    fast = False
-            if fast:
-                result.update(fast_path=True, rounds=[asdict(s) for s in samples], trusted_bootstrap=trusted)
-                if not apply:
-                    return finish("sync", source, "DUAL_SYNC", cf, ds)
-                # Read-only no-change path: both API snapshots and direct apex agree.
-                return finish("sync", source, "DUAL_SYNC", status("CF_VERIFIED", verified=True),
-                              status("DESEC_VERIFIED", verified=True))
+    cf, ds = status("CF_RETAINED"), status("DESEC_RETAINED")
+    endpoints, trusted, samples = {}, False, []
+    if closed:
+        action, desired, reason = "withdraw", (), "DUAL_STOP"
+    else:
+        # Discover and observe first. Neither DNS management API can prevent a DNS sample.
+        endpoints, trusted = c.discover(diag)
+        if not trusted:
+            endpoints, trusted = c.discover(diag)
+        samples = [sample(endpoints)]
+        source = common_records(samples, "source")
+        fast = (trusted and bool(source) and samples[0].cf_soa_ok
+                and destination_matches(samples[0], "apex", source)
+                and destination_matches(samples[0], "desec_apex", source))
+        if fast:
+            action, desired, reason = "sync", source, "DUAL_SYNC"
+            result.update(fast_path=True, rounds=[asdict(s) for s in samples], trusted_bootstrap=trusted)
+            if apply:
+                return finish(action, desired, reason,
+                              status("CF_VERIFIED", verified=True, verification="DNS"),
+                              status("DESEC_VERIFIED", verified=True, verification="DNS"))
+        elif not trusted:
+            action, desired, reason = "hold", (), "DUAL_DISCOVERY_HOLD"
+        else:
+            # Confirm changed/absent/uncertain source and destination evidence before any write.
             for _ in range(c.ROUNDS - 1):
                 time.sleep(c.ROUND_INTERVAL)
                 samples.append(sample(endpoints))
             action, desired, reason = decide(samples, trusted)
-            if action == "sync":
-                try:
-                    c.validate_publish(desired, ranges)
-                except c.ControllerError:
-                    action, desired, reason = "hold", (), "DUAL_PREFIX_HOLD"
-        else:
-            endpoints, trusted, samples = {}, False, []
-            initial_cf, cf = f_cf.result()
-            initial_ds, ds = f_ds.result()
-            action, desired, reason = "withdraw", (), "DUAL_STOP"
-    result.update(fast_path=False, rounds=[asdict(s) for s in samples], trusted_bootstrap=trusted)
-    if not apply or action == "hold":
+        if action == "sync" and not fast:
+            try:
+                c.validate_publish(desired, c.fetch_cf_ipv6_ranges())
+            except c.ControllerError:
+                action, desired, reason = "hold", (), "DUAL_PREFIX_HOLD"
+    result.setdefault("fast_path", False)
+    result.update(rounds=[asdict(s) for s in samples], trusted_bootstrap=trusted)
+    if not apply:
+        # Explicit read-only preview also validates credentials and the cutover configuration.
+        # This exception is intentional; healthy automated apply never performs these reads.
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            f_cf, f_ds = pool.submit(read_cf, cf_api), pool.submit(read_ds, ds_api)
+            _, cf = f_cf.result()
+            _, ds = f_ds.result()
         return finish(action, desired, reason, cf, ds)
-    # A confirmed DNS outage affects the standby provider independently of the CF API.
-    # Preserve CF's configured AAAA during an outage so it can recover without another write.
+    if action == "hold":
+        return finish(action, desired, reason, cf, ds)
+    observation = samples[-1] if samples else None
+
+    # Both destinations are compared to the one desired source, not to each other.
+    # A correct published destination needs no management API request.
     if reason == "DUAL_DNS_DOWN":
-        if cf["code"] in ("CF_READY", "CF_CONFIG_GUARD"):
-            cf = status("CF_RETAINED_DNS_DOWN")
-    elif cf["code"] == "CF_READY":
-        if c.checked_maintenance(reader).state != maintenance.state:
-            return finish("hold", (), "DUAL_CONTROL_HOLD", status("CF_RETAINED"), status("DESEC_RETAINED"))
-        try:
-            changed = cf_api.replace(initial_cf, desired)
-            cf = status("CF_VERIFIED", verified=True, changed=changed, action=action)
-        except c.ControllerError as exc:
-            cf = cf_error(exc)
-    # Only publish at deSEC when CF's actual apex has converged, not merely its API.
-    # If CF API is unavailable, keep existing dS data unless authoritative absence/outage
-    # is independently confirmed. Never infer a DNS outage from an HTTP API error.
-    if action == "sync":
-        if cf["verified"] and publication_matches(endpoints, desired):
-            pass
-        elif (trusted and consistent(samples, "apex", "nodata") and all(s.control_ok for s in samples)
+        cf = status("CF_RETAINED_DNS_DOWN")
+    elif observation is not None and destination_matches(observation, "apex", desired):
+        cf = status("CF_VERIFIED", verified=True, verification="DNS")
+    elif action == "sync" and not destination_observable(observation, "apex"):
+        cf = status("CF_UNCONFIRMED")
+    else:
+        initial_cf, cf = read_cf(cf_api)
+        if cf["code"] == "CF_READY":
+            if c.checked_maintenance(reader).state != maintenance.state:
+                return finish("hold", (), "DUAL_CONTROL_HOLD", status("CF_RETAINED"), status("DESEC_RETAINED"))
+            try:
+                changed = cf_api.replace(initial_cf, desired)
+                cf = status("CF_VERIFIED", verified=True, changed=changed, action=action, verification="API")
+                if not closed:
+                    if publication_matches(endpoints, desired):
+                        cf["verification"] = "API_AND_DNS"
+                    else:
+                        cf["code"] = "CF_PUBLICATION_PENDING"
+            except c.ControllerError as exc:
+                cf = cf_error(exc)
+
+    # For positive publication, preserve the existing Cloudflare route safety gate.
+    # Both providers still receive the identical desired RRset from www, never a
+    # value derived from the other destination. A withdrawal is independently justified.
+    if action == "sync" and cf["code"] != "CF_VERIFIED":
+        if (trusted and consistent(samples, "apex", "nodata") and all(s.control_ok for s in samples)
               and not cf["verified"] and cf["code"] not in {"CF_CONFIG_GUARD", "CF_API_WRITE_UNCERTAIN", "CF_API_WRITE_VERIFY", "CF_CONCURRENT_CHANGE"}
               and publication_matches(endpoints, ())):
             action, desired, reason = "withdraw", (), "DUAL_APEX_NODATA"
         else:
-            if cf["verified"]:
-                cf["code"] = "CF_PUBLICATION_PENDING"
-            return finish("hold", (), "DUAL_APEX_HOLD", cf, ds if ds["code"] != "DESEC_READY" else status("DESEC_RETAINED"))
-    if ds["code"] == "DESEC_READY" or (action == "withdraw" and ds["code"] == "DESEC_TTL_BLOCKED"):
-        try:
-            d = c.reconcile(ds_api, initial_ds, c.Decision(action, desired, reason), TTL, True,
-                            maintenance=maintenance, maintenance_reader=reader)
-            ds = (status("DESEC_VERIFIED", verified=True, changed=d["changed"], action=action)
-                  if d.get("api_verified") else status("DESEC_RETAINED"))
-        except c.ControllerError as exc:
-            ds = ds_error(exc)
+            return finish("hold", (), "DUAL_APEX_HOLD", cf, ds)
+    if observation is not None and destination_matches(observation, "desec_apex", desired):
+        ds = status("DESEC_VERIFIED", verified=True, verification="DNS")
+    elif action == "sync" and not destination_observable(observation, "desec_apex"):
+        ds = status("DESEC_UNCONFIRMED")
+    else:
+        initial_ds, ds = read_ds(ds_api)
+        if ds["code"] == "DESEC_READY" or (action == "withdraw" and ds["code"] == "DESEC_TTL_BLOCKED"):
+            try:
+                outcome = c.reconcile(ds_api, initial_ds, c.Decision(action, desired, reason), TTL, True,
+                                      maintenance=maintenance, maintenance_reader=reader)
+                if outcome.get("api_verified"):
+                    ds = status("DESEC_VERIFIED", verified=True, changed=outcome["changed"], action=action,
+                                verification="API")
+                    if not closed:
+                        if publication_matches(endpoints, desired, c.DESEC_NS):
+                            ds["verification"] = "API_AND_DNS"
+                        else:
+                            ds["code"] = "DESEC_PUBLICATION_PENDING"
+                else:
+                    ds = status("DESEC_RETAINED")
+            except c.ControllerError as exc:
+                ds = ds_error(exc)
     return finish(action, desired, reason, cf, ds)
 
 

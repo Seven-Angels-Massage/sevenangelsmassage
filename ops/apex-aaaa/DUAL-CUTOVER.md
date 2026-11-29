@@ -18,12 +18,18 @@ is read-only and does not send Chat messages. Never enable live dual mode before
 
 ## Decision policy
 
-- Unchanged healthy source, Cloudflare apex publication and both API states match: a single read-only
-  observation (no 15-second sleep, no writes). Every candidate write/withdrawal needs four observations
-  spaced five seconds apart, except explicit STOP which needs verified issue state.
+- DNS first: discover and query the authoritative www AAAA source and both apex destinations directly.
+  Unchanged healthy source and both signed apex RRsets/TTL 900 match: one observation, zero management API calls,
+  no 15-second sleep, no writes. Each destination is compared independently against the same source RRset.
+  Every candidate write/withdrawal needs four observations spaced five seconds apart, except explicit STOP.
+  Resolver agreement is retried once if necessary. Inconclusive source results authorize no management calls.
+  Explicit read-only preview intentionally checks API credentials/configuration after DNS observations.
 - Both Cloudflare nameservers must agree on the exact www AAAA RRset; validate Cloudflare IPv6 prefixes.
-  Both providers publish apex AAAA TTL 900. Verify Cloudflare API and authoritative apex/RRSIG original TTL
-  before a new deSEC publication. A pending change is retried on a later run.
+  Both providers publish apex AAAA TTL 900. A correct directly observed destination needs no API call.
+  When Cloudflare needs repair, verify its API and authoritative apex/RRSIG original TTL before a new deSEC
+  publication; deSEC also receives an authoritative publication check after its repair. API-confirmed but
+  pending DNS publication is reported separately. Unknown positive destination observations hold instead of
+  forcing writes. A pending change is retried on a later run.
 - Cloudflare API failure alone is not an authoritative outage. Retain existing deSEC unless independent
   DNS observations establish confirmed absence/outage. API reads retry transport/selected 5xx errors
   three times; do not immediately retry authentication failures, rate limits or ambiguous writes.
@@ -37,7 +43,8 @@ is read-only and does not send Chat messages. Never enable live dual mode before
 - One serialized workflow executes both operations; separate APIs cannot commit atomically. Report partial
   success and converge in subsequent runs. Recursive TTL remains 900 seconds. A single runner is not proof
   of a global DNS outage. Never interpret API errors as website failures.
-- Chat messages distinguish CF API, deSEC API, authoritative DNS decisions and confirmed provider changes.
+- Chat messages distinguish CF API, deSEC API, direct DNS-only verification, pending publication and confirmed
+  provider changes. The no-change fast path never falsely claims API verification.
 
 ## Rollback
 

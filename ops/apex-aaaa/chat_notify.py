@@ -74,7 +74,7 @@ REASONS["DESEC_API_HTTP_429"] = "deSEC API rate-limited (HTTP 429); no retry in 
 
 
 DUAL_REASONS = {
-    "DUAL_SYNC": "Cloudflare and deSEC apex AAAA API states verified; Cloudflare authoritative publication matches",
+    "DUAL_SYNC": "Desired apex AAAA set obtained exclusively from Cloudflare www; see destination verification",
     "DUAL_STOP": "STOP requested; managed apex AAAA withdrawal",
     "DUAL_SOURCE_NODATA": "Both Cloudflare www authorities returned NODATA throughout the confirmation window",
     "DUAL_DNS_DOWN": "Cloudflare www and apex authorities unreachable; deSEC DNS control passed",
@@ -88,7 +88,7 @@ DUAL_REASONS = {
 }
 PROVIDER_REASONS = {
     "CF_READY": "API read succeeded; reconciliation not yet verified",
-    "CF_VERIFIED": "API state verified",
+    "CF_VERIFIED": "Destination state verified",
     "CF_RETAINED": "Retained; no write authorized",
     "CF_RETAINED_DNS_DOWN": "Existing Cloudflare configuration retained during authoritative DNS outage",
     "CF_CONFIG_GUARD": "Apex A must be DNS-only TTL 900 and www must remain the proxied Pages CNAME",
@@ -102,7 +102,8 @@ PROVIDER_REASONS = {
     "CF_SCOPE_GUARD": "Cloudflare API scope guard rejected request",
     "CF_UNCONFIRMED": "Cloudflare state unconfirmed",
     "DESEC_READY": "API read succeeded; reconciliation not yet verified",
-    "DESEC_VERIFIED": "API state verified",
+    "DESEC_VERIFIED": "Destination state verified",
+    "DESEC_PUBLICATION_PENDING": "API state verified, but authoritative apex AAAA/TTL publication not yet confirmed",
     "DESEC_RETAINED": "Retained; no write authorized",
     "DESEC_API_MISSING": "deSEC token unavailable",
     "DESEC_TTL_BLOCKED": "deSEC minimum TTL exceeds 900; publication held",
@@ -278,13 +279,14 @@ def classify_dual(result, outcome, state, decision):
         action = decision.get("action")
         cf_ok = providers["cloudflare"]["verified"] and codes["cloudflare"] == "CF_VERIFIED"
         ds_ok = providers["desec"]["verified"] and codes["desec"] == "DESEC_VERIFIED"
-        if (action == "sync" and cf_ok and ds_ok and result.get("api_verified") is True
+        confirmed = result.get("destinations_verified", result.get("api_verified")) is True
+        if (action == "sync" and cf_ok and ds_ok and confirmed
                 and state["control"] == "open"):
             records = canonical_records(decision.get("records"))
             if not records or result.get("target_ttl") != 900:
                 raise NotificationError("Invalid dual-provider verified records")
             state.update(status="ACTIVE", records=records, ttl=900, verified=True)
-        elif (action == "withdraw" and ds_ok and result.get("api_verified") is True
+        elif (action == "withdraw" and ds_ok and confirmed
                 and state["control"] in {"open", "closed"}
                 and (cf_ok or (state["control"] == "open" and codes["cloudflare"] == "CF_RETAINED_DNS_DOWN"))):
             state.update(status="STOPPED" if state["control"] == "closed" else "AUTO_WITHDRAWN", verified=True)
@@ -487,6 +489,8 @@ def display_metadata(result, state):
         changes = {name: item["action"] for name, item in providers.items()
                    if item["changed"] and item["verified"] and item["action"] in {"sync", "withdraw"}}
         meta.update(changed=bool(changes), provider_changes=changes)
+        if all(item.get("verification") in ("NONE", "DNS", "API", "API_AND_DNS") for item in providers.values()):
+            meta["provider_verification"] = {name: item["verification"] for name, item in providers.items()}
     meta["resolver_checks"] = resolver_metadata(result)
     return meta
 
@@ -516,6 +520,10 @@ def render_message(event):
                   "Dry-run: " + str(meta["dry_run"]).lower(), "Duration: " + duration]
         for name, label in (("cloudflare", "Cloudflare"), ("desec", "deSEC")):
             lines.append(label + ": " + PROVIDER_REASONS[state["providers"][name]])
+            if "provider_verification" in meta:
+                evidence = {"NONE": "Not verified", "DNS": "Authoritative DNS (no API call)",
+                            "API": "API confirmed", "API_AND_DNS": "API and authoritative DNS confirmed"}
+                lines.append(label + " verification: " + evidence[meta["provider_verification"][name]])
             if name in changes:
                 lines.append(label + " API change: " + ("AAAA updated" if changes[name] == "sync" else "AAAA withdrawn"))
         lines.append("Message: " + REASONS[state["reason"]])
@@ -539,6 +547,8 @@ def render_message(event):
     if "providers" in state:
         verification = ("Both provider APIs confirmed" if state["verified"] and state["providers"]["cloudflare"] == "CF_VERIFIED"
                         else "deSEC API confirmed; Cloudflare retained" if state["verified"] else "See individual provider states")
+    if "provider_verification" in meta:
+        verification = "See individual provider verification" if state["verified"] else "See individual provider states"
     lines += ["Verification: " + verification,
               "IPv6 records: " + (str(len(state["records"])) if state["verified"] else "Unconfirmed")]
     lines.extend(state["records"])
@@ -619,7 +629,7 @@ def _validate_saved(saved):
         validate_state_item(event["state"])
         display = event["display"]
         display_keys = {"changed", "duration_ms", "dry_run"} | ({"provider_changes"} if "providers" in event["state"] else set())
-        if not isinstance(display, dict) or not (display_keys <= set(display) <= display_keys | {"resolver_checks", "resolver_transition"}) or type(display["changed"]) is not bool or type(display["dry_run"]) is not bool or (display["duration_ms"] is not None and not integer(display["duration_ms"], 0, 3600000)):
+        if not isinstance(display, dict) or not (display_keys <= set(display) <= display_keys | {"resolver_checks", "resolver_transition", "provider_verification"}) or type(display["changed"]) is not bool or type(display["dry_run"]) is not bool or (display["duration_ms"] is not None and not integer(display["duration_ms"], 0, 3600000)):
             raise NotificationError("Invalid saved notification display")
         if "resolver_checks" in display:
             validate_resolver_metadata(display["resolver_checks"])
@@ -631,6 +641,11 @@ def _validate_saved(saved):
             expected = "FAIL" if event["kind"] == "resolver_failure" else "PASS"
             if display.get("resolver_transition") != expected:
                 raise NotificationError("Missing saved resolver transition")
+        if "provider_verification" in display:
+            evidence = display["provider_verification"]
+            if ("providers" not in event["state"] or not isinstance(evidence, dict) or set(evidence) != {"cloudflare", "desec"}
+                    or any(value not in ("NONE", "DNS", "API", "API_AND_DNS") for value in evidence.values())):
+                raise NotificationError("Invalid saved provider verification")
         if "provider_changes" in display:
             changes = display["provider_changes"]
             if (not isinstance(changes, dict) or not set(changes) <= {"cloudflare", "desec"}

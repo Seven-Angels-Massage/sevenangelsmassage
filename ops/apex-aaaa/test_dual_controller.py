@@ -24,8 +24,8 @@ def cfstate(values=V6, ready=True):
                            for i, v in enumerate(values, 1)), ready)
 
 
-def sample(source=GOOD, apex=GOOD, ttl=True, cf_soa=True, ds_soa=True):
-    return d.Sample((source, source), (apex, apex), ttl, cf_soa, ds_soa)
+def sample(source=GOOD, apex=GOOD, ttl=True, cf_soa=True, ds_soa=True, ds_apex=GOOD, ds_ttl=True):
+    return d.Sample((source, source), (apex, apex), ttl, cf_soa, ds_soa, (ds_apex, ds_apex), ds_ttl)
 
 
 class PolicyTests(unittest.TestCase):
@@ -52,16 +52,74 @@ class PolicyTests(unittest.TestCase):
         result, rounds, waits = self.run_case(sample())
         self.assertTrue(result["fast_path"])
         self.assertEqual((rounds, waits), (1, 0))
-        self.assertTrue(result["api_verified"])
+        self.assertFalse(result["api_verified"])
+        self.assertTrue(result["destinations_verified"])
+        self.cf.snapshot.assert_not_called()
+        self.ds.snapshot.assert_not_called()
+        self.ds.minimum_ttl.assert_not_called()
         self.cf.replace.assert_not_called()
         self.ds.replace.assert_not_called()
         state = n.classify(result, "success")
         self.assertEqual(state["status"], "ACTIVE")
         n.validate_state_item(state)
 
-    def test_cf_api_failure_alone_retains_desec(self):
+    def test_healthy_dns_independent_of_both_unavailable_apis(self):
         self.cf.snapshot.side_effect = d.CFError("CF_API_HTTP_503")
+        self.ds.snapshot.side_effect = c.ApiError("deSEC API returned HTTP 502; stopping")
         result, rounds, waits = self.run_case(sample())
+        self.assertEqual((rounds, waits), (1, 0))
+        self.assertEqual(n.classify(result, "success")["status"], "ACTIVE")
+        self.cf.snapshot.assert_not_called()
+        self.ds.snapshot.assert_not_called()
+        self.ds.minimum_ttl.assert_not_called()
+
+    def test_only_desec_drift_reconciles_without_cloudflare_api(self):
+        before, after = c.Snapshot(OLD, 900), c.Snapshot(V6, 900)
+        self.ds.snapshot.side_effect = [before, before, after]
+        result, rounds, waits = self.run_case(sample(ds_apex=c.Probe("healthy", OLD)))
+        self.assertEqual((rounds, waits), (4, 3))
+        self.cf.snapshot.assert_not_called()
+        self.cf.replace.assert_not_called()
+        self.ds.replace.assert_called_once_with(V6, 900)
+        self.assertTrue(result["destinations_verified"])
+        self.assertFalse(result["api_verified"])
+
+    def test_only_cloudflare_drift_reconciles_without_desec_api(self):
+        self.cf.snapshot.return_value = cfstate(OLD)
+        self.cf.replace.return_value = True
+        result, rounds, waits = self.run_case(sample(apex=c.Probe("healthy", OLD)))
+        self.assertEqual((rounds, waits), (4, 3))
+        self.ds.minimum_ttl.assert_not_called()
+        self.ds.snapshot.assert_not_called()
+        self.cf.replace.assert_called_once_with(cfstate(OLD), V6)
+        self.assertTrue(result["destinations_verified"])
+
+    def test_confirmed_nodata_withdraws_both_from_same_decision(self):
+        self.cf.replace.return_value = True
+        before = c.Snapshot(V6, 900)
+        self.ds.snapshot.side_effect = [before, before, None]
+        result, rounds, waits = self.run_case(sample(source=EMPTY))
+        self.assertEqual((rounds, waits), (4, 3))
+        self.cf.replace.assert_called_once_with(cfstate(), ())
+        self.ds.replace.assert_called_once_with((), 900)
+        self.assertEqual(n.classify(result, "success")["status"], "AUTO_WITHDRAWN")
+
+    def test_unobservable_desec_destination_holds_without_api(self):
+        result, _, _ = self.run_case(sample(ds_apex=c.Probe("unknown"), ds_ttl=False))
+        self.assertEqual(result["providers"]["desec"]["code"], "DESEC_UNCONFIRMED")
+        self.ds.snapshot.assert_not_called()
+        self.cf.snapshot.assert_not_called()
+        self.assertFalse(result["destinations_verified"])
+
+    def test_no_data_already_withdrawn_skips_management_apis(self):
+        result, _, _ = self.run_case(sample(source=EMPTY, apex=EMPTY, ttl=False, ds_apex=EMPTY, ds_ttl=False))
+        self.cf.snapshot.assert_not_called()
+        self.ds.snapshot.assert_not_called()
+        self.assertEqual(n.classify(result, "success")["status"], "AUTO_WITHDRAWN")
+
+    def test_cf_api_failure_when_repair_needed_retains_desec(self):
+        self.cf.snapshot.side_effect = d.CFError("CF_API_HTTP_503")
+        result, rounds, waits = self.run_case(sample(GOOD, c.Probe("healthy", OLD)))
         self.assertEqual((rounds, waits), (4, 3))
         self.assertEqual(result["decision"]["action"], "hold")
         self.ds.replace.assert_not_called()
@@ -79,13 +137,16 @@ class PolicyTests(unittest.TestCase):
         self.cf.replace.assert_not_called()
         self.assertTrue(result["providers"]["desec"]["verified"])
         state = n.classify(result, "success")
-        self.assertEqual(state["status"], "ERROR")
+        self.assertEqual(state["status"], "AUTO_WITHDRAWN")
+        self.cf.snapshot.assert_not_called()
         self.assertEqual(n.display_metadata(result, state)["provider_changes"], {"desec": "withdraw"})
 
     def test_no_withdrawal_when_independent_control_fails(self):
         result, rounds, _ = self.run_case(sample(DOWN, DOWN, False, False, False))
         self.assertEqual(rounds, 4)
         self.assertEqual(result["decision"]["action"], "hold")
+        self.cf.snapshot.assert_not_called()
+        self.ds.snapshot.assert_not_called()
         self.ds.replace.assert_not_called()
 
     def test_www_down_but_apex_replies_is_not_zone_outage(self):
@@ -98,7 +159,7 @@ class PolicyTests(unittest.TestCase):
         self.cf.replace.return_value = True
         before, after = c.Snapshot(OLD, 900), c.Snapshot(V6, 900)
         self.ds.snapshot.side_effect = [before, before, after]
-        result, rounds, waits = self.run_case(sample(GOOD, c.Probe("healthy", OLD)))
+        result, rounds, waits = self.run_case(sample(GOOD, c.Probe("healthy", OLD), ds_apex=c.Probe("healthy", OLD)))
         self.assertEqual((rounds, waits), (4, 3))
         self.cf.replace.assert_called_once_with(cfstate(OLD), V6)
         self.ds.replace.assert_called_once_with(V6, 900)
@@ -154,6 +215,8 @@ class PolicyTests(unittest.TestCase):
     def test_preview_never_writes(self):
         result, _, _ = self.run_case(sample(GOOD, EMPTY, False), apply=False)
         self.assertEqual(result["mode"], "observe")
+        self.cf.snapshot.assert_called_once()
+        self.ds.snapshot.assert_called_once()
         self.cf.replace.assert_not_called()
         self.ds.replace.assert_not_called()
 
