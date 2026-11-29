@@ -410,58 +410,66 @@ def run(apply=False, environ=None, *, maintenance_only=False, maintenance_reader
         return finish(action, desired, reason, cf, ds)
     observation = samples[-1] if samples else None
 
-    # Both destinations are compared to the one desired source, not to each other.
-    # A correct published destination needs no management API request.
-    if reason == "DUAL_DNS_DOWN":
-        cf = status("CF_RETAINED_DNS_DOWN")
-    elif observation is not None and destination_matches(observation, "apex", desired):
-        cf = status("CF_VERIFIED", verified=True, verification="DNS")
-    elif action == "sync" and not destination_observable(observation, "apex"):
-        cf = status("CF_UNCONFIRMED")
-    else:
-        initial_cf, cf = read_cf(cf_api)
-        if cf["code"] == "CF_READY":
-            if c.checked_maintenance(reader).state != maintenance.state:
-                return finish("hold", (), "DUAL_CONTROL_HOLD", status("CF_RETAINED"), status("DESEC_RETAINED"))
-            try:
-                changed = cf_api.replace(initial_cf, desired)
-                cf = status("CF_VERIFIED", verified=True, changed=changed, action=action, verification="API")
-                if not closed:
-                    if publication_matches(endpoints, desired):
-                        cf["verification"] = "API_AND_DNS"
-                    else:
-                        cf["code"] = "CF_PUBLICATION_PENDING"
-            except c.ControllerError as exc:
-                cf = cf_error(exc)
-
-    # Cloudflare apex is only a destination, never a source of desired AAAA.
-    # A healthy www source cannot be converted into a withdrawal by API failure
-    # or missing apex publication. Keep the route safety gate for new deSEC
-    # publication until the Cloudflare apex is confirmed; retain existing data.
-    if action == "sync" and cf["code"] != "CF_VERIFIED":
-        return finish("hold", (), "DUAL_APEX_HOLD", cf, ds)
-    if observation is not None and destination_matches(observation, "desec_apex", desired):
-        ds = status("DESEC_VERIFIED", verified=True, verification="DNS")
-    elif action == "sync" and not destination_observable(observation, "desec_apex"):
-        ds = status("DESEC_UNCONFIRMED")
-    else:
-        initial_ds, ds = read_ds(ds_api)
-        if ds["code"] == "DESEC_READY" or (action == "withdraw" and ds["code"] == "DESEC_TTL_BLOCKED"):
-            try:
-                outcome = c.reconcile(ds_api, initial_ds, c.Decision(action, desired, reason), TTL, True,
-                                      maintenance=maintenance, maintenance_reader=reader)
-                if outcome.get("api_verified"):
-                    ds = status("DESEC_VERIFIED", verified=True, changed=outcome["changed"], action=action,
-                                verification="API")
-                    if not closed:
-                        if publication_matches(endpoints, desired, c.DESEC_NS):
-                            ds["verification"] = "API_AND_DNS"
-                        else:
-                            ds["code"] = "DESEC_PUBLICATION_PENDING"
+    # One confirmed desired RRset, two independent destination actuators.
+    # The cutover gate must have established that apex IPv6 can serve HTTPS
+    # redirects. One management API's failure cannot veto the other provider.
+    def reconcile_cf():
+        if reason == "DUAL_DNS_DOWN":
+            return status("CF_RETAINED_DNS_DOWN")
+        if observation is not None and destination_matches(observation, "apex", desired):
+            return status("CF_VERIFIED", verified=True, verification="DNS")
+        if action == "sync" and not destination_observable(observation, "apex"):
+            return status("CF_UNCONFIRMED")
+        initial, provider = read_cf(cf_api)
+        if provider["code"] != "CF_READY":
+            return provider
+        if c.checked_maintenance(reader).state != maintenance.state:
+            return status("CF_RETAINED")
+        try:
+            changed = cf_api.replace(initial, desired)
+            provider = status("CF_VERIFIED", verified=True, changed=changed,
+                              action=action, verification="API")
+            if not closed:
+                if publication_matches(endpoints, desired):
+                    provider["verification"] = "API_AND_DNS"
                 else:
-                    ds = status("DESEC_RETAINED")
-            except c.ControllerError as exc:
-                ds = ds_error(exc)
+                    provider["code"] = "CF_PUBLICATION_PENDING"
+            return provider
+        except c.ControllerError as exc:
+            return cf_error(exc)
+
+    def reconcile_ds():
+        if observation is not None and destination_matches(observation, "desec_apex", desired):
+            return status("DESEC_VERIFIED", verified=True, verification="DNS")
+        if action == "sync" and not destination_observable(observation, "desec_apex"):
+            return status("DESEC_UNCONFIRMED")
+        initial, provider = read_ds(ds_api)
+        if provider["code"] != "DESEC_READY" and not (action == "withdraw" and provider["code"] == "DESEC_TTL_BLOCKED"):
+            return provider
+        try:
+            outcome = c.reconcile(ds_api, initial, c.Decision(action, desired, reason), TTL, True,
+                                  maintenance=maintenance, maintenance_reader=reader)
+            if not outcome.get("api_verified"):
+                return status("DESEC_RETAINED")
+            provider = status("DESEC_VERIFIED", verified=True, changed=outcome["changed"],
+                              action=action, verification="API")
+            if not closed:
+                if publication_matches(endpoints, desired, c.DESEC_NS):
+                    provider["verification"] = "API_AND_DNS"
+                else:
+                    provider["code"] = "DESEC_PUBLICATION_PENDING"
+            return provider
+        except c.ControllerError as exc:
+            return ds_error(exc)
+
+    # Recheck the shared manual control before starting either independent job.
+    if c.checked_maintenance(reader).state != maintenance.state:
+        return finish("hold", (), "DUAL_CONTROL_HOLD", status("CF_RETAINED"), status("DESEC_RETAINED"))
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        cf_job = pool.submit(reconcile_cf)
+        ds_job = pool.submit(reconcile_ds)
+        cf = cf_job.result()
+        ds = ds_job.result()
     return finish(action, desired, reason, cf, ds)
 
 

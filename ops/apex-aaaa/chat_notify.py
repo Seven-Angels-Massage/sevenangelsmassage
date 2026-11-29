@@ -489,6 +489,11 @@ def display_metadata(result, state):
         changes = {name: item["action"] for name, item in providers.items()
                    if item["changed"] and item["verified"] and item["action"] in {"sync", "withdraw"}}
         meta.update(changed=bool(changes), provider_changes=changes)
+        decision = result.get("decision", {})
+        if decision.get("action") == "sync" and result.get("notification_reason") == "DUAL_SYNC":
+            source = canonical_records(decision.get("records"))
+            if source:
+                meta["source_records"] = source
         if all(item.get("verification") in ("NONE", "DNS", "API", "API_AND_DNS") for item in providers.values()):
             meta["provider_verification"] = {name: item["verification"] for name, item in providers.items()}
     meta["resolver_checks"] = resolver_metadata(result)
@@ -526,6 +531,11 @@ def render_message(event):
                 lines.append(label + " verification: " + evidence[meta["provider_verification"][name]])
             if name in changes:
                 lines.append(label + " API change: " + ("AAAA updated" if changes[name] == "sync" else "AAAA withdrawn"))
+        if "source_records" in meta:
+            lines.append("Cloudflare www source: CONFIRMED (" + str(len(meta["source_records"])) + " IPv6 addresses)")
+            if not state["verified"]:
+                lines.extend(meta["source_records"])
+                lines.append("Desired TTL: 900 seconds")
         lines.append("Message: " + REASONS[state["reason"]])
     elif status == "ERROR":
         lines += ["Duration: " + duration, "Message: " + REASONS[state["reason"]]]
@@ -629,7 +639,7 @@ def _validate_saved(saved):
         validate_state_item(event["state"])
         display = event["display"]
         display_keys = {"changed", "duration_ms", "dry_run"} | ({"provider_changes"} if "providers" in event["state"] else set())
-        if not isinstance(display, dict) or not (display_keys <= set(display) <= display_keys | {"resolver_checks", "resolver_transition", "provider_verification"}) or type(display["changed"]) is not bool or type(display["dry_run"]) is not bool or (display["duration_ms"] is not None and not integer(display["duration_ms"], 0, 3600000)):
+        if not isinstance(display, dict) or not (display_keys <= set(display) <= display_keys | {"resolver_checks", "resolver_transition", "provider_verification", "source_records"}) or type(display["changed"]) is not bool or type(display["dry_run"]) is not bool or (display["duration_ms"] is not None and not integer(display["duration_ms"], 0, 3600000)):
             raise NotificationError("Invalid saved notification display")
         if "resolver_checks" in display:
             validate_resolver_metadata(display["resolver_checks"])
@@ -641,6 +651,11 @@ def _validate_saved(saved):
             expected = "FAIL" if event["kind"] == "resolver_failure" else "PASS"
             if display.get("resolver_transition") != expected:
                 raise NotificationError("Missing saved resolver transition")
+        if "source_records" in display:
+            if ("providers" not in event["state"] or event["state"]["reason"] != "DUAL_SYNC"
+                    or not isinstance(display["source_records"], list) or not display["source_records"]
+                    or canonical_records(display["source_records"]) != display["source_records"]):
+                raise NotificationError("Invalid saved www source records")
         if "provider_verification" in display:
             evidence = display["provider_verification"]
             if ("providers" not in event["state"] or not isinstance(evidence, dict) or set(evidence) != {"cloudflare", "desec"}

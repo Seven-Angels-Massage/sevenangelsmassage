@@ -28,19 +28,23 @@ is read-only and does not send Chat messages. Never enable live dual mode before
   Explicit read-only preview intentionally checks API credentials/configuration after DNS observations.
 - Both Cloudflare nameservers must agree on the exact www AAAA RRset; validate Cloudflare IPv6 prefixes.
   Both providers publish apex AAAA TTL 900. A correct directly observed destination needs no API call.
-  When Cloudflare needs repair, verify its API and authoritative apex/RRSIG original TTL before a new deSEC
-  publication; deSEC also receives an authoritative publication check after its repair. API-confirmed but
-  pending DNS publication is reported separately. Unknown positive destination observations hold instead of
-  forcing writes. A pending change is retried on a later run.
-- Cloudflare API failure alone is not an authoritative outage. Retain existing deSEC unless independent
-  DNS observations establish confirmed absence/outage. API reads retry transport/selected 5xx errors
-  three times; do not immediately retry authentication failures, rate limits or ambiguous writes.
+  Once www's desired set is confirmed, independently reconcile each destination in parallel. Each provider
+  verifies its own API and authoritative apex/RRSIG original TTL after repair; neither provider waits for
+  the other's API or publication. API-confirmed but pending DNS publication is reported separately.
+  An unobservable destination is held individually, not treated as absent. A pending change is reconciled
+  on a later run with fresh source observations.
+- A management API failure is not an authoritative outage and must not block the other destination.
+  For needed reconciliation, API reads retry transport/selected 5xx errors three times; do not immediately
+  retry authentication failures, rate limits or ambiguous writes. Report the confirmed www source and
+  each provider's separate success/error, even during partial failure.
 - Confirmed Cloudflare zone outage: both www and apex transport unavailable and Cloudflare SOA not observed,
   while independent deSEC SOA succeeds in all four rounds. Withdraw deSEC AAAA; retain CF configuration.
 - Confirmed www NODATA: withdraw managed apex AAAA at both providers when reachable. When www is healthy,
-  missing Cloudflare apex or a failed API does not authorize deSEC withdrawal. Retain existing records and
-  retry reconciliation using fresh source observations in later runs. Preserve the positive publication
-  route safety gate. If a write might have committed, reread instead of blindly repeating it.
+  missing Cloudflare apex or a failed API does not authorize deSEC withdrawal. A healthy provider still
+  reconciles independently; the failed provider converges on fresh source observations in later runs.
+  If a write might have committed, reread instead of blindly repeating it. The pre-activation HTTPS/HSTS
+  cutover acceptance test is mandatory because www DNS availability alone does not prove apex HTTPS
+  routing. Partial provider publication can temporarily produce mismatched DNS RRsets.
 - STOP: request withdrawal at both providers; each API result is separately reported. No restoration
   until issue #4 is reopened. Invalid/unknown issue state holds.
 - One serialized workflow executes both operations; separate APIs cannot commit atomically. Report partial

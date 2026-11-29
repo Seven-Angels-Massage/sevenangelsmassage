@@ -1,5 +1,6 @@
 """Mocked dual-provider policy tests; no live DNS mutations."""
 import ipaddress
+from datetime import datetime, timezone
 import unittest
 from unittest.mock import Mock, patch
 
@@ -144,15 +145,58 @@ class PolicyTests(unittest.TestCase):
         self.ds.snapshot.assert_not_called()
         self.assertEqual(n.classify(result, "success")["status"], "AUTO_WITHDRAWN")
 
-    def test_cf_api_failure_when_repair_needed_retains_desec(self):
+    def test_cf_api_failure_does_not_block_desec_repair(self):
         self.cf.snapshot.side_effect = d.CFError("CF_API_HTTP_503")
-        result, rounds, waits = self.run_case(sample(GOOD, c.Probe("healthy", OLD)))
+        before, after = c.Snapshot(OLD, 900), c.Snapshot(V6, 900)
+        self.ds.snapshot.side_effect = [before, before, after]
+        result, rounds, waits = self.run_case(sample(GOOD, c.Probe("healthy", OLD), ds_apex=c.Probe("healthy", OLD)))
         self.assertEqual((rounds, waits), (4, 3))
-        self.assertEqual(result["decision"]["action"], "hold")
-        self.ds.replace.assert_not_called()
+        self.assertEqual(result["decision"]["action"], "sync")
+        self.ds.replace.assert_called_once_with(V6, 900)
         state = n.classify(result, "success")
         self.assertEqual(state["status"], "ERROR")
         self.assertEqual(state["providers"]["cloudflare"], "CF_API_HTTP_503")
+        self.assertEqual(state["providers"]["desec"], "DESEC_VERIFIED")
+        event = n.build_event(state, None, result, "123", 1, datetime.now(timezone.utc), 0)
+        self.assertIn("Cloudflare www source: CONFIRMED (2 IPv6 addresses)", event["message"])
+        self.assertIn("Cloudflare: Cloudflare API HTTP 503", event["message"])
+        self.assertIn("deSEC API change: AAAA updated", event["message"])
+        self.assertEqual(event["display"]["provider_changes"], {"desec": "sync"})
+        self.assertEqual(event["display"]["source_records"], list(V6))
+
+    def test_desec_api_failure_does_not_block_cloudflare_repair(self):
+        self.ds.minimum_ttl.side_effect = c.ApiError("deSEC API returned HTTP 502; stopping")
+        self.cf.snapshot.return_value = cfstate(OLD)
+        self.cf.replace.return_value = True
+        result, _, _ = self.run_case(sample(apex=c.Probe("healthy", OLD), ds_apex=c.Probe("healthy", OLD)))
+        self.cf.replace.assert_called_once_with(cfstate(OLD), V6)
+        self.ds.replace.assert_not_called()
+        state = n.classify(result, "success")
+        self.assertEqual(state["status"], "ERROR")
+        self.assertEqual(state["providers"], {"cloudflare": "CF_VERIFIED", "desec": "DESEC_API_HTTP_502"})
+        self.assertEqual(n.display_metadata(result, state)["provider_changes"], {"cloudflare": "sync"})
+
+    def test_both_api_failures_report_both_without_changing_source_decision(self):
+        self.cf.snapshot.side_effect = d.CFError("CF_API_HTTP_503")
+        self.ds.minimum_ttl.side_effect = c.ApiError("deSEC API returned HTTP 502; stopping")
+        result, _, _ = self.run_case(sample(apex=c.Probe("healthy", OLD), ds_apex=c.Probe("healthy", OLD)))
+        self.assertEqual(result["decision"]["action"], "sync")
+        self.assertEqual(result["decision"]["records"], list(V6))
+        state = n.classify(result, "success")
+        self.assertEqual(state["status"], "ERROR")
+        self.assertEqual(state["providers"], {"cloudflare": "CF_API_HTTP_503", "desec": "DESEC_API_HTTP_502"})
+        self.assertFalse(result["changed"])
+        self.cf.replace.assert_not_called()
+        self.ds.replace.assert_not_called()
+
+    def test_recovered_provider_only_repairs_outstanding_drift(self):
+        self.cf.snapshot.return_value = cfstate(OLD)
+        self.cf.replace.return_value = True
+        result, _, _ = self.run_case(sample(apex=c.Probe("healthy", OLD)))
+        self.cf.replace.assert_called_once_with(cfstate(OLD), V6)
+        self.ds.minimum_ttl.assert_not_called()
+        self.ds.snapshot.assert_not_called()
+        self.assertEqual(n.classify(result, "success")["status"], "ACTIVE")
 
     def test_authoritative_outage_with_api_failure_withdraws_desec(self):
         self.cf.snapshot.side_effect = d.CFError("CF_API_TRANSPORT")
@@ -181,7 +225,7 @@ class PolicyTests(unittest.TestCase):
         self.assertEqual(result["decision"]["action"], "hold")
         self.ds.replace.assert_not_called()
 
-    def test_changed_source_updates_cf_then_desec_in_same_run(self):
+    def test_changed_source_updates_both_independently_in_same_run(self):
         self.cf.snapshot.return_value = cfstate(OLD)
         self.cf.replace.return_value = True
         before, after = c.Snapshot(OLD, 900), c.Snapshot(V6, 900)
@@ -194,19 +238,22 @@ class PolicyTests(unittest.TestCase):
         state = n.classify(result, "success")
         self.assertEqual(n.display_metadata(result, state)["provider_changes"], {"cloudflare": "sync", "desec": "sync"})
 
-    def test_api_success_but_cf_publication_pending_retains_desec(self):
+    def test_cf_publication_pending_does_not_block_desec_repair(self):
         self.cf.snapshot.return_value = cfstate(OLD)
         self.cf.replace.return_value = True
-        result, _, _ = self.run_case(sample(GOOD, c.Probe("healthy", OLD)), publication=False)
+        before, after = c.Snapshot(OLD, 900), c.Snapshot(V6, 900)
+        self.ds.snapshot.side_effect = [before, before, after]
+        result, _, _ = self.run_case(sample(GOOD, c.Probe("healthy", OLD), ds_apex=c.Probe("healthy", OLD)), publication=False)
         self.assertEqual(result["providers"]["cloudflare"]["code"], "CF_PUBLICATION_PENDING")
         self.assertTrue(result["providers"]["cloudflare"]["changed"])
-        self.ds.replace.assert_not_called()
+        self.ds.replace.assert_called_once_with(V6, 900)
+        self.assertEqual(result["providers"]["desec"]["code"], "DESEC_PUBLICATION_PENDING")
 
     def test_healthy_www_empty_apex_and_cf_api_failure_never_withdraws_desec(self):
         self.cf.snapshot.side_effect = d.CFError("CF_API_HTTP_503")
         result, rounds, _ = self.run_case(sample(GOOD, EMPTY, False))
         self.assertEqual(rounds, 4)
-        self.assertEqual(result["notification_reason"], "DUAL_APEX_HOLD")
+        self.assertEqual(result["notification_reason"], "DUAL_SYNC")
         self.assertEqual(n.classify(result, "success")["status"], "ERROR")
         self.ds.snapshot.assert_not_called()
         self.ds.replace.assert_not_called()
@@ -215,7 +262,7 @@ class PolicyTests(unittest.TestCase):
         self.cf.snapshot.return_value = cfstate(())
         self.cf.replace.side_effect = d.CFError("CF_API_WRITE_VERIFY", uncertain=True)
         result, _, _ = self.run_case(sample(GOOD, EMPTY, False))
-        self.assertEqual(result["decision"]["action"], "hold")
+        self.assertEqual(result["decision"]["action"], "sync")
         self.ds.replace.assert_not_called()
 
     def test_config_guard_and_disabled_mode(self):
