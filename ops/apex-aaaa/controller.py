@@ -50,7 +50,10 @@ CF_V4 = tuple(ipaddress.ip_network(value) for value in (
     "198.41.128.0/17", "162.158.0.0/15", "104.16.0.0/13",
     "104.24.0.0/14", "172.64.0.0/13", "131.0.72.0/22",
 ))
-DOH_RESOLVERS = ("https://dns.google/dns-query", "https://dns.quad9.net/dns-query")
+DOH_RESOLVERS = ("https://dns.google/dns-query", "https://dns.quad9.net/dns-query",
+                 "https://dns.opendns.com/dns-query")
+DOH_NAMES = dict(zip(DOH_RESOLVERS, ("Google", "Quad9", "OpenDNS")))
+DISCOVERY_QUORUM = 2
 CF_V6_URL = "https://www.cloudflare.com/ips-v6"
 API_DOMAIN = f"https://desec.io/api/v1/domains/{DOMAIN}/"
 API_RRSET = API_DOMAIN + "rrsets/@/AAAA/"
@@ -310,26 +313,47 @@ def discover_at(resolver: str, hostname: str) -> Discovery:
 def discover(diagnostics: dict | None = None) -> tuple[dict[str, tuple[str, ...]], bool]:
     jobs = [(hostname, resolver) for hostname in (*CF_NS, *DESEC_NS)
             for resolver in DOH_RESOLVERS]
-    with ThreadPoolExecutor(max_workers=8) as pool:
+    with ThreadPoolExecutor(max_workers=len(jobs)) as pool:
         answers = list(pool.map(lambda job: discover_at(job[1], job[0]), jobs))
     endpoints = {}
     trusted_cf = True
+    width = len(DOH_RESOLVERS)
     for index, hostname in enumerate((*CF_NS, *DESEC_NS)):
-        left, right = answers[2 * index:2 * index + 2]
-        agreed = bool(left.addresses) and left.addresses == right.addresses
+        observations = answers[width * index:width * (index + 1)]
+        # Vote on complete, normalized endpoint sets, not nonempty responses
+        # or individual addresses. Failed lookups do not vote.
+        votes = {}
+        for answer in observations:
+            if answer.addresses and answer.detail == "ok":
+                key = tuple(sorted(set(answer.addresses)))
+                votes[key] = votes.get(key, 0) + 1
+        majority = next((key for key, count in votes.items() if count >= DISCOVERY_QUORUM), ())
+        agreed = bool(majority)
+        dissent = bool(majority and any(key != majority for key in votes))
+        selected = majority
+        if hostname in CF_NS and dissent:
+            # Never ignore a newly reported, validated CF endpoint during an
+            # outage decision. Probe all reported endpoints; if the bounded
+            # set is too large, hold rather than truncate it.
+            selected = tuple(sorted({address for key in votes for address in key}))
+            if len(selected) > 12:
+                agreed = False
         if hostname in CF_NS:
-            endpoints[hostname] = left.addresses if agreed else BOOTSTRAP[hostname]
+            endpoints[hostname] = selected if agreed else BOOTSTRAP[hostname]
             trusted_cf = trusted_cf and agreed
         else:
-            # A control is useful only when two independent resolvers agree on it.
-            endpoints[hostname] = left.addresses if agreed else ()
+            # Independent deSEC controls use only the majority endpoint set.
+            endpoints[hostname] = majority if agreed else ()
         if diagnostics is not None:
             diagnostics[hostname] = {
                 "agreed": agreed,
-                "source": "independent-resolver agreement" if agreed else
+                "quorum_votes": votes.get(majority, 0),
+                "quorum_required": DISCOVERY_QUORUM,
+                "valid_dissent": dissent,
+                "source": "two-of-three resolver quorum" if agreed else
                           "pinned fallback (observation only)" if hostname in CF_NS else "unavailable",
                 "resolvers": [{"resolver": resolver, **asdict(answer)}
-                              for resolver, answer in zip(DOH_RESOLVERS, (left, right))],
+                              for resolver, answer in zip(DOH_RESOLVERS, observations)],
             }
     return endpoints, trusted_cf
 
@@ -636,7 +660,7 @@ def write_summary(result: dict):
                   "| --- | --- | --- | --- | --- |"]
         for hostname, diagnostic in result["bootstrap_diagnostics"].items():
             for source in diagnostic["resolvers"]:
-                provider = "Google" if source["resolver"] == DOH_RESOLVERS[0] else "Quad9"
+                provider = DOH_NAMES.get(source["resolver"], "Unknown")
                 lines.append(f"| `{hostname}` | {provider} | {source['detail']} | {source['http_version'] or 'unknown'} | {diagnostic['agreed']} |")
     if result.get("changed"):
         lines += ["", "API state was verified. Recursive caches may still retain previous answers.",
