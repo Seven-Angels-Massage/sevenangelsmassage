@@ -48,11 +48,12 @@ record instead of guessing.
 | --- | --- |
 | Manual control issue is closed | Withdraw deSEC apex AAAA and keep it absent, even while Cloudflare DNS is healthy. |
 | Both assigned Cloudflare nameservers consistently return the same valid public AAAA set | Synchronize that complete set to deSEC. |
+| Both Cloudflare nameservers consistently return authoritative NOERROR/NODATA for apex AAAA with the zone SOA in all four rounds, while independent deSEC SOA controls work | Withdraw deSEC's entire apex AAAA RRset and report automatic withdrawal to Google Chat after API verification. |
 | All tested Cloudflare authoritative endpoints are consistently unreachable, while independent deSEC DNS controls work | Withdraw deSEC's apex AAAA. |
 | Partial outage, inconsistent answers, an unavailable probe network, or other ambiguous evidence | Hold the existing record and report the uncertainty. |
 | Recovery consistently confirmed | Restore freshly retrieved addresses. |
 
-One invocation takes an initial observation and three retries, with five-second
+An empty or malformed answer without an authoritative zone SOA is not sufficient\nto delete anything. Mixed NODATA, valid AAAA, timeout, and unexpected responses\nremain an inconclusive hold. A confirmed NODATA withdrawal differs from an\nauthoritative DNS outage; the existing notifier reports verified automatic\nwithdrawal only after the deSEC API confirms the absent RRset. Identical\nsubsequent checks do not send duplicate Google Chat messages.\n\nOne invocation takes an initial observation and three retries, with five-second
 pauses between observations. Four matching observations are required for a
 change. Network timeouts add to the fifteen seconds spent waiting. These checks
 come from one GitHub runner, not four independent geographic locations.
