@@ -73,6 +73,52 @@ REASONS["DESEC_API_HTTP_429"] = "deSEC API rate-limited (HTTP 429); no retry in 
 
 
 
+DUAL_REASONS = {
+    "DUAL_SYNC": "Desired apex AAAA set obtained exclusively from Cloudflare www; see destination verification",
+    "DUAL_STOP": "STOP requested; managed apex AAAA withdrawal",
+    "DUAL_SOURCE_NODATA": "Both Cloudflare www authorities returned NODATA throughout the confirmation window",
+    "DUAL_DNS_DOWN": "Cloudflare www and zone SOA unreachable throughout confirmation; independent authoritative root SOA control passed",
+    "DUAL_STATE_HOLD": "Persistent reconciliation state unavailable or could not be safely invalidated; no DNS writes authorized",
+    "DUAL_STATE_SAVE_FAILED": "DNS operation result shown; reconciliation checkpoint upload failed; next run will reinitialize safely",
+    "DUAL_APEX_NODATA": "Cloudflare apex AAAA repeatedly absent and could not be restored; deSEC withdrawal",
+    "DUAL_APEX_HOLD": "Cloudflare publication not confirmed; retain deSEC unless withdrawal is independently justified",
+    "DUAL_DISCOVERY_HOLD": "Independent nameserver discovery did not agree; reconciliation held",
+    "DUAL_DNS_INCONCLUSIVE": "Authoritative observations were inconclusive; reconciliation held",
+    "DUAL_PREFIX_HOLD": "Cloudflare IPv6 prefix validation failed; publication held",
+    "DUAL_CONTROL_HOLD": "Maintenance or ownership guard did not permit reconciliation",
+    "DUAL_INTERNAL_ERROR": "Controller execution failed; inspect the linked run",
+}
+PROVIDER_REASONS = {
+    "CF_READY": "API read succeeded; reconciliation not yet verified",
+    "CF_VERIFIED": "Destination state verified",
+    "CF_RETAINED": "Retained; no write authorized",
+    "CF_RETAINED_DNS_DOWN": "Existing Cloudflare configuration retained during authoritative DNS outage",
+    "CF_CONFIG_GUARD": "Apex A must be DNS-only TTL 900 and www must remain the proxied Pages CNAME",
+    "CF_CONCURRENT_CHANGE": "Apex records changed during sampling; held",
+    "CF_PUBLICATION_PENDING": "API state verified, but authoritative apex AAAA/TTL publication not yet confirmed",
+    "CF_API_MISSING": "Cloudflare token unavailable",
+    "CF_API_TRANSPORT": "Cloudflare API transport failure after read retries",
+    "CF_API_RESPONSE": "Cloudflare API returned unexpected data",
+    "CF_API_WRITE_UNCERTAIN": "Cloudflare write may have committed; reread before retrying",
+    "CF_API_WRITE_VERIFY": "Cloudflare write could not be verified; reread before retrying",
+    "CF_SCOPE_GUARD": "Cloudflare API scope guard rejected request",
+    "CF_UNCONFIRMED": "Cloudflare state unconfirmed",
+    "DESEC_READY": "API read succeeded; reconciliation not yet verified",
+    "DESEC_VERIFIED": "Destination state verified",
+    "DESEC_PUBLICATION_PENDING": "API state verified, but authoritative apex AAAA/TTL publication not yet confirmed",
+    "DESEC_RETAINED": "Retained; no write authorized",
+    "DESEC_API_MISSING": "deSEC token unavailable",
+    "DESEC_TTL_BLOCKED": "deSEC minimum TTL exceeds 900; publication held",
+    "DESEC_UNCONFIRMED": "deSEC state unconfirmed",
+}
+for _http_code in range(100, 600):
+    PROVIDER_REASONS[f"CF_API_HTTP_{_http_code}"] = f"Cloudflare API HTTP {_http_code}; reconciliation stopped"
+for _code, _message in REASONS.items():
+    if _code.startswith("DESEC_API_"):
+        PROVIDER_REASONS[_code] = _message
+REASONS.update(DUAL_REASONS)
+
+
 class NotificationError(Exception):
     """Only fixed, non-secret messages may be used here."""
 
@@ -210,6 +256,47 @@ def hold_reason(result, decision, control):
     return "CHECKS_INCONCLUSIVE"
 
 
+def classify_dual(result, outcome, state, decision):
+    providers = result.get("providers")
+    if not isinstance(providers, dict) or set(providers) != {"cloudflare", "desec"}:
+        raise NotificationError("Invalid dual-provider result")
+    codes = {}
+    for name, provider in providers.items():
+        if (not isinstance(provider, dict) or provider.get("code") not in PROVIDER_REASONS
+                or type(provider.get("verified")) is not bool or type(provider.get("changed")) is not bool
+                or provider.get("action") not in {None, "sync", "withdraw"}):
+            raise NotificationError("Invalid provider result")
+        codes[name] = provider["code"]
+    state["providers"] = codes
+    reason = result.get("notification_reason")
+    if reason not in DUAL_REASONS:
+        reason = "DUAL_INTERNAL_ERROR"
+    state.update(reason=reason)
+    if outcome in {"failure", "cancelled", "timed_out"} or reason in {"DUAL_INTERNAL_ERROR", "DUAL_STATE_SAVE_FAILED"}:
+        state.update(status="ERROR")
+    elif result.get("mode") == "observe":
+        state.update(status="OBSERVE")
+    elif result.get("mode") == "apply":
+        state.update(status="HOLD")
+        action = decision.get("action")
+        cf_ok = providers["cloudflare"]["verified"] and codes["cloudflare"] == "CF_VERIFIED"
+        ds_ok = providers["desec"]["verified"] and codes["desec"] == "DESEC_VERIFIED"
+        confirmed = result.get("destinations_verified", result.get("api_verified")) is True
+        if (action == "sync" and cf_ok and ds_ok and confirmed
+                and state["control"] == "open"):
+            records = canonical_records(decision.get("records"))
+            if not records or result.get("target_ttl") != 900:
+                raise NotificationError("Invalid dual-provider verified records")
+            state.update(status="ACTIVE", records=records, ttl=900, verified=True)
+        elif (action == "withdraw" and ds_ok and confirmed
+                and state["control"] in {"open", "closed"}
+                and (cf_ok or (state["control"] == "open" and codes["cloudflare"] == "CF_RETAINED_DNS_DOWN"))):
+            state.update(status="STOPPED" if state["control"] == "closed" else "AUTO_WITHDRAWN", verified=True)
+        elif any(code.startswith(("CF_API_", "DESEC_API_")) for code in codes.values()):
+            state.update(status="ERROR")
+    return state
+
+
 def classify(result, outcome):
     """Build a small allowlisted state; raw diagnostic strings never leave GitHub."""
     result = result if isinstance(result, dict) else {}
@@ -221,6 +308,8 @@ def classify(result, outcome):
     state = {"status": "UNKNOWN", "control": control, "records": [], "ttl": None,
              "reason": "RESULT_UNAVAILABLE", "verified": False}
     decision = result.get("decision") if isinstance(result.get("decision"), dict) else {}
+    if result.get("dual_provider") is True:
+        return classify_dual(result, outcome, state, decision)
     api_reason = desec_failure_reason(result, decision)
     if result.get("write_may_have_occurred") is True:
         state.update(status="ERROR", reason=api_reason or "WRITE_UNCERTAIN")
@@ -395,9 +484,22 @@ def display_metadata(result, state):
     duration = result.get("duration_ms") if isinstance(result, dict) else None
     if not integer(duration, 0, 3600000):
         duration = None
-    return {"changed": bool(verified_change), "duration_ms": duration,
-            "dry_run": isinstance(result, dict) and result.get("mode") == "observe",
-            "resolver_checks": resolver_metadata(result)}
+    meta = {"changed": bool(verified_change), "duration_ms": duration,
+            "dry_run": isinstance(result, dict) and result.get("mode") == "observe"}
+    if "providers" in state:
+        providers = result["providers"]
+        changes = {name: item["action"] for name, item in providers.items()
+                   if item["changed"] and item["verified"] and item["action"] in {"sync", "withdraw"}}
+        meta.update(changed=bool(changes), provider_changes=changes)
+        decision = result.get("decision", {})
+        if decision.get("action") == "sync" and decision.get("reason") == "DUAL_SYNC":
+            source = canonical_records(decision.get("records"))
+            if source:
+                meta["source_records"] = source
+        if all(item.get("verification") in ("NONE", "DNS", "API", "API_AND_DNS", "CHECKPOINT") for item in providers.values()):
+            meta["provider_verification"] = {name: item["verification"] for name, item in providers.items()}
+    meta["resolver_checks"] = resolver_metadata(result)
+    return meta
 
 
 def render_message(event):
@@ -418,7 +520,27 @@ def render_message(event):
     when = parsed_time(event["observed_at"]).astimezone(ZoneInfo("Asia/Manila")).strftime("%Y-%m-%d %H:%M:%S PHT")
     duration = "Unknown" if meta["duration_ms"] is None else str(meta["duration_ms"]) + " ms"
     lines = [heading, "Time: " + when, "Zone: " + DOMAIN]
-    if status == "ERROR":
+    if "providers" in state:
+        changes = meta["provider_changes"]
+        lines += ["Changes: " + str(len(changes)), "Created/updated: " + str(sum(a == "sync" for a in changes.values())),
+                  "Deleted: " + str(sum(a == "withdraw" for a in changes.values())),
+                  "Dry-run: " + str(meta["dry_run"]).lower(), "Duration: " + duration]
+        for name, label in (("cloudflare", "Cloudflare"), ("desec", "deSEC")):
+            lines.append(label + ": " + PROVIDER_REASONS[state["providers"][name]])
+            if "provider_verification" in meta:
+                evidence = {"NONE": "Not verified", "DNS": "Authoritative DNS (no API call)",
+                            "API": "API confirmed", "API_AND_DNS": "API and authoritative DNS confirmed",
+                            "CHECKPOINT": "Last successful API operation (no current API call)"}
+                lines.append(label + " verification: " + evidence[meta["provider_verification"][name]])
+            if name in changes:
+                lines.append(label + " API change: " + ("AAAA updated" if changes[name] == "sync" else "AAAA withdrawn"))
+        if "source_records" in meta:
+            lines.append("Cloudflare www source: CONFIRMED (" + str(len(meta["source_records"])) + " IPv6 addresses)")
+            if not state["verified"]:
+                lines.extend(meta["source_records"])
+                lines.append("Desired TTL: 900 seconds")
+        lines.append("Message: " + REASONS[state["reason"]])
+    elif status == "ERROR":
         lines += ["Duration: " + duration, "Message: " + REASONS[state["reason"]]]
     else:
         change = int(meta["changed"])
@@ -434,12 +556,18 @@ def render_message(event):
     lines += ["Record: @ AAAA", "Status: " + labels[status]]
     if kind == "baseline":
         lines.append("Baseline: initial observed status.")
-    lines += ["Verification: " + ("deSEC API confirmed" if state["verified"] else "Unconfirmed"),
+    verification = ("deSEC API confirmed" if state["verified"] else "Unconfirmed")
+    if "providers" in state:
+        verification = ("Both provider APIs confirmed" if state["verified"] and state["providers"]["cloudflare"] == "CF_VERIFIED"
+                        else "deSEC API confirmed; Cloudflare retained" if state["verified"] else "See individual provider states")
+    if "provider_verification" in meta:
+        verification = "See individual provider verification" if state["verified"] else "See individual provider states"
+    lines += ["Verification: " + verification,
               "IPv6 records: " + (str(len(state["records"])) if state["verified"] else "Unconfirmed")]
     lines.extend(state["records"])
     if state["ttl"] is not None:
         lines.append("TTL: " + str(state["ttl"]) + " seconds")
-    if status in {"HOLD", "OBSERVE", "UNKNOWN"}:
+    if "providers" not in state and status in {"HOLD", "OBSERVE", "UNKNOWN"}:
         lines.append("Message: " + REASONS[state["reason"]])
     # Preserve the exact rendering of older persisted v1 notification events.
     if status == "AUTO_WITHDRAWN" and state["reason"] in {"AUTO_WITHDRAWN_NODATA", "AUTO_WITHDRAWN_DNS_DOWN"}:
@@ -456,8 +584,15 @@ def render_message(event):
 
 
 def validate_state_item(state):
-    if not isinstance(state, dict) or set(state) != {"status", "control", "records", "ttl", "reason", "verified"}:
+    base_keys = {"status", "control", "records", "ttl", "reason", "verified"}
+    if not isinstance(state, dict) or set(state) not in (base_keys, base_keys | {"providers"}):
         raise NotificationError("Invalid saved notification state")
+    if "providers" in state:
+        providers = state["providers"]
+        if (not isinstance(providers, dict) or set(providers) != {"cloudflare", "desec"}
+                or any(not isinstance(code, str) or code not in PROVIDER_REASONS for code in providers.values())
+                or state["reason"] not in DUAL_REASONS):
+            raise NotificationError("Invalid saved provider state")
     if any(not isinstance(state[key], str) for key in ("status", "control", "reason")) or state["status"] not in STATUSES or state["control"] not in {"open", "closed", "unknown"} or state["reason"] not in REASONS or type(state["verified"]) is not bool:
         raise NotificationError("Invalid saved notification state")
     if canonical_records(state["records"]) != state["records"]:
@@ -506,8 +641,8 @@ def _validate_saved(saved):
         parsed_time(event["observed_at"])
         validate_state_item(event["state"])
         display = event["display"]
-        display_keys = {"changed", "duration_ms", "dry_run"}
-        if not isinstance(display, dict) or not (display_keys <= set(display) <= display_keys | {"resolver_checks", "resolver_transition"}) or type(display["changed"]) is not bool or type(display["dry_run"]) is not bool or (display["duration_ms"] is not None and not integer(display["duration_ms"], 0, 3600000)):
+        display_keys = {"changed", "duration_ms", "dry_run"} | ({"provider_changes"} if "providers" in event["state"] else set())
+        if not isinstance(display, dict) or not (display_keys <= set(display) <= display_keys | {"resolver_checks", "resolver_transition", "provider_verification", "source_records"}) or type(display["changed"]) is not bool or type(display["dry_run"]) is not bool or (display["duration_ms"] is not None and not integer(display["duration_ms"], 0, 3600000)):
             raise NotificationError("Invalid saved notification display")
         if "resolver_checks" in display:
             validate_resolver_metadata(display["resolver_checks"])
@@ -519,6 +654,22 @@ def _validate_saved(saved):
             expected = "FAIL" if event["kind"] == "resolver_failure" else "PASS"
             if display.get("resolver_transition") != expected:
                 raise NotificationError("Missing saved resolver transition")
+        if "source_records" in display:
+            if ("providers" not in event["state"] or event["state"]["reason"] not in ("DUAL_SYNC", "DUAL_STATE_SAVE_FAILED")
+                    or not isinstance(display["source_records"], list) or not display["source_records"]
+                    or canonical_records(display["source_records"]) != display["source_records"]):
+                raise NotificationError("Invalid saved www source records")
+        if "provider_verification" in display:
+            evidence = display["provider_verification"]
+            if ("providers" not in event["state"] or not isinstance(evidence, dict) or set(evidence) != {"cloudflare", "desec"}
+                    or any(value not in ("NONE", "DNS", "API", "API_AND_DNS", "CHECKPOINT") for value in evidence.values())):
+                raise NotificationError("Invalid saved provider verification")
+        if "provider_changes" in display:
+            changes = display["provider_changes"]
+            if (not isinstance(changes, dict) or not set(changes) <= {"cloudflare", "desec"}
+                    or any(a not in {"sync", "withdraw"} for a in changes.values())
+                    or display["changed"] != bool(changes)):
+                raise NotificationError("Invalid saved provider changes")
         if not integer(event["dropped_events"], 0, 1000000) or not isinstance(event["message"], str) or len(event["message"]) > 6000 or event["message"] != render_message(event):
             raise NotificationError("Invalid saved notification message")
     return saved
@@ -566,13 +717,15 @@ def decode_json(data):
 
 
 class GitHub:
-    def __init__(self, token, repository_id, http=None):
+    def __init__(self, token, repository_id, http=None, *, artifact_name=ARTIFACT_NAME, validator=None):
         if not token or not re.fullmatch(r"[0-9]{1,20}", repository_id):
             raise NotificationError("GitHub notification state credentials are unavailable")
         self.headers = {"Authorization": "Bearer " + token, "Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28"}
         self.repository_id = int(repository_id)
         self.http = http or Http()
         self.listing_truncated = False
+        self.artifact_name = artifact_name
+        self.validator = validator or validate_saved
 
     def get(self, path):
         status, _, body = self.http.request("GET", API + path, self.headers)
@@ -581,7 +734,7 @@ class GitHub:
         return decode_json(body)
 
     def artifacts(self):
-        result = self.get("/actions/artifacts?name=" + ARTIFACT_NAME + "&per_page=100")
+        result = self.get("/actions/artifacts?name=" + self.artifact_name + "&per_page=100")
         if not isinstance(result, dict) or not isinstance(result.get("artifacts"), list):
             raise NotificationError("Invalid GitHub artifact listing")
         total = result.get("total_count", len(result["artifacts"]))
@@ -590,7 +743,7 @@ class GitHub:
         self.listing_truncated = total > len(result["artifacts"])
         answer = []
         for artifact in result["artifacts"]:
-            if not isinstance(artifact, dict) or artifact.get("name") != ARTIFACT_NAME or artifact.get("expired") is not False:
+            if not isinstance(artifact, dict) or artifact.get("name") != self.artifact_name or artifact.get("expired") is not False:
                 continue
             origin = artifact.get("workflow_run", {})
             if not isinstance(origin, dict) or origin.get("head_branch") != "main" or origin.get("repository_id") != self.repository_id or origin.get("head_repository_id") != self.repository_id:
@@ -628,7 +781,7 @@ class GitHub:
                     members = archive.infolist()
                     if len(members) != 1 or members[0].filename != "state.json" or members[0].file_size > MAX_BYTES:
                         raise NotificationError("Invalid notification checkpoint archive")
-                    saved = validate_saved(decode_json(archive.read(members[0])))
+                    saved = self.validator(decode_json(archive.read(members[0])))
             except (zipfile.BadZipFile, RuntimeError, OSError) as exc:
                 raise NotificationError("Invalid notification checkpoint archive") from exc
             return saved, parsed_time(artifact["created_at"])
@@ -828,6 +981,8 @@ def notify(env, github, http, now=None, sleep=time.sleep):
             result = decode_json(result_path.read_bytes())
     except (OSError, NotificationError):
         result = None
+    if isinstance(result, dict) and result.get("dual_provider") is True and env.get("DNS_STATE_UPLOAD_OUTCOME") == "failure":
+        result["notification_reason"] = "DUAL_STATE_SAVE_FAILED"
     current = classify(result, env.get("CONTROLLER_OUTCOME", "unknown"))
     old = saved["observed"] if saved else None
     if saved is None:

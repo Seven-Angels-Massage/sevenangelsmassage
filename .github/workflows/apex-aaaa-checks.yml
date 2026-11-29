@@ -59,6 +59,13 @@ jobs:
           PYTHONUNBUFFERED: "1"
           GITHUB_TOKEN: ${{ github.token }}
         run: python ops/apex-aaaa/controller.py
+      - name: Observe Cloudflare-only dual source and independent root connectivity
+        env:
+          PYTHONUNBUFFERED: "1"
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          python ops/apex-aaaa/dual_controller.py
+          PYTHONPATH=ops/apex-aaaa python -c 'import dual_controller as d, dns.name; from concurrent.futures import ThreadPoolExecutor; pool=ThreadPoolExecutor(max_workers=2); print("Independent root SOA:", list(pool.map(lambda ip: d.soa_probe(ip, dns.name.root), d.ROOTS))); pool.shutdown()'
 
   credential:
     name: Verify or prepare saved deSEC token
