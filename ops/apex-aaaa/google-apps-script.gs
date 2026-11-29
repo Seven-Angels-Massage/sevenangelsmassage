@@ -6,7 +6,9 @@
  * Run testConnection, then installScheduler. Do not deploy a web app.
  */
 const CONFIG = Object.freeze({
-  intervalMinutes: 5,
+  // One-minute trial: review daily Apps Script runtime and runner utilization;
+  // revert to 5 if quotas, queueing, or resource usage become a concern.
+  intervalMinutes: 1,
   repo: 'Seven-Angels-Massage/sevenangelsmassage',
   workflowId: 433965164,
   ref: 'main',
