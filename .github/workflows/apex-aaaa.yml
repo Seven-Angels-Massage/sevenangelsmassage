@@ -107,12 +107,13 @@ jobs:
           fi
       - name: Save verified DNS reconciliation state
         id: dns_state
-        if: ${{ always() && github.ref == 'refs/heads/main' && vars.APEX_AAAA_DUAL_MODE == 'enabled' && !(github.event_name == 'workflow_dispatch' && inputs.dual_preview) && steps.dns.outcome == 'success' }}
+        if: ${{ always() && github.ref == 'refs/heads/main' && vars.APEX_AAAA_DUAL_MODE == 'enabled' && !(github.event_name == 'workflow_dispatch' && inputs.dual_preview) && steps.dns.outputs.persist_dns_state == 'true' }}
+        timeout-minutes: 1
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: apex-aaaa-reconcile-state-v1
           path: ${{ runner.temp }}/apex-aaaa-reconcile/state.json
-          if-no-files-found: ignore
+          if-no-files-found: error
           retention-days: 90
           overwrite: true
       - name: Retain only the latest DNS reconciliation checkpoints
@@ -132,6 +133,7 @@ jobs:
           GOOGLE_CHAT_WEBHOOK_URL: ${{ secrets.GOOGLE_CHAT_APEX_AAAA_WEBHOOK }}
           APEX_AAAA_RESULT_PATH: ${{ runner.temp }}/apex-aaaa-result.json
           CONTROLLER_OUTCOME: ${{ steps.dns.outcome }}
+          DNS_STATE_UPLOAD_OUTCOME: ${{ steps.dns_state.outcome }}
           STATE_PATH: ${{ runner.temp }}/apex-aaaa-chat/state.json
         shell: bash
         run: |

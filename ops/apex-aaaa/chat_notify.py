@@ -79,6 +79,7 @@ DUAL_REASONS = {
     "DUAL_SOURCE_NODATA": "Both Cloudflare www authorities returned NODATA throughout the confirmation window",
     "DUAL_DNS_DOWN": "Cloudflare www and zone SOA unreachable throughout confirmation; independent authoritative root SOA control passed",
     "DUAL_STATE_HOLD": "Persistent reconciliation state unavailable or could not be safely invalidated; no DNS writes authorized",
+    "DUAL_STATE_SAVE_FAILED": "DNS operation result shown; reconciliation checkpoint upload failed; next run will reinitialize safely",
     "DUAL_APEX_NODATA": "Cloudflare apex AAAA repeatedly absent and could not be restored; deSEC withdrawal",
     "DUAL_APEX_HOLD": "Cloudflare publication not confirmed; retain deSEC unless withdrawal is independently justified",
     "DUAL_DISCOVERY_HOLD": "Independent nameserver discovery did not agree; reconciliation held",
@@ -271,7 +272,7 @@ def classify_dual(result, outcome, state, decision):
     if reason not in DUAL_REASONS:
         reason = "DUAL_INTERNAL_ERROR"
     state.update(reason=reason)
-    if outcome in {"failure", "cancelled", "timed_out"} or reason == "DUAL_INTERNAL_ERROR":
+    if outcome in {"failure", "cancelled", "timed_out"} or reason in {"DUAL_INTERNAL_ERROR", "DUAL_STATE_SAVE_FAILED"}:
         state.update(status="ERROR")
     elif result.get("mode") == "observe":
         state.update(status="OBSERVE")
@@ -491,7 +492,7 @@ def display_metadata(result, state):
                    if item["changed"] and item["verified"] and item["action"] in {"sync", "withdraw"}}
         meta.update(changed=bool(changes), provider_changes=changes)
         decision = result.get("decision", {})
-        if decision.get("action") == "sync" and result.get("notification_reason") == "DUAL_SYNC":
+        if decision.get("action") == "sync" and decision.get("reason") == "DUAL_SYNC":
             source = canonical_records(decision.get("records"))
             if source:
                 meta["source_records"] = source
@@ -654,7 +655,7 @@ def _validate_saved(saved):
             if display.get("resolver_transition") != expected:
                 raise NotificationError("Missing saved resolver transition")
         if "source_records" in display:
-            if ("providers" not in event["state"] or event["state"]["reason"] != "DUAL_SYNC"
+            if ("providers" not in event["state"] or event["state"]["reason"] not in ("DUAL_SYNC", "DUAL_STATE_SAVE_FAILED")
                     or not isinstance(display["source_records"], list) or not display["source_records"]
                     or canonical_records(display["source_records"]) != display["source_records"]):
                 raise NotificationError("Invalid saved www source records")
@@ -980,6 +981,8 @@ def notify(env, github, http, now=None, sleep=time.sleep):
             result = decode_json(result_path.read_bytes())
     except (OSError, NotificationError):
         result = None
+    if isinstance(result, dict) and result.get("dual_provider") is True and env.get("DNS_STATE_UPLOAD_OUTCOME") == "failure":
+        result["notification_reason"] = "DUAL_STATE_SAVE_FAILED"
     current = classify(result, env.get("CONTROLLER_OUTCOME", "unknown"))
     old = saved["observed"] if saved else None
     if saved is None:

@@ -18,40 +18,60 @@ is read-only and does not send Chat messages. Never enable live dual mode before
 
 ## Decision policy
 
-- DNS first: discover and query the authoritative www AAAA source and both apex destinations directly.
-  Unchanged healthy source and both signed apex RRsets/TTL 900 match: one observation, zero management API calls,
-  no 15-second sleep, no writes. Each destination is compared independently against the same source RRset.
-  Every candidate write/withdrawal needs four observations spaced five seconds apart, except explicit STOP.
-  Resolver agreement is retried up to three times at five-second intervals. Stop retries as soon as quorum passes.
-  Exhausted discovery retries always hold (0/3 or 1/3); even pinned fallback NODATA cannot authorize a write.
-  Inconclusive source results authorize no management calls.
-  Explicit read-only preview intentionally checks API credentials/configuration after DNS observations.
-- Both Cloudflare nameservers must agree on the exact www AAAA RRset; validate Cloudflare IPv6 prefixes.
-  Both providers publish apex AAAA TTL 900. A correct directly observed destination needs no API call.
-  Once www's desired set is confirmed, independently reconcile each destination in parallel. Each provider
-  verifies its own API and authoritative apex/RRSIG original TTL after repair; neither provider waits for
-  the other's API or publication. API-confirmed but pending DNS publication is reported separately.
-  An unobservable destination is held individually, not treated as absent. A pending change is reconciled
-  on a later run with fresh source observations.
-- A management API failure is not an authoritative outage and must not block the other destination.
-  For needed reconciliation, API reads retry transport/selected 5xx errors three times; do not immediately
-  retry authentication failures, rate limits or ambiguous writes. Report the confirmed www source and
-  each provider's separate success/error, even during partial failure.
-- Confirmed Cloudflare zone outage: both www and apex transport unavailable and Cloudflare SOA not observed,
-  while independent deSEC SOA succeeds in all four rounds. Withdraw deSEC AAAA; retain CF configuration.
-- Confirmed www NODATA: withdraw managed apex AAAA at both providers when reachable. When www is healthy,
-  missing Cloudflare apex or a failed API does not authorize deSEC withdrawal. A healthy provider still
-  reconciles independently; the failed provider converges on fresh source observations in later runs.
-  If a write might have committed, reread instead of blindly repeating it. The pre-activation HTTPS/HSTS
-  cutover acceptance test is mandatory because www DNS availability alone does not prove apex HTTPS
-  routing. Partial provider publication can temporarily produce mismatched DNS RRsets.
-- STOP: request withdrawal at both providers; each API result is separately reported. No restoration
-  until issue #4 is reopened. Invalid/unknown issue state holds.
-- One serialized workflow executes both operations; separate APIs cannot commit atomically. Report partial
-  success and converge in subsequent runs. Recursive TTL remains 900 seconds. A single runner is not proof
-  of a global DNS outage. Never interpret API errors as website failures.
-- Chat messages distinguish CF API, deSEC API, direct DNS-only verification, pending publication and confirmed
-  provider changes. The no-change fast path never falsely claims API verification.
+- Cloudflare www is the sole IPv6 source. Google, Quad9 and OpenDNS discover only
+  Cloudflare's nameserver IPv4 addresses; actual www AAAA and zone SOA are direct
+  nonrecursive authoritative queries. No deSEC nameserver lookup, SOA, or apex
+  query is used by the dual controller. Neither destination determines source.
+- Normal unchanged source: one observation, compare with the saved confirmed
+  source and last independently API-verified destination RRsets (TTL 900).
+  No destination DNS probes, no management API calls, no mandatory sleep.
+  If a destination is unknown or out of date, reconcile just that destination.
+- New or absent source: initial observation plus three confirmations at five
+  seconds. Both authorities must agree; require valid zone SOA, validate new
+  IPv6 prefixes. NODATA with valid zone SOA withdraws both destinations.
+- Resolver discovery retries up to three times. If quorum is unavailable, use
+  saved, previously directly verified CF nameserver endpoints (maximum 15
+  minutes old) plus any newly reported valid endpoints. Four matching rounds of
+  transport failure from the complete stable endpoint set, both www AAAA and
+  CF SOA, plus at least one successful independent authoritative root SOA per
+  round, authorize a Cloudflare outage withdrawal even without current quorum.
+  Never authorize sync or NODATA withdrawal from fallback-only observation.
+  Missing/stale endpoints, incomplete replies, conflicting data, root failures
+  or a changing endpoint set hold. Pinned addresses are observation-only.
+- Neutral roots A (198.41.0.4) and C (192.33.4.12) are queried only on suspected
+  outage; later confirmation rounds probe the roots in parallel with CF.
+  Confirmed CF outage retains CF's configuration and withdraws deSEC AAAA.
+  This is operational evidence from one runner, not proof of global outage.
+- The two management APIs execute independently in parallel after a confirmed
+  decision. CF and dS only touch managed apex AAAA; never edit apex A, www or
+  DNSSEC records. API read errors have bounded retry budgets. Ambiguous writes
+  are reread first; if already committed, do not repeat; if unchanged baseline,
+  retry up to three times; if unknown or concurrent change, hold for a later run.
+  Authentication errors and rate limits are not blindly retried.
+- The state artifact apex-aaaa-reconcile-state-v1 stores public DNS data only:
+  last confirmed source, separate last successful API-verified provider RRsets,
+  verified Cloudflare endpoints/time, and manual control. Unknown/pending
+  provider state is null, an empty list means verified withdrawal. Save only
+  state changes or five-minute endpoint refresh. Invalidate all trusted prior
+  state artifacts before a needed management reconciliation, so a failed upload
+  or interrupted write cannot leave an old checkpoint falsely marking success.
+  Missing checkpoint bootstraps against live API state after confirming source;
+  unreadable checkpoint holds. Retain at most two trusted checkpoint artifacts.
+  Serialized main-only workflow and exclusive ownership are required.
+- API verification is intentionally distinct from authoritative DNS publication.
+  No routine drift check: a manual destination edit may remain undetected until
+  later reconciliation. Use explicit STOP/START or a coordinated manual audit.
+  Before enabling, verify both authorities' actual TTL/RRSIG, HTTPS/HSTS and
+  DNSSEC; independent API writes can temporarily produce differing RRsets.
+- STOP: first explicit issue close commands both withdrawals independently;
+  repeated closed runs retain verified empty destinations, retry pending
+  ones, and never restore until issue #4 reopens.
+- Read-only preview checks both credentials and config after observing www.
+  It does not write DNS or persistent state, nor send Chat messages.
+- Chat reports the source, per-provider outcomes and resolver quorum transitions.
+  Checkpoint evidence is labeled as prior verified API state, not a current API
+  call. Upload failure is reported separately. Pending Chat messages are
+  retained using the existing distinct notification checkpoint.
 
 ## Rollback
 

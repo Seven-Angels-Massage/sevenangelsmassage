@@ -251,10 +251,11 @@ class Sample:
         return "healthy" in self.root_soa
 
 
-def sample(endpoints):
+def sample(endpoints, suspected=False):
     # No deSEC discovery, SOA, or apex queries in this controller.
     jobs = [(h, a) for h in c.CF_NS for a in endpoints.get(h, ())]
-    with ThreadPoolExecutor(max_workers=48) as pool:
+    with ThreadPoolExecutor(max_workers=50) as pool:
+        root_jobs = [pool.submit(soa_probe, ip, dns.name.root) for ip in ROOTS] if suspected else []
         sources = [(h, pool.submit(probe, a, SOURCE_OWNER)) for h, a in jobs]
         soa = [(h, pool.submit(soa_probe, a, c.OWNER)) for h, a in jobs]
         values = [(h, f.result()[0]) for h, f in sources]
@@ -269,7 +270,9 @@ def sample(endpoints):
             return "unknown"
         sample_result = Sample(src, tuple(group(h) for h in c.CF_NS))
         if sample_result.all_cf_down:
-            roots = tuple(pool.map(lambda ip: soa_probe(ip, dns.name.root), ROOTS))
+            if not root_jobs:
+                root_jobs = [pool.submit(soa_probe, ip, dns.name.root) for ip in ROOTS]
+            roots = tuple(f.result() for f in root_jobs)
             return Sample(src, sample_result.cf_soa, roots)
         return sample_result
 
@@ -413,7 +416,7 @@ def run(apply=False, environ=None, *, maintenance_only=False, maintenance_reader
                     if candidate != fallback_endpoints:
                         fallback_samples = []
                         fallback_endpoints = candidate
-                    fallback_samples.append(sample(candidate))
+                    fallback_samples.append(sample(candidate, suspected=bool(fallback_samples and fallback_samples[-1].all_cf_down)))
                     previous = candidate
         result["discovery_attempts"] = attempt + 1
         result["trusted_bootstrap"] = trusted
@@ -433,7 +436,7 @@ def run(apply=False, environ=None, *, maintenance_only=False, maintenance_reader
             else:
                 for _ in range(c.ROUNDS - 1):
                     time.sleep(c.ROUND_INTERVAL)
-                    samples.append(sample(endpoints))
+                    samples.append(sample(endpoints, suspected=samples[-1].all_cf_down))
                 action, desired, reason = decide(samples, True)
             if action == "sync" and not fast:
                 try:
@@ -574,7 +577,7 @@ def main(argv=None):
     started = time.monotonic()
     try:
         if args.prune_state:
-            if os.environ.get("GITHUB_REF") != "refs/heads/main":
+            if (os.environ.get("GITHUB_REF") != "refs/heads/main" or os.environ.get("GITHUB_REPOSITORY") != n.REPOSITORY):
                 return 1
             store = memory.Store(os.environ.get("GITHUB_TOKEN", ""), os.environ.get("GITHUB_REPOSITORY_ID", ""))
             store.prune()
@@ -594,6 +597,9 @@ def main(argv=None):
         checkpoint = result.pop("checkpoint", None)
         if checkpoint is not None:
             memory.save(checkpoint, os.environ["DNS_STATE_PATH"])
+            if os.environ.get("GITHUB_OUTPUT"):
+                with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as stream:
+                    stream.write("persist_dns_state=true\n")
     except (c.ControllerError, n.NotificationError, requests.RequestException, OSError, ValueError):
         result = {"domain": c.DOMAIN, "rrtype": "AAAA", "subname": "", "dual_provider": True,
                   "mode": "apply" if args.apply else "observe", "decision": {"action": "hold", "reason": "DUAL_INTERNAL_ERROR"},
