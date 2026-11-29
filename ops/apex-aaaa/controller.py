@@ -77,7 +77,7 @@ class ApiError(ControllerError):
 
 @dataclass(frozen=True)
 class Probe:
-    state: str  # healthy, down (no reply over UDP or TCP), or unknown
+    state: str  # healthy, nodata (confirmed empty AAAA), down, or unknown
     records: tuple[str, ...] = ()
     detail: str = ""
 
@@ -228,9 +228,14 @@ def probe_address(address: str) -> Probe:
         response = exchange(address, "AAAA")
         rrset = answer_rrset(response, "AAAA")
         if rrset is None:
-            # An authoritative NODATA response is not an outage. Whether SOA is
-            # healthy or not, an empty AAAA response needs manual review.
-            return Probe("unknown", detail="Authoritative NOERROR without apex AAAA")
+            # Treat only complete authoritative NODATA with the zone SOA as
+            # confirmed absence. Bare NOERROR, malformed/negative answers,
+            # unexpected answer RRsets, and failed transports must hold.
+            zone_soa = [rr for rr in response.authority
+                        if rr.name == OWNER and rr.rdtype == dns.rdatatype.SOA]
+            if (response.answer or len(zone_soa) != 1 or len(zone_soa[0]) != 1):
+                return Probe("unknown", detail="Unconfirmed or malformed empty AAAA answer")
+            return Probe("nodata", detail="Authoritative NOERROR/NODATA with zone SOA")
         records = ipv6_records([item.address for item in rrset])
         return Probe("healthy", records) if records else Probe("unknown", detail="Empty AAAA")
     except (dns.exception.Timeout, OSError):
@@ -245,6 +250,8 @@ def combine_probes(probes: list[Probe]) -> Probe:
     if (probes and all(p.state == "healthy" and p.records for p in probes)
             and len({p.records for p in probes}) == 1):
         return Probe("healthy", probes[0].records)
+    if probes and all(p.state == "nodata" and not p.records for p in probes):
+        return Probe("nodata", detail="All authoritative endpoints confirm empty AAAA")
     return Probe("unknown", detail="Incomplete, conflicting, or unexpected endpoint results")
 
 
@@ -359,6 +366,9 @@ def decide(rounds: list[Round], trusted_bootstrap: bool) -> Decision:
             and len({p.records for p in replies}) == 1):
         return Decision("sync", replies[0].records,
                         "Both Cloudflare authorities agree in all four rounds")
+    if (len(replies) == 2 * ROUNDS and all(p.state == "nodata" and not p.records for p in replies)
+            and all(sample.control_ok for sample in rounds)):
+        return Decision("withdraw", reason="Both Cloudflare authorities confirmed apex AAAA NODATA in all four rounds; independent deSEC SOA controls succeeded")
     if (len(replies) == 2 * ROUNDS and all(p.state == "down" for p in replies)
             and all(sample.control_ok for sample in rounds)):
         return Decision("withdraw", reason="Cloudflare endpoints unreachable in all four rounds; independent deSEC SOA controls succeeded")
