@@ -196,8 +196,10 @@ class ClassificationTests(unittest.TestCase):
         state = n.classify(actual, "success")
         event = n.build_event(state, None, actual, "123", 1, NOW, 0)
         message = event["message"]
-        self.assertIn("CF hazel: 2/3 PASS | Google Y | Quad9 N | OpenDNS Y", message)
-        self.assertIn("CF nick: 3/3 PASS | Google Y | Quad9 Y | OpenDNS Y", message)
+        self.assertIn("Cloudflare resolver agreement: 2/3 PASS (minimum agreement)", message)
+        self.assertIn("Google: Y\nQuad9: PARTIAL (1/2)\nOpenDNS: Y", message)
+        self.assertNotIn("CF hazel:", message)
+        self.assertNotIn("CF nick:", message)
         self.assertNotIn("deSEC ns1:", message)
         self.assertNotIn("deSEC ns2:", message)
         self.assertEqual(n.resolver_quorum(event["display"]["resolver_checks"]), "PASS")
@@ -227,12 +229,14 @@ class ClassificationTests(unittest.TestCase):
                 n.RESOLVER_HOSTS[1][0]: {"agreed": False, "resolvers": make(["162.159.38.157", "172.64.34.157", "108.162.194.157"])}}
         actual = result(bootstrap_diagnostics=diag)
         event = n.build_event(n.classify(actual, "success"), None, actual, "123", 1, NOW, 0)
-        self.assertIn("CF hazel: 0/3 FAIL | Google N | Quad9 N | OpenDNS N", event["message"])
-        self.assertIn("CF nick: 1/3 FAIL | Google DIFF | Quad9 DIFF | OpenDNS DIFF", event["message"])
+        self.assertIn("Cloudflare resolver agreement: 0/3 FAIL (minimum agreement)", event["message"])
+        self.assertIn("Google: DIFF\nQuad9: DIFF\nOpenDNS: DIFF", event["message"])
+        self.assertNotIn("CF hazel:", event["message"])
         self.assertNotIn("deSEC ns1:", event["message"])
         absent = result()
         old = n.build_event(n.classify(absent, "success"), None, absent, "124", 1, NOW, 0)
-        self.assertIn("Resolver discovery: Not checked / unavailable", old["message"])
+        self.assertIn("Cloudflare resolver agreement: N/A (not checked / unavailable)", old["message"])
+        self.assertIn("Google: N/A\nQuad9: N/A\nOpenDNS: N/A", old["message"])
         old["display"].pop("resolver_checks")
         old["message"] = n.render_message(old)
         self.assertNotIn("Resolver discovery:", old["message"])
@@ -244,6 +248,24 @@ class ClassificationTests(unittest.TestCase):
         bad["pending"][1]["display"]["resolver_checks"][0]["flags"][0] = "SECRET"
         with self.assertRaises(n.NotificationError):
             n.validate_saved(bad)
+
+    def test_compact_resolver_summary_different_provider_failures(self):
+        # Each nameserver has two matching answers, even though only one
+        # provider succeeds at both. Do not claim a failed quorum.
+        checks = [{"votes": 2, "passed": True, "flags": ["Y", "N", "Y"]},
+                  {"votes": 2, "passed": True, "flags": ["N", "Y", "Y"]}]
+        self.assertEqual(n.resolver_lines(checks), [
+            "Cloudflare resolver agreement: 2/3 PASS (minimum agreement)",
+            "Google: PARTIAL (1/2)", "Quad9: PARTIAL (1/2)", "OpenDNS: Y"])
+        self.assertEqual(n.resolver_quorum(checks), "PASS")
+        checks = [{"votes": 1, "passed": False, "flags": ["Y", "N", "N"]}] * 2
+        self.assertEqual(n.resolver_lines(checks), [
+            "Cloudflare resolver agreement: 1/3 FAIL (minimum agreement)",
+            "Google: Y", "Quad9: N", "OpenDNS: N"])
+        checks = [{"votes": 3, "passed": True, "flags": ["Y", "Y", "Y"]}] * 2
+        self.assertEqual(n.resolver_lines(checks), [
+            "Cloudflare resolver agreement: 3/3 PASS (minimum agreement)",
+            "Google: Y", "Quad9: Y", "OpenDNS: Y"])
 
     def test_worker_format_counts_rrsets_not_addresses(self):
         actual = result(changed=True)

@@ -358,7 +358,7 @@ def resolver_metadata(result):
     """
     diag = result.get("bootstrap_diagnostics") if isinstance(result, dict) else None
     if not isinstance(diag, dict) or not diag:
-        return None
+        return [None] * len(CF_RESOLVER_HOSTS)
     rows = []
     for hostname, _ in CF_RESOLVER_HOSTS:
         observation = diag.get(hostname)
@@ -419,6 +419,33 @@ def notification_fingerprint(state):
 def resolver_lines(checks):
     if checks is None:
         return ["Resolver discovery: Not checked / unavailable"]
+    if len(checks) == len(CF_RESOLVER_HOSTS):
+        # The count is the weakest per-nameserver agreement, not the number
+        # of providers that happened to answer both hosts. Quorum is evaluated
+        # independently for each nameserver.
+        known = [row for row in checks if row is not None and "N/A" not in row["flags"]]
+        quorum = resolver_quorum(checks)
+        votes = min((row["votes"] for row in known), default=None)
+        if votes is None:
+            summary = "N/A (not checked / unavailable)"
+        else:
+            summary = f"{votes}/3 {quorum or 'UNCONFIRMED'} (minimum agreement)"
+        lines = ["Cloudflare resolver agreement: " + summary]
+        for i, (_, provider) in enumerate(RESOLVER_LABELS):
+            flags = [row["flags"][i] if row is not None else "N/A" for row in checks]
+            if "N/A" in flags:
+                flag = "N/A"
+            elif "DIFF" in flags:
+                flag = "DIFF"
+            elif all(value == "Y" for value in flags):
+                flag = "Y"
+            elif all(value == "N" for value in flags):
+                flag = "N"
+            else:
+                flag = "PARTIAL (1/2)"
+            lines.append(provider + ": " + flag)
+        return lines
+    # Keep older frozen four-host messages exactly as originally queued.
     rows = []
     for (_, host), row in zip(RESOLVER_HOSTS, checks):
         if row is None:
@@ -428,10 +455,7 @@ def resolver_lines(checks):
         outcome = "PASS" if row["passed"] else "FAIL" if "N/A" not in row["flags"] else "UNCONFIRMED"
         providers = " | ".join(label + " " + flag for (_, label), flag in zip(RESOLVER_LABELS, row["flags"]))
         rows.append(host + ": " + votes + " " + outcome + " | " + providers)
-    # Keep older frozen four-host messages byte-for-byte compatible on retry.
-    heading = ("Cloudflare resolver agreement (matching sets; need 2/3):"
-               if len(checks) == len(CF_RESOLVER_HOSTS) else "Resolver agreement (matching sets; need 2/3):")
-    return [heading] + rows
+    return ["Resolver agreement (matching sets; need 2/3):"] + rows
 
 
 def validate_resolver_metadata(checks):
