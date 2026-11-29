@@ -104,7 +104,8 @@ function dispatch_(automatic) {
     if (Number(p.getProperty('BACKOFF_UNTIL_MS') || '0') > now) {
       console.log('Skipped: API backoff is active.'); return;
     }
-    if (Number(p.getProperty('LAST_DISPATCH_ATTEMPT_MS') || '0') + 90000 > now) {
+    const dispatchCooldownMs = Math.min(90000, CONFIG.intervalMinutes * 45000);
+    if (Number(p.getProperty('LAST_DISPATCH_ATTEMPT_MS') || '0') + dispatchCooldownMs > now) {
       console.log('Skipped: recent dispatch attempt.'); return;
     }
     const runs = recentRuns_();
