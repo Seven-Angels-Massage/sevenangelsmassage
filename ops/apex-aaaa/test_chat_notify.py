@@ -179,6 +179,59 @@ class ClassificationTests(unittest.TestCase):
             self.assertIn(n.REASONS[code], n.render_message(event))
             n.validate_state_item(state)
 
+    def test_resolver_summary_displays_each_host_and_provider(self):
+        def record(endpoint, values, detail="ok"):
+            return {"resolver": endpoint, "addresses": values, "detail": detail}
+        google, quad9, opendns = [endpoint for endpoint, _ in n.RESOLVER_LABELS]
+        address = ["162.159.38.157"]
+        other = ["172.64.34.157"]
+        ok = [record(google, address), record(quad9, address), record(opendns, address)]
+        partial = [record(google, address), record(quad9, [], "DoH failure: ConnectError SECRET"), record(opendns, address)]
+        failed = [record(google, address), record(quad9, [], "error"), record(opendns, [], "error")]
+        dissent = [record(google, address), record(quad9, other), record(opendns, address)]
+        diag = {host: {"agreed": agreed, "resolvers": sources}
+                for (host, _), (agreed, sources) in zip(n.RESOLVER_HOSTS,
+                    [(True, partial), (True, ok), (False, failed), (True, dissent)])}
+        actual = result(bootstrap_diagnostics=diag)
+        state = n.classify(actual, "success")
+        event = n.build_event(state, None, actual, "123", 1, NOW, 0)
+        message = event["message"]
+        self.assertIn("CF hazel: 2/3 PASS | Google Y | Quad9 N | OpenDNS Y", message)
+        self.assertIn("CF nick: 3/3 PASS | Google Y | Quad9 Y | OpenDNS Y", message)
+        self.assertIn("deSEC ns1: 1/3 FAIL | Google Y | Quad9 N | OpenDNS N", message)
+        self.assertIn("deSEC ns2: 2/3 PASS | Google Y | Quad9 DIFF | OpenDNS Y", message)
+        self.assertNotIn("SECRET", message)
+        self.assertNotIn(address[0], message)
+        n.validate_resolver_metadata(event["display"]["resolver_checks"])
+        self.assertEqual(n.fingerprint(state), n.fingerprint(n.classify(result(), "success")))
+
+    def test_resolver_zero_votes_disagreement_and_unavailable(self):
+        def make(values):
+            return [{"resolver": endpoint, "addresses": [address] if address else [],
+                     "detail": "ok" if address else "failed"}
+                    for (endpoint, _), address in zip(n.RESOLVER_LABELS, values)]
+        diag = {n.RESOLVER_HOSTS[0][0]: {"agreed": False, "resolvers": make([None, None, None])},
+                n.RESOLVER_HOSTS[1][0]: {"agreed": False, "resolvers": make(["162.159.38.157", "172.64.34.157", "108.162.194.157"])}}
+        actual = result(bootstrap_diagnostics=diag)
+        event = n.build_event(n.classify(actual, "success"), None, actual, "123", 1, NOW, 0)
+        self.assertIn("CF hazel: 0/3 FAIL | Google N | Quad9 N | OpenDNS N", event["message"])
+        self.assertIn("CF nick: 1/3 FAIL | Google DIFF | Quad9 DIFF | OpenDNS DIFF", event["message"])
+        self.assertIn("deSEC ns1: N/A", event["message"])
+        absent = result()
+        old = n.build_event(n.classify(absent, "success"), None, absent, "124", 1, NOW, 0)
+        self.assertIn("Resolver discovery: Not checked / unavailable", old["message"])
+        old["display"].pop("resolver_checks")
+        old["message"] = n.render_message(old)
+        self.assertNotIn("Resolver discovery:", old["message"])
+        saved = {"version": 1, "repository": n.REPOSITORY, "domain": n.DOMAIN,
+                 "workflow_id": n.WORKFLOW_ID, "observed": event["state"], "last_operation": "",
+                 "pending": [old, event], "dropped_events": 0, "checkpoint_at": n.stamp(NOW)}
+        n.validate_saved(saved)
+        bad = copy.deepcopy(saved)
+        bad["pending"][1]["display"]["resolver_checks"][0]["flags"][0] = "SECRET"
+        with self.assertRaises(n.NotificationError):
+            n.validate_saved(bad)
+
     def test_worker_format_counts_rrsets_not_addresses(self):
         actual = result(changed=True)
         event = n.build_event(n.classify(actual, "success"), None, actual, "123", 1, NOW, 0)

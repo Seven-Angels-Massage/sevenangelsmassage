@@ -338,6 +338,97 @@ def classify(result, outcome):
     return state
 
 
+RESOLVER_HOSTS = (("hazel.ns.cloudflare.com", "CF hazel"),
+                  ("nick.ns.cloudflare.com", "CF nick"),
+                  ("ns1.desec.io", "deSEC ns1"),
+                  ("ns2.desec.org", "deSEC ns2"))
+RESOLVER_LABELS = (("https://dns.google/dns-query", "Google"),
+                   ("https://dns.quad9.net/dns-query", "Quad9"),
+                   ("https://dns.opendns.com/dns-query", "OpenDNS"))
+RESOLVER_FLAGS = {"Y", "N", "DIFF", "N/A"}
+
+
+def resolver_metadata(result):
+    """Summarize existing discovery observations, without new network requests.
+
+    Y means a usable matching answer (or a lone usable answer if no quorum).
+    DIFF means a usable but differing address set; N means a failed lookup.
+    N/A means no usable diagnostic was recorded for that provider.
+    """
+    diag = result.get("bootstrap_diagnostics") if isinstance(result, dict) else None
+    if not isinstance(diag, dict) or not diag:
+        return None
+    rows = []
+    for hostname, _ in RESOLVER_HOSTS:
+        observation = diag.get(hostname)
+        if not isinstance(observation, dict) or not isinstance(observation.get("resolvers"), list):
+            rows.append(None)
+            continue
+        sources = observation["resolvers"]
+        flags, sets, votes = [], [], {}
+        for endpoint, _ in RESOLVER_LABELS:
+            found = [s for s in sources if isinstance(s, dict) and s.get("resolver") == endpoint]
+            if len(found) != 1:
+                flags.append("N/A")
+                sets.append(None)
+                continue
+            item = found[0]
+            values = item.get("addresses")
+            key = None
+            if item.get("detail") == "ok" and isinstance(values, (list, tuple)) and 0 < len(values) <= 12:
+                try:
+                    parsed = [ipaddress.ip_address(v) for v in values if isinstance(v, str)]
+                    if len(parsed) == len(values) and all(a.version == 4 and a.is_global for a in parsed):
+                        key = tuple(sorted({a.compressed for a in parsed}))
+                except ValueError:
+                    pass
+            flags.append("Y" if key else "N")
+            sets.append(key)
+            if key:
+                votes[key] = votes.get(key, 0) + 1
+        best = max(votes.values(), default=0)
+        majority = next((key for key, count in votes.items() if count >= 2), None)
+        if len(votes) > 1:
+            for i, key in enumerate(sets):
+                if key and (majority is None or key != majority):
+                    flags[i] = "DIFF"
+        rows.append({"votes": best, "passed": best >= 2 and observation.get("agreed") is True,
+                     "flags": flags})
+    return rows
+
+
+def resolver_lines(checks):
+    if checks is None:
+        return ["Resolver discovery: Not checked / unavailable"]
+    rows = []
+    for (_, host), row in zip(RESOLVER_HOSTS, checks):
+        if row is None:
+            rows.append(host + ": N/A | Google N/A | Quad9 N/A | OpenDNS N/A")
+            continue
+        votes = str(row["votes"]) + "/3"
+        outcome = "PASS" if row["passed"] else "FAIL" if "N/A" not in row["flags"] else "UNCONFIRMED"
+        providers = " | ".join(label + " " + flag for (_, label), flag in zip(RESOLVER_LABELS, row["flags"]))
+        rows.append(host + ": " + votes + " " + outcome + " | " + providers)
+    return ["Resolver agreement (matching sets; need 2/3):"] + rows
+
+
+def validate_resolver_metadata(checks):
+    if checks is None:
+        return
+    if not isinstance(checks, list) or len(checks) != len(RESOLVER_HOSTS):
+        raise NotificationError("Invalid saved resolver summary")
+    for row in checks:
+        if row is None:
+            continue
+        if (not isinstance(row, dict) or set(row) != {"votes", "passed", "flags"}
+                or not integer(row["votes"], 0, 3) or type(row["passed"]) is not bool
+                or (row["passed"] and row["votes"] < 2)
+                or not isinstance(row["flags"], list) or len(row["flags"]) != len(RESOLVER_LABELS)
+                or any(not isinstance(flag, str) or flag not in RESOLVER_FLAGS for flag in row["flags"])
+                or row["votes"] > sum(flag in {"Y", "DIFF"} for flag in row["flags"])):
+            raise NotificationError("Invalid saved resolver summary")
+
+
 def display_metadata(result, state):
     verified_change = isinstance(result, dict) and result.get("changed") is True and state["verified"]
     duration = result.get("duration_ms") if isinstance(result, dict) else None
@@ -350,6 +441,7 @@ def display_metadata(result, state):
         changes = {name: item["action"] for name, item in providers.items()
                    if item["changed"] and item["verified"] and item["action"] in {"sync", "withdraw"}}
         meta.update(changed=bool(changes), provider_changes=changes)
+    meta["resolver_checks"] = resolver_metadata(result)
     return meta
 
 
@@ -407,6 +499,9 @@ def render_message(event):
     # Preserve the exact rendering of older persisted v1 notification events.
     if status == "AUTO_WITHDRAWN" and state["reason"] in {"AUTO_WITHDRAWN_NODATA", "AUTO_WITHDRAWN_DNS_DOWN"}:
         lines.append("Message: " + REASONS[state["reason"]])
+    # New events carry a bounded snapshot; older frozen v1 events render unchanged.
+    if "resolver_checks" in meta:
+        lines.extend(resolver_lines(meta["resolver_checks"]))
     if event.get("dropped_events", 0):
         lines.append("Notification backlog: " + str(event["dropped_events"]) + " older undelivered events were discarded.")
     lines.append("Run: https://github.com/" + REPOSITORY + "/actions/runs/" + event["run_id"])
@@ -469,8 +564,10 @@ def _validate_saved(saved):
         validate_state_item(event["state"])
         display = event["display"]
         display_keys = {"changed", "duration_ms", "dry_run"} | ({"provider_changes"} if "providers" in event["state"] else set())
-        if not isinstance(display, dict) or set(display) != display_keys or type(display["changed"]) is not bool or type(display["dry_run"]) is not bool or (display["duration_ms"] is not None and not integer(display["duration_ms"], 0, 3600000)):
+        if not isinstance(display, dict) or set(display) not in (display_keys, display_keys | {"resolver_checks"}) or type(display["changed"]) is not bool or type(display["dry_run"]) is not bool or (display["duration_ms"] is not None and not integer(display["duration_ms"], 0, 3600000)):
             raise NotificationError("Invalid saved notification display")
+        if "resolver_checks" in display:
+            validate_resolver_metadata(display["resolver_checks"])
         if "provider_changes" in display:
             changes = display["provider_changes"]
             if (not isinstance(changes, dict) or not set(changes) <= {"cloudflare", "desec"}
