@@ -107,6 +107,17 @@ class ClassificationTests(unittest.TestCase):
         self.assertEqual(actual["reason"], "WRITE_UNCERTAIN")
         self.assertEqual(actual["records"], [])
 
+    def test_opendns_discovery_failure_is_identified(self):
+        held = result(api_verified=False, decision={"action": "hold",
+            "reason": "Independent resolver agreement unavailable; fallback is observation-only"},
+            bootstrap_diagnostics={"hazel.ns.cloudflare.com": {"agreed": False, "resolvers": [
+                {"resolver": "https://dns.google/dns-query", "detail": "ok"},
+                {"resolver": "https://dns.quad9.net/dns-query", "detail": "ok"},
+                {"resolver": "https://dns.opendns.com/dns-query", "detail": "DoH failure: ConnectError"}]}})
+        state = n.classify(held, "success")
+        self.assertEqual(state["reason"], "DNS_DISCOVERY_OPENDNS_CONNECT")
+        n.validate_state_item(state)
+
     def test_quad9_discovery_hold_identifies_failure_without_claiming_api_error(self):
         held = result(api_verified=False, decision={"action": "hold",
             "reason": "Independent resolver agreement unavailable; fallback is observation-only"},

@@ -109,9 +109,15 @@ Preparing a token requires an explicit manual workflow selection and its exact
 token ID. Neither credential mode writes DNS records or enables the controller.
 Logs and job summaries do not include secret values or the account's token list.
 
-Nameserver addresses are independently resolved through Google and Quad9 using
-DNS over HTTPS with HTTP/2 support. The report shows each resolver's transport
-and result, so a failed lookup is distinguishable from failed authoritative DNS.
+Nameserver addresses are independently resolved through Google, Quad9 and Cisco
+OpenDNS (https://dns.opendns.com/dns-query), using DNS over HTTPS with HTTP/2
+support. Two of three must agree on the complete normalized address set for
+each nameserver. A single resolver failure does not block a matching quorum.
+If a third valid Cloudflare answer differs, query the union of the validated
+endpoints (bounded to 12 per nameserver); no quorum or an oversized union holds.
+deSEC control probes use only the majority endpoint set. All direct authoritative
+confirmation rounds, maintenance checks, and write safeguards remain unchanged.
+The report distinguishes failed lookup, resolver quorum and authoritative DNS.
 
 ## Before enabling writes
 

@@ -43,6 +43,9 @@ REASONS = {
     "CONCURRENT_CHANGE": "Another change was detected; reconciliation held",
     "CHECKS_INCONCLUSIVE": "DNS checks were inconclusive; reconciliation held",
     "DNS_DISCOVERY_QUAD9_CONNECT": "DNS discovery: Quad9 DoH connection error; independent nameserver verification unavailable; reconciliation held",
+    "DNS_DISCOVERY_OPENDNS_CONNECT": "DNS discovery: OpenDNS DoH connection error; independent nameserver verification unavailable; reconciliation held",
+    "DNS_DISCOVERY_OPENDNS": "DNS discovery: OpenDNS DoH lookup failed; independent nameserver verification unavailable; reconciliation held",
+    "DNS_DISCOVERY_QUORUM_FAILED": "DNS discovery: two-of-three resolver agreement unavailable; inspect resolver diagnostics; reconciliation held",
     "DNS_DISCOVERY_GOOGLE_CONNECT": "DNS discovery: Google DoH connection error; independent nameserver verification unavailable; reconciliation held",
     "DNS_DISCOVERY_QUAD9": "DNS discovery: Quad9 DoH lookup failed; independent nameserver verification unavailable; reconciliation held",
     "DNS_DISCOVERY_GOOGLE": "DNS discovery: Google DoH lookup failed; independent nameserver verification unavailable; reconciliation held",
@@ -213,19 +216,20 @@ def hold_reason(result, decision, control):
                 resolvers = observation.get("resolvers")
                 if not isinstance(resolvers, list):
                     continue
-                for source in resolvers[:2]:
+                for source in resolvers[:3]:
                     if not isinstance(source, dict):
                         continue
                     provider = {
                         "https://dns.google/dns-query": "GOOGLE",
                         "https://dns.quad9.net/dns-query": "QUAD9",
+                        "https://dns.opendns.com/dns-query": "OPENDNS",
                     }.get(source.get("resolver") if isinstance(source.get("resolver"), str) else "")
                     detail = source.get("detail")
                     if provider and isinstance(detail, str) and detail != "ok":
                         providers.setdefault(provider, set()).add(
                             "CONNECT" if detail == "DoH failure: ConnectError" else "OTHER")
         if len(providers) > 1:
-            return "DNS_DISCOVERY_MULTIPLE"
+            return "DNS_DISCOVERY_QUORUM_FAILED"
         if len(providers) == 1:
             provider, failures = next(iter(providers.items()))
             return "DNS_DISCOVERY_" + provider + ("_CONNECT" if failures == {"CONNECT"} else "")

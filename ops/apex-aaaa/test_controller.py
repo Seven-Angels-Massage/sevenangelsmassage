@@ -464,7 +464,7 @@ class DiscoveryTests(unittest.TestCase):
         self.assertEqual(result.detail, "DoH failure: ConnectError")
         self.assertNotIn("secret-token", str(result))
 
-    def test_provider_agreement_still_required_and_diagnostics_show_failure(self):
+    def test_one_resolver_failure_allows_two_of_three_quorum(self):
         def answer(resolver, hostname):
             if resolver == c.DOH_RESOLVERS[1]:
                 return c.Discovery(detail="DoH HTTP 505", http_status=505, http_version="HTTP/1.1")
@@ -473,12 +473,49 @@ class DiscoveryTests(unittest.TestCase):
         diagnostics = {}
         with patch.object(c, "discover_at", side_effect=answer):
             endpoints, trusted = c.discover(diagnostics)
-        self.assertFalse(trusted)
-        self.assertEqual(endpoints[c.CF_NS[0]], c.BOOTSTRAP[c.CF_NS[0]])
-        self.assertEqual(endpoints[c.DESEC_NS[0]], ())
-        self.assertFalse(diagnostics[c.CF_NS[0]]["agreed"])
+        self.assertTrue(trusted)
+        self.assertEqual(endpoints[c.CF_NS[0]], tuple(sorted(c.BOOTSTRAP[c.CF_NS[0]])))
+        self.assertEqual(endpoints[c.DESEC_NS[0]], ("45.54.76.1",))
+        self.assertTrue(diagnostics[c.CF_NS[0]]["agreed"])
+        self.assertEqual(diagnostics[c.CF_NS[0]]["quorum_votes"], 2)
         self.assertEqual(diagnostics[c.CF_NS[0]]["resolvers"][1]["http_status"], 505)
+        self.assertEqual(c.decide(rounds(), trusted).action, "sync")
+
+    def test_each_single_provider_failure_is_tolerated(self):
+        for failed in c.DOH_RESOLVERS:
+            def answer(resolver, hostname):
+                if resolver == failed:
+                    return c.Discovery(detail="DoH failure: ConnectError")
+                return c.Discovery(tuple(sorted(c.BOOTSTRAP.get(hostname, ("45.54.76.1",)))), "ok", 200, "HTTP/2")
+            with self.subTest(failed=failed), patch.object(c, "discover_at", side_effect=answer):
+                diag = {}
+                endpoints, trusted = c.discover(diag)
+                self.assertTrue(trusted)
+                self.assertTrue(all(v["quorum_votes"] == 2 for v in diag.values()))
+
+    def test_two_provider_failures_hold_and_do_not_trust_pinned_fallback(self):
+        def answer(resolver, hostname):
+            if resolver != c.DOH_RESOLVERS[2]:
+                return c.Discovery(detail="DoH failure: ConnectError")
+            return c.Discovery(tuple(sorted(c.BOOTSTRAP.get(hostname, ("45.54.76.1",)))), "ok", 200, "HTTP/2")
+        diag = {}
+        with patch.object(c, "discover_at", side_effect=answer):
+            endpoints, trusted = c.discover(diag)
+        self.assertFalse(trusted)
+        self.assertEqual(endpoints[c.DESEC_NS[0]], ())
         self.assertEqual(c.decide(rounds(DOWN, DOWN), trusted).action, "hold")
+
+    def test_majority_with_valid_dissent_probes_extra_cf_endpoint(self):
+        def answer(resolver, hostname):
+            values = ("162.159.38.157",) if resolver != c.DOH_RESOLVERS[2] else ("172.64.34.157",)
+            return c.Discovery(values, "ok", 200, "HTTP/2")
+        diag = {}
+        with patch.object(c, "discover_at", side_effect=answer):
+            endpoints, trusted = c.discover(diag)
+        self.assertTrue(trusted)
+        self.assertTrue(diag[c.CF_NS[0]]["valid_dissent"])
+        self.assertEqual(endpoints[c.CF_NS[0]], ("162.159.38.157", "172.64.34.157"))
+        self.assertEqual(endpoints[c.DESEC_NS[0]], ("162.159.38.157",))
 
     def test_success_requires_address_agreement_not_identical_http_metadata(self):
         def answer(resolver, hostname):
@@ -495,7 +532,7 @@ class DiscoveryTests(unittest.TestCase):
 
     def test_conflicting_successful_providers_remain_untrusted(self):
         def answer(resolver, hostname):
-            values = ("162.159.38.157",) if resolver == c.DOH_RESOLVERS[0] else ("172.64.34.157",)
+            values = (("162.159.38.157",), ("172.64.34.157",), ("108.162.194.157",))[c.DOH_RESOLVERS.index(resolver)]
             return c.Discovery(values, "ok", 200, "HTTP/2")
         with patch.object(c, "discover_at", side_effect=answer):
             _, trusted = c.discover({})
