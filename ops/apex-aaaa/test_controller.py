@@ -361,7 +361,7 @@ class DNSTests(unittest.TestCase):
         response.answer = []
         with patch.object(c, "exchange", return_value=response):
             self.assertEqual(c.probe_address("162.159.38.157").state, "unknown")
-        response.authority.append(dns.rrset.from_text(c.DOMAIN, 900, "IN", "SOA",
+        response.authority.append(dns.rrset.from_text(c.DOMAIN + ".", 900, "IN", "SOA",
             "hazel.ns.cloudflare.com. dns.cloudflare.com. 1 10000 2400 604800 300"))
         with patch.object(c, "exchange", return_value=response):
             self.assertEqual(c.probe_address("162.159.38.157").state, "nodata")
