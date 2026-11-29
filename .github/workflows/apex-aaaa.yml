@@ -17,6 +17,10 @@ on:
         description: "Apply changes to the deSEC apex AAAA (requires configured secret and ownership guard)"
         type: boolean
         default: false
+      external_scheduler:
+        description: "External scheduled check; obey repository automatic mode and pause settings"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -68,7 +72,7 @@ jobs:
           DESEC_APEX_AAAA_TOKEN: ${{ github.ref == 'refs/heads/main' && secrets.DESEC_APEX_AAAA_TOKEN || '' }}
           EXCLUSIVE_APEX_AAAA_OWNER: ${{ vars.EXCLUSIVE_APEX_AAAA_OWNER }}
           MAINTENANCE_REQUEST: ${{ github.event_name == 'issues' && github.event.action == 'closed' }}
-          APPLY_REQUESTED: ${{ (github.event_name == 'issues' && github.event.action == 'closed') || ((github.event_name == 'schedule' || github.event_name == 'issues') && vars.APEX_AAAA_MODE == 'apply') || (github.event_name == 'workflow_dispatch' && inputs.apply) }}
+          APPLY_REQUESTED: ${{ (github.event_name == 'issues' && github.event.action == 'closed') || ((github.event_name == 'schedule' || github.event_name == 'issues' || (github.event_name == 'workflow_dispatch' && inputs.external_scheduler)) && vars.APEX_AAAA_MODE == 'apply') || (github.event_name == 'workflow_dispatch' && !inputs.external_scheduler && inputs.apply) }}
         shell: bash
         run: |
           result_file="$RUNNER_TEMP/apex-aaaa-result.json"
