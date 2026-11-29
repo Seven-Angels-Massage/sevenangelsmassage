@@ -48,6 +48,33 @@ class PolicyTests(unittest.TestCase):
                            maintenance_reader=self.reader)
             return result, probe.call_count, sleep.call_count
 
+    def test_discovery_exhausts_three_retries_then_holds_even_on_empty_or_down_fallback(self):
+        for source in (GOOD, EMPTY, DOWN):
+            with self.subTest(source=source), patch.object(c, "discover", return_value=({}, False)) as discover, \
+                 patch.object(d, "sample", return_value=sample(source=source)) as probe, \
+                 patch.object(d.time, "sleep") as sleep:
+                result = d.run(True, ENV, cf_api=self.cf, ds_api=self.ds, maintenance_reader=self.reader)
+                self.assertEqual(result["discovery_attempts"], 4)
+                self.assertEqual(discover.call_count, 4)
+                self.assertEqual(sleep.call_count, 3)
+                self.assertEqual(probe.call_count, 1)
+                self.assertEqual(result["notification_reason"], "DUAL_DISCOVERY_HOLD")
+                self.cf.snapshot.assert_not_called()
+                self.cf.replace.assert_not_called()
+                self.ds.snapshot.assert_not_called()
+                self.ds.replace.assert_not_called()
+
+    def test_discovery_recovers_without_unnecessary_further_retries(self):
+        with patch.object(c, "discover", side_effect=[({}, False), ({}, False), ({}, True)]) as discover, \
+             patch.object(d, "sample", return_value=sample()), patch.object(d.time, "sleep") as sleep:
+            result = d.run(True, ENV, cf_api=self.cf, ds_api=self.ds, maintenance_reader=self.reader)
+            self.assertEqual(result["discovery_attempts"], 3)
+            self.assertEqual(discover.call_count, 3)
+            self.assertEqual(sleep.call_count, 2)
+            self.assertTrue(result["fast_path"])
+            self.cf.snapshot.assert_not_called()
+            self.ds.snapshot.assert_not_called()
+
     def test_unchanged_uses_single_read_only_observation(self):
         result, rounds, waits = self.run_case(sample())
         self.assertTrue(result["fast_path"])
@@ -175,14 +202,14 @@ class PolicyTests(unittest.TestCase):
         self.assertTrue(result["providers"]["cloudflare"]["changed"])
         self.ds.replace.assert_not_called()
 
-    def test_confirmed_empty_apex_and_cf_api_failure_withdraws_desec(self):
+    def test_healthy_www_empty_apex_and_cf_api_failure_never_withdraws_desec(self):
         self.cf.snapshot.side_effect = d.CFError("CF_API_HTTP_503")
-        before = c.Snapshot(V6, 900)
-        self.ds.snapshot.side_effect = [before, before, None]
         result, rounds, _ = self.run_case(sample(GOOD, EMPTY, False))
         self.assertEqual(rounds, 4)
-        self.assertEqual(result["notification_reason"], "DUAL_APEX_NODATA")
-        self.ds.replace.assert_called_once_with((), 900)
+        self.assertEqual(result["notification_reason"], "DUAL_APEX_HOLD")
+        self.assertEqual(n.classify(result, "success")["status"], "ERROR")
+        self.ds.snapshot.assert_not_called()
+        self.ds.replace.assert_not_called()
 
     def test_uncertain_cf_write_does_not_withdraw_from_stale_apex_observation(self):
         self.cf.snapshot.return_value = cfstate(())

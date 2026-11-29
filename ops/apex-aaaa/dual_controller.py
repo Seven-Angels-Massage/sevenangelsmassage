@@ -363,9 +363,14 @@ def run(apply=False, environ=None, *, maintenance_only=False, maintenance_reader
         action, desired, reason = "withdraw", (), "DUAL_STOP"
     else:
         # Discover and observe first. Neither DNS management API can prevent a DNS sample.
-        endpoints, trusted = c.discover(diag)
-        if not trusted:
+        for attempt in range(c.ROUNDS):
+            if attempt:
+                time.sleep(c.ROUND_INTERVAL)
             endpoints, trusted = c.discover(diag)
+            if trusted:
+                break
+        result["discovery_attempts"] = attempt + 1
+        # Pinned fallback may be observed, but cannot authorize a change.
         samples = [sample(endpoints)]
         source = common_records(samples, "source")
         fast = (trusted and bool(source) and samples[0].cf_soa_ok
@@ -429,16 +434,12 @@ def run(apply=False, environ=None, *, maintenance_only=False, maintenance_reader
             except c.ControllerError as exc:
                 cf = cf_error(exc)
 
-    # For positive publication, preserve the existing Cloudflare route safety gate.
-    # Both providers still receive the identical desired RRset from www, never a
-    # value derived from the other destination. A withdrawal is independently justified.
+    # Cloudflare apex is only a destination, never a source of desired AAAA.
+    # A healthy www source cannot be converted into a withdrawal by API failure
+    # or missing apex publication. Keep the route safety gate for new deSEC
+    # publication until the Cloudflare apex is confirmed; retain existing data.
     if action == "sync" and cf["code"] != "CF_VERIFIED":
-        if (trusted and consistent(samples, "apex", "nodata") and all(s.control_ok for s in samples)
-              and not cf["verified"] and cf["code"] not in {"CF_CONFIG_GUARD", "CF_API_WRITE_UNCERTAIN", "CF_API_WRITE_VERIFY", "CF_CONCURRENT_CHANGE"}
-              and publication_matches(endpoints, ())):
-            action, desired, reason = "withdraw", (), "DUAL_APEX_NODATA"
-        else:
-            return finish("hold", (), "DUAL_APEX_HOLD", cf, ds)
+        return finish("hold", (), "DUAL_APEX_HOLD", cf, ds)
     if observation is not None and destination_matches(observation, "desec_apex", desired):
         ds = status("DESEC_VERIFIED", verified=True, verification="DNS")
     elif action == "sync" and not destination_observable(observation, "desec_apex"):
