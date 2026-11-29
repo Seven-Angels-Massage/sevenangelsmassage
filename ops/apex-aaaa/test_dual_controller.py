@@ -1,0 +1,192 @@
+"""Mocked dual-provider policy tests; no live DNS mutations."""
+import ipaddress
+import unittest
+from unittest.mock import Mock, patch
+
+import requests
+import controller as c
+import dual_controller as d
+import chat_notify as n
+
+V6 = ("2606:4700:3034::6815:4157", "2606:4700:3035::ac43:bdb3")
+OLD = ("2606:4700:3034::6815:1",)
+NETS = (ipaddress.ip_network("2606:4700::/32"),)
+GOOD = c.Probe("healthy", V6)
+DOWN = c.Probe("down")
+EMPTY = c.Probe("nodata")
+OPEN = c.MaintenanceState("open")
+CLOSED = c.MaintenanceState("closed")
+ENV = {"APEX_AAAA_DUAL_MODE": "enabled", "EXCLUSIVE_APEX_AAAA_OWNER": "true"}
+
+
+def cfstate(values=V6, ready=True):
+    return d.CFState(tuple(d.CFRecord(f"{i:032x}", v, 900, False)
+                           for i, v in enumerate(values, 1)), ready)
+
+
+def sample(source=GOOD, apex=GOOD, ttl=True, cf_soa=True, ds_soa=True):
+    return d.Sample((source, source), (apex, apex), ttl, cf_soa, ds_soa)
+
+
+class PolicyTests(unittest.TestCase):
+    def setUp(self):
+        self.cf = Mock()
+        self.cf.snapshot.return_value = cfstate()
+        self.cf.replace.return_value = False
+        self.ds = Mock()
+        self.ds.minimum_ttl.return_value = 900
+        self.ds.snapshot.return_value = c.Snapshot(V6, 900)
+        self.reader = Mock(return_value=OPEN)
+
+    def run_case(self, observation, publication=True, apply=True, env=ENV):
+        with patch.object(c, "discover", return_value=({}, True)), \
+             patch.object(c, "fetch_cf_ipv6_ranges", return_value=NETS), \
+             patch.object(d, "sample", return_value=observation) as probe, \
+             patch.object(d, "publication_matches", return_value=publication), \
+             patch.object(d.time, "sleep") as sleep:
+            result = d.run(apply, env, cf_api=self.cf, ds_api=self.ds,
+                           maintenance_reader=self.reader)
+            return result, probe.call_count, sleep.call_count
+
+    def test_unchanged_uses_single_read_only_observation(self):
+        result, rounds, waits = self.run_case(sample())
+        self.assertTrue(result["fast_path"])
+        self.assertEqual((rounds, waits), (1, 0))
+        self.assertTrue(result["api_verified"])
+        self.cf.replace.assert_not_called()
+        self.ds.replace.assert_not_called()
+        state = n.classify(result, "success")
+        self.assertEqual(state["status"], "ACTIVE")
+        n.validate_state_item(state)
+
+    def test_cf_api_failure_alone_retains_desec(self):
+        self.cf.snapshot.side_effect = d.CFError("CF_API_HTTP_503")
+        result, rounds, waits = self.run_case(sample())
+        self.assertEqual((rounds, waits), (4, 3))
+        self.assertEqual(result["decision"]["action"], "hold")
+        self.ds.replace.assert_not_called()
+        state = n.classify(result, "success")
+        self.assertEqual(state["status"], "ERROR")
+        self.assertEqual(state["providers"]["cloudflare"], "CF_API_HTTP_503")
+
+    def test_authoritative_outage_with_api_failure_withdraws_desec(self):
+        self.cf.snapshot.side_effect = d.CFError("CF_API_TRANSPORT")
+        self.ds.snapshot.side_effect = [c.Snapshot(V6, 900), c.Snapshot(V6, 900), None]
+        result, rounds, waits = self.run_case(sample(DOWN, DOWN, False, False))
+        self.assertEqual((rounds, waits), (4, 3))
+        self.assertEqual(result["notification_reason"], "DUAL_DNS_DOWN")
+        self.ds.replace.assert_called_once_with((), 900)
+        self.cf.replace.assert_not_called()
+        self.assertTrue(result["providers"]["desec"]["verified"])
+        state = n.classify(result, "success")
+        self.assertEqual(state["status"], "ERROR")
+        self.assertEqual(n.display_metadata(result, state)["provider_changes"], {"desec": "withdraw"})
+
+    def test_no_withdrawal_when_independent_control_fails(self):
+        result, rounds, _ = self.run_case(sample(DOWN, DOWN, False, False, False))
+        self.assertEqual(rounds, 4)
+        self.assertEqual(result["decision"]["action"], "hold")
+        self.ds.replace.assert_not_called()
+
+    def test_www_down_but_apex_replies_is_not_zone_outage(self):
+        result, _, _ = self.run_case(sample(DOWN, GOOD, True, True))
+        self.assertEqual(result["decision"]["action"], "hold")
+        self.ds.replace.assert_not_called()
+
+    def test_changed_source_updates_cf_then_desec_in_same_run(self):
+        self.cf.snapshot.return_value = cfstate(OLD)
+        self.cf.replace.return_value = True
+        before, after = c.Snapshot(OLD, 900), c.Snapshot(V6, 900)
+        self.ds.snapshot.side_effect = [before, before, after]
+        result, rounds, waits = self.run_case(sample(GOOD, c.Probe("healthy", OLD)))
+        self.assertEqual((rounds, waits), (4, 3))
+        self.cf.replace.assert_called_once_with(cfstate(OLD), V6)
+        self.ds.replace.assert_called_once_with(V6, 900)
+        self.assertTrue(result["api_verified"])
+        state = n.classify(result, "success")
+        self.assertEqual(n.display_metadata(result, state)["provider_changes"], {"cloudflare": "sync", "desec": "sync"})
+
+    def test_api_success_but_cf_publication_pending_retains_desec(self):
+        self.cf.snapshot.return_value = cfstate(OLD)
+        self.cf.replace.return_value = True
+        result, _, _ = self.run_case(sample(GOOD, c.Probe("healthy", OLD)), publication=False)
+        self.assertEqual(result["providers"]["cloudflare"]["code"], "CF_PUBLICATION_PENDING")
+        self.assertTrue(result["providers"]["cloudflare"]["changed"])
+        self.ds.replace.assert_not_called()
+
+    def test_confirmed_empty_apex_and_cf_api_failure_withdraws_desec(self):
+        self.cf.snapshot.side_effect = d.CFError("CF_API_HTTP_503")
+        before = c.Snapshot(V6, 900)
+        self.ds.snapshot.side_effect = [before, before, None]
+        result, rounds, _ = self.run_case(sample(GOOD, EMPTY, False))
+        self.assertEqual(rounds, 4)
+        self.assertEqual(result["notification_reason"], "DUAL_APEX_NODATA")
+        self.ds.replace.assert_called_once_with((), 900)
+
+    def test_uncertain_cf_write_does_not_withdraw_from_stale_apex_observation(self):
+        self.cf.snapshot.return_value = cfstate(())
+        self.cf.replace.side_effect = d.CFError("CF_API_WRITE_VERIFY", uncertain=True)
+        result, _, _ = self.run_case(sample(GOOD, EMPTY, False))
+        self.assertEqual(result["decision"]["action"], "hold")
+        self.ds.replace.assert_not_called()
+
+    def test_config_guard_and_disabled_mode(self):
+        self.cf.snapshot.return_value = cfstate((), ready=False)
+        result, _, _ = self.run_case(sample(GOOD, EMPTY, False))
+        self.assertEqual(result["providers"]["cloudflare"]["code"], "CF_CONFIG_GUARD")
+        self.cf.replace.assert_not_called()
+        self.ds.replace.assert_not_called()
+        result, rounds, _ = self.run_case(sample(), env={})
+        self.assertEqual(rounds, 0)
+        self.assertEqual(result["notification_reason"], "DUAL_CONTROL_HOLD")
+
+    def test_stop_bypasses_source_and_withdraws_both(self):
+        self.reader.return_value = CLOSED
+        self.cf.replace.return_value = True
+        before = c.Snapshot(V6, 900)
+        self.ds.snapshot.side_effect = [before, before, None]
+        result, rounds, _ = self.run_case(sample())
+        self.assertEqual(rounds, 0)
+        self.cf.replace.assert_called_once_with(cfstate(), ())
+        self.ds.replace.assert_called_once_with((), 900)
+        self.assertEqual(n.classify(result, "success")["status"], "STOPPED")
+
+    def test_preview_never_writes(self):
+        result, _, _ = self.run_case(sample(GOOD, EMPTY, False), apply=False)
+        self.assertEqual(result["mode"], "observe")
+        self.cf.replace.assert_not_called()
+        self.ds.replace.assert_not_called()
+
+
+class CloudflareApiTests(unittest.TestCase):
+    def test_retry_reads_four_attempts(self):
+        session = Mock()
+        ok = Mock(status_code=200)
+        ok.json.return_value = {"success": True}
+        session.request.side_effect = [requests.ConnectionError(), requests.Timeout(), requests.ConnectionError(), ok]
+        sleep = Mock()
+        api = d.Cloudflare("fake", session=session, sleep=sleep)
+        self.assertTrue(api.request("GET", name=c.DOMAIN)["success"])
+        self.assertEqual(session.request.call_count, 4)
+        self.assertEqual(sleep.call_count, 3)
+
+    def test_rate_limit_does_not_retry(self):
+        session = Mock()
+        session.request.return_value = Mock(status_code=429)
+        api = d.Cloudflare("fake", session=session, sleep=Mock())
+        with self.assertRaises(d.CFError) as err:
+            api.request("GET", name=c.DOMAIN)
+        self.assertEqual(err.exception.code, "CF_API_HTTP_429")
+        self.assertEqual(session.request.call_count, 1)
+
+    def test_batch_writes_only_apex_aaaa_900_dns_only(self):
+        api = d.Cloudflare("fake", session=Mock())
+        before = cfstate(OLD)
+        with patch.object(api, "snapshot", side_effect=[before, cfstate()]), patch.object(api, "request") as req:
+            self.assertTrue(api.replace(before, V6))
+        payload = req.call_args.kwargs["payload"]
+        self.assertEqual(payload["deletes"], [{"id": before.records[0].id}])
+        self.assertEqual(payload["patches"], [])
+        self.assertEqual(payload["posts"], [
+            {"type": "AAAA", "name": c.DOMAIN, "content": value, "ttl": 900, "proxied": False}
+            for value in V6])
