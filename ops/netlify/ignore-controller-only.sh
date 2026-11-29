@@ -1,30 +1,32 @@
 #!/usr/bin/env bash
-# Netlify exit 0 skips; exit 1 continues. Only main production may deploy.
+# Netlify exit 0 skips; exit 1 continues. Preserve legitimate website previews.
 set -u
-if [[ "${CONTEXT:-}" != "production" || "${BRANCH:-}" != "main" ]]; then
-  echo "Skipping Netlify build: only main production deployments are allowed."
+context="${CONTEXT:-}"
+branch="${BRANCH:-}"
+head="${HEAD:-}"
+# Reserve dns/* for infrastructure only, including when Netlify reports PR head separately.
+if [[ "$context" != "production" && ( "$branch" == dns/* || "$head" == dns/* ) ]]; then
+  echo "Skipping Netlify build: DNS infrastructure branch."
   exit 0
 fi
 cached_ref="${CACHED_COMMIT_REF:-}"
 current_ref="${COMMIT_REF:-}"
-# Preserve initial production deploys and explicit rebuilds without a usable baseline.
+# Keep first builds, legitimate uncached previews and explicit rebuilds available.
 if [[ -z "$cached_ref" || -z "$current_ref" || "$cached_ref" == "$current_ref" ]]; then
-  echo "Netlify production build continues: no distinct cached commit to compare."
+  echo "Netlify build continues: no distinct cached commit to compare."
   exit 1
 fi
 repo_root=$(git rev-parse --show-toplevel 2>/dev/null) || exit 1
 cd "$repo_root" || exit 1
 if ! git rev-parse --verify --quiet --end-of-options "${cached_ref}^{commit}" >/dev/null 2>&1 ||
    ! git rev-parse --verify --quiet --end-of-options "${current_ref}^{commit}" >/dev/null 2>&1; then
-  echo "Netlify production build continues: comparison history is unavailable."
+  echo "Netlify build continues: comparison history is unavailable."
   exit 1
 fi
-# Current static site's only Netlify build inputs: publish directory, Netlify
-# function/config directory, and root Netlify configuration. Update this list
-# deliberately if the website later gains new build inputs.
+# Current Netlify site inputs. Extend this list if the site gains new build inputs.
 if git diff --quiet --no-ext-diff --no-renames "$cached_ref" "$current_ref" -- public/ netlify/ netlify.toml; then
-  echo "Skipping Netlify build: no production website input changed."
+  echo "Skipping Netlify build: no website input changed."
   exit 0
 fi
-echo "Netlify production build continues: website input changed or comparison failed."
+echo "Netlify build continues: website input changed or comparison failed."
 exit 1
