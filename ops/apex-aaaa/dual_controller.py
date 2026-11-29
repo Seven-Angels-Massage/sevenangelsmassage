@@ -251,7 +251,7 @@ def decide(samples, trusted):
     if len(samples) != c.ROUNDS:
         return "hold", (), "DUAL_DNS_INCONCLUSIVE"
     source = common_records(samples, "source")
-    if source:
+    if source and all(s.cf_soa_ok for s in samples):
         return "sync", source, "DUAL_SYNC"
     controls = all(s.control_ok for s in samples)
     if controls and consistent(samples, "source", "nodata"):
@@ -304,9 +304,9 @@ def read_ds(api):
     if api is None:
         return None, status("DESEC_API_MISSING")
     try:
-        if api.minimum_ttl() > TTL:
-            return None, status("DESEC_TTL_BLOCKED")
-        return api.snapshot(), status("DESEC_READY")
+        minimum = api.minimum_ttl()
+        initial = api.snapshot()
+        return initial, status("DESEC_TTL_BLOCKED" if minimum > TTL else "DESEC_READY")
     except c.ControllerError as exc:
         return None, ds_error(exc)
 
@@ -357,7 +357,8 @@ def run(apply=False, environ=None, *, maintenance_only=False, maintenance_reader
                 ranges = ()
             fast = (trusted and source and ranges and initial_cf is not None and initial_cf.matches(source)
                     and ds["code"] == "DESEC_READY" and c.matches(initial_ds, source, TTL)
-                    and common_records(samples, "apex") == source and samples[0].apex_ttl_ok)
+                    and common_records(samples, "apex") == source and samples[0].apex_ttl_ok
+                    and samples[0].cf_soa_ok)
             if fast:
                 try:
                     c.validate_publish(source, ranges)
@@ -407,13 +408,14 @@ def run(apply=False, environ=None, *, maintenance_only=False, maintenance_reader
         if cf["verified"] and publication_matches(endpoints, desired):
             pass
         elif (trusted and consistent(samples, "apex", "nodata") and all(s.control_ok for s in samples)
-              and not cf["verified"] and cf["code"] != "CF_CONFIG_GUARD"):
+              and not cf["verified"] and cf["code"] not in {"CF_CONFIG_GUARD", "CF_API_WRITE_UNCERTAIN", "CF_API_WRITE_VERIFY", "CF_CONCURRENT_CHANGE"}
+              and publication_matches(endpoints, ())):
             action, desired, reason = "withdraw", (), "DUAL_APEX_NODATA"
         else:
             if cf["verified"]:
                 cf["code"] = "CF_PUBLICATION_PENDING"
             return finish("hold", (), "DUAL_APEX_HOLD", cf, ds if ds["code"] != "DESEC_READY" else status("DESEC_RETAINED"))
-    if ds["code"] == "DESEC_READY":
+    if ds["code"] == "DESEC_READY" or (action == "withdraw" and ds["code"] == "DESEC_TTL_BLOCKED"):
         try:
             d = c.reconcile(ds_api, initial_ds, c.Decision(action, desired, reason), TTL, True,
                             maintenance=maintenance, maintenance_reader=reader)
