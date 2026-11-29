@@ -166,7 +166,7 @@ def hold_reason(result, decision, control):
         diagnostic = result.get("bootstrap_diagnostics")
         providers = {}
         if isinstance(diagnostic, dict):
-            for host in ("hazel.ns.cloudflare.com", "nick.ns.cloudflare.com", "ns1.desec.io", "ns2.desec.org"):
+            for host in ("hazel.ns.cloudflare.com", "nick.ns.cloudflare.com"):
                 observation = diagnostic.get(host)
                 if not isinstance(observation, dict) or observation.get("agreed") is not False:
                     continue
@@ -257,6 +257,7 @@ RESOLVER_HOSTS = (("hazel.ns.cloudflare.com", "CF hazel"),
                   ("nick.ns.cloudflare.com", "CF nick"),
                   ("ns1.desec.io", "deSEC ns1"),
                   ("ns2.desec.org", "deSEC ns2"))
+CF_RESOLVER_HOSTS = RESOLVER_HOSTS[:2]
 RESOLVER_LABELS = (("https://dns.google/dns-query", "Google"),
                    ("https://dns.quad9.net/dns-query", "Quad9"),
                    ("https://dns.opendns.com/dns-query", "OpenDNS"))
@@ -272,9 +273,9 @@ def resolver_metadata(result):
     """
     diag = result.get("bootstrap_diagnostics") if isinstance(result, dict) else None
     if not isinstance(diag, dict) or not diag:
-        return None
+        return [None] * len(CF_RESOLVER_HOSTS)
     rows = []
-    for hostname, _ in RESOLVER_HOSTS:
+    for hostname, _ in CF_RESOLVER_HOSTS:
         observation = diag.get(hostname)
         if not isinstance(observation, dict) or not isinstance(observation.get("resolvers"), list):
             rows.append(None)
@@ -333,6 +334,33 @@ def notification_fingerprint(state):
 def resolver_lines(checks):
     if checks is None:
         return ["Resolver discovery: Not checked / unavailable"]
+    if len(checks) == len(CF_RESOLVER_HOSTS):
+        # The count is the weakest per-nameserver agreement, not the number
+        # of providers that happened to answer both hosts. Quorum is evaluated
+        # independently for each nameserver.
+        known = [row for row in checks if row is not None and "N/A" not in row["flags"]]
+        quorum = resolver_quorum(checks)
+        votes = min((row["votes"] for row in known), default=None)
+        if votes is None:
+            summary = "N/A (not checked / unavailable)"
+        else:
+            summary = f"{votes}/3 {quorum or 'UNCONFIRMED'} (minimum agreement)"
+        lines = ["Cloudflare resolver agreement: " + summary]
+        for i, (_, provider) in enumerate(RESOLVER_LABELS):
+            flags = [row["flags"][i] if row is not None else "N/A" for row in checks]
+            if "N/A" in flags:
+                flag = "N/A"
+            elif "DIFF" in flags:
+                flag = "DIFF"
+            elif all(value == "Y" for value in flags):
+                flag = "Y"
+            elif all(value == "N" for value in flags):
+                flag = "N"
+            else:
+                flag = "PARTIAL (1/2)"
+            lines.append(provider + ": " + flag)
+        return lines
+    # Keep older frozen four-host messages exactly as originally queued.
     rows = []
     for (_, host), row in zip(RESOLVER_HOSTS, checks):
         if row is None:
@@ -348,7 +376,7 @@ def resolver_lines(checks):
 def validate_resolver_metadata(checks):
     if checks is None:
         return
-    if not isinstance(checks, list) or len(checks) != len(RESOLVER_HOSTS):
+    if not isinstance(checks, list) or len(checks) not in (len(CF_RESOLVER_HOSTS), len(RESOLVER_HOSTS)):
         raise NotificationError("Invalid saved resolver summary")
     for row in checks:
         if row is None:
@@ -451,10 +479,11 @@ def validate_state_item(state):
 
 def _validate_saved(saved):
     required = {"version", "repository", "domain", "workflow_id", "observed", "last_operation", "pending", "dropped_events", "checkpoint_at"}
-    if not isinstance(saved, dict) or set(saved) not in (required, required | {"resolver_quorum"}) or type(saved["version"]) is not int or saved["version"] != 1 or saved["repository"] != REPOSITORY or saved["domain"] != DOMAIN or saved["workflow_id"] != WORKFLOW_ID:
+    if not isinstance(saved, dict) or not (required <= set(saved) <= required | {"resolver_quorum", "cf_resolver_quorum"}) or type(saved["version"]) is not int or saved["version"] != 1 or saved["repository"] != REPOSITORY or saved["domain"] != DOMAIN or saved["workflow_id"] != WORKFLOW_ID:
         raise NotificationError("Invalid saved notification state")
-    if "resolver_quorum" in saved and saved["resolver_quorum"] not in ("PASS", "FAIL"):
-        raise NotificationError("Invalid saved resolver quorum")
+    for key in ("resolver_quorum", "cf_resolver_quorum"):
+        if key in saved and saved[key] not in ("PASS", "FAIL"):
+            raise NotificationError("Invalid saved resolver quorum")
     validate_state_item(saved["observed"])
     if not isinstance(saved["last_operation"], str) or not re.fullmatch(r"[0-9]{1,20}:[0-9]{1,6}|", saved["last_operation"]):
         raise NotificationError("Invalid saved notification operation")
@@ -808,14 +837,19 @@ def notify(env, github, http, now=None, sleep=time.sleep):
     operation = run_id + ":" + attempt_text
     meta = display_metadata(result, current)
     repair = meta["changed"] and saved["last_operation"] != operation
-    previous_quorum = saved.get("resolver_quorum")
+    previous_quorum = saved.get("cf_resolver_quorum")
+    # An old four-host PASS proves CF passed. An old FAIL may be deSEC-only;
+    # do not manufacture a Cloudflare recovery when migrating the alarm scope.
+    if previous_quorum is None and saved.get("resolver_quorum") == "PASS":
+        previous_quorum = "PASS"
     measured_quorum = resolver_quorum(meta["resolver_checks"])
     resolver_transition = None
     if measured_quorum is not None:
         if (measured_quorum == "FAIL" and previous_quorum != "FAIL"
                 or measured_quorum == "PASS" and previous_quorum == "FAIL"):
             resolver_transition = measured_quorum
-        saved["resolver_quorum"] = measured_quorum
+        saved["cf_resolver_quorum"] = measured_quorum
+        saved.pop("resolver_quorum", None)
     dns_event = old is None or notification_fingerprint(old) != notification_fingerprint(current) or repair
     if dns_event or resolver_transition is not None:
         if len(saved["pending"]) >= MAX_PENDING:
