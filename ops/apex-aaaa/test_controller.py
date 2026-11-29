@@ -272,6 +272,25 @@ class DecisionTests(unittest.TestCase):
         self.assertEqual(decision.action, "withdraw")
         self.assertEqual(decision.records, ())
 
+    def test_confirmed_authoritative_nodata_with_controls_withdraws(self):
+        nodata = c.Probe("nodata")
+        decision = c.decide(rounds(nodata, nodata), True)
+        self.assertEqual(decision.action, "withdraw")
+        self.assertEqual(decision.records, ())
+        self.assertIn("NODATA", decision.reason)
+        self.assertEqual(c.combine_probes([nodata, nodata]).state, "nodata")
+
+    def test_nodata_with_unconfirmed_controls_or_mixed_answers_holds(self):
+        nodata = c.Probe("nodata")
+        self.assertEqual(c.decide(rounds(nodata, nodata, control=False), True).action, "hold")
+        self.assertEqual(c.decide(rounds(nodata, HEALTHY), True).action, "hold")
+        self.assertEqual(c.decide(rounds(nodata, DOWN), True).action, "hold")
+        self.assertEqual(c.decide(rounds(nodata, UNKNOWN), True).action, "hold")
+        self.assertEqual(c.decide(rounds(nodata, nodata), False).action, "hold")
+        changed = rounds(nodata, nodata)
+        changed[-1] = c.Round((HEALTHY, HEALTHY), True)
+        self.assertEqual(c.decide(changed, True).action, "hold")
+
     def test_one_provider_or_endpoint_healthy_holds(self):
         self.assertEqual(c.decide(rounds(HEALTHY, DOWN), True).action, "hold")
         self.assertEqual(c.combine_probes([HEALTHY, DOWN]).state, "unknown")
@@ -337,9 +356,16 @@ class DNSTests(unittest.TestCase):
         with self.assertRaises(c.ControllerError):
             c.checked_response(query, response)
 
-    def test_aaaa_no_data_is_unknown_not_outage(self):
+    def test_aaaa_no_data_requires_authoritative_zone_soa(self):
         _, response = self.answer()
         response.answer = []
+        with patch.object(c, "exchange", return_value=response):
+            self.assertEqual(c.probe_address("162.159.38.157").state, "unknown")
+        response.authority.append(dns.rrset.from_text(c.DOMAIN, 900, "IN", "SOA",
+            "hazel.ns.cloudflare.com. dns.cloudflare.com. 1 10000 2400 604800 300"))
+        with patch.object(c, "exchange", return_value=response):
+            self.assertEqual(c.probe_address("162.159.38.157").state, "nodata")
+        response.answer.append(dns.rrset.from_text(c.DOMAIN, 300, "IN", "TXT", '"unexpected"'))
         with patch.object(c, "exchange", return_value=response):
             self.assertEqual(c.probe_address("162.159.38.157").state, "unknown")
 
