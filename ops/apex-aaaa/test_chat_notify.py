@@ -311,6 +311,80 @@ class NotificationTests(unittest.TestCase):
         self.assertEqual(http.calls, [])
         self.assertEqual(self.output_path.read_text(), "persist_state=false\n")
 
+    def test_quorum_only_alerts_on_failure_and_recovery(self):
+        def observation(votes, missing=False):
+            sources = []
+            for i, (endpoint, _) in enumerate(n.RESOLVER_LABELS):
+                if missing:
+                    continue
+                sources.append({"resolver": endpoint, "detail": "ok" if i < votes else "timeout",
+                                "addresses": ["162.159.38.157"] if i < votes else []})
+            good = [{"resolver": endpoint, "detail": "ok", "addresses": ["162.159.38.157"]}
+                    for endpoint, _ in n.RESOLVER_LABELS]
+            # A deSEC discovery failure can coexist with an unchanged verified DNS state.
+            diag = {host: {"agreed": True, "resolvers": good} for host, _ in n.RESOLVER_HOSTS}
+            diag[n.RESOLVER_HOSTS[2][0]] = {"agreed": votes >= 2, "resolvers": sources}
+            return result(bootstrap_diagnostics=diag)
+        self.result_path.write_text(json.dumps(observation(3)))
+        self.call()
+        saved = self.state()
+        self.assertEqual(saved["resolver_quorum"], "PASS")
+        for run_id, votes, missing, expected in [
+                (124, 2, False, None), (125, 3, False, None),
+                (126, 1, False, "DNS resolver quorum failed"),
+                (127, 0, False, None), (128, 1, False, None),
+                (129, 0, True, None),
+                (130, 2, False, "DNS resolver quorum recovered"),
+                (131, 3, False, None)]:
+            with self.subTest(run_id=run_id):
+                self.env["GITHUB_RUN_ID"] = str(run_id)
+                self.output_path.write_text("")
+                self.result_path.write_text(json.dumps(observation(votes, missing)))
+                code, http, _ = self.call(saved, NOW, responses=None if expected else [])
+                self.assertEqual(code, 0)
+                self.assertEqual(len(http.calls), int(expected is not None))
+                if expected:
+                    self.assertIn(expected, json.loads(http.calls[0][3])["text"])
+                if "persist_state=true" in self.output_path.read_text():
+                    saved = self.state()
+                n.validate_saved(saved)
+        self.assertEqual(saved["resolver_quorum"], "PASS")
+
+    def test_initial_pass_migration_is_silent_and_resolver_hold_reasons_do_not_flap(self):
+        self.call()
+        saved = self.state()
+        self.assertNotIn("resolver_quorum", saved)
+        diag = {host: {"agreed": True, "resolvers": [
+            {"resolver": endpoint, "detail": "ok", "addresses": ["162.159.38.157"]}
+            for endpoint, _ in n.RESOLVER_LABELS]} for host, _ in n.RESOLVER_HOSTS}
+        self.result_path.write_text(json.dumps(result(bootstrap_diagnostics=diag)))
+        self.env["GITHUB_RUN_ID"] = "124"
+        code, http, _ = self.call(saved, NOW, responses=[])
+        self.assertEqual(code, 0)
+        self.assertEqual(http.calls, [])
+        saved = self.state()
+        self.assertEqual(saved["resolver_quorum"], "PASS")
+        host = n.RESOLVER_HOSTS[0][0]
+        for run_id, votes, expected in [(125, 1, True), (126, 0, False)]:
+            diag[host] = {"agreed": False, "resolvers": [
+                {"resolver": endpoint, "detail": "ok" if i < votes else "DoH failure: ConnectError",
+                 "addresses": ["162.159.38.157"] if i < votes else []}
+                for i, (endpoint, _) in enumerate(n.RESOLVER_LABELS)]}
+            actual = result(api_verified=False, decision={"action": "hold",
+                "reason": "Independent resolver agreement unavailable; fallback is observation-only"},
+                bootstrap_diagnostics=diag)
+            self.result_path.write_text(json.dumps(actual))
+            self.env["GITHUB_RUN_ID"] = str(run_id)
+            self.output_path.write_text("")
+            code, http, _ = self.call(saved, NOW, responses=None if expected else [])
+            self.assertEqual(code, 0)
+            self.assertEqual(len(http.calls), int(expected))
+            if expected:
+                self.assertIn("Resolver quorum: FAILED", json.loads(http.calls[0][3])["text"])
+            if "persist_state=true" in self.output_path.read_text():
+                saved = self.state()
+        self.assertEqual(saved["resolver_quorum"], "FAIL")
+
     def test_transition_and_recovery(self):
         self.call()
         state = self.state()

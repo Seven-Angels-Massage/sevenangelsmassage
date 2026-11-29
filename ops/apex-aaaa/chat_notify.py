@@ -397,6 +397,24 @@ def resolver_metadata(result):
     return rows
 
 
+def resolver_quorum(checks):
+    """Only confirmed threshold crossings change the persistent resolver alarm."""
+    if checks is None:
+        return None
+    if any(row is not None and not row["passed"] and "N/A" not in row["flags"] for row in checks):
+        return "FAIL"
+    if all(row is not None and row["passed"] for row in checks):
+        return "PASS"
+    return None
+
+
+def notification_fingerprint(state):
+    # A different failed resolver is not a new DNS incident while quorum is lost.
+    if state["status"] == "HOLD" and state["reason"].startswith("DNS_DISCOVERY_"):
+        state = {**state, "reason": "DNS_DISCOVERY_QUORUM_FAILED"}
+    return fingerprint(state)
+
+
 def resolver_lines(checks):
     if checks is None:
         return ["Resolver discovery: Not checked / unavailable"]
@@ -456,6 +474,10 @@ def render_message(event):
     heading = headings[status]
     if kind == "recovery" and status == "ACTIVE":
         heading = "✅ DNS sync recovered."
+    elif kind == "resolver_failure":
+        heading = "⚠️ DNS resolver quorum failed."
+    elif kind == "resolver_recovery":
+        heading = "✅ DNS resolver quorum recovered."
     when = parsed_time(event["observed_at"]).astimezone(ZoneInfo("Asia/Manila")).strftime("%Y-%m-%d %H:%M:%S PHT")
     duration = "Unknown" if meta["duration_ms"] is None else str(meta["duration_ms"]) + " ms"
     lines = [heading, "Time: " + when, "Zone: " + DOMAIN]
@@ -500,6 +522,8 @@ def render_message(event):
     if status == "AUTO_WITHDRAWN" and state["reason"] in {"AUTO_WITHDRAWN_NODATA", "AUTO_WITHDRAWN_DNS_DOWN"}:
         lines.append("Message: " + REASONS[state["reason"]])
     # New events carry a bounded snapshot; older frozen v1 events render unchanged.
+    if "resolver_transition" in meta:
+        lines.append("Resolver quorum: " + ("FAILED" if meta["resolver_transition"] == "FAIL" else "RECOVERED"))
     if "resolver_checks" in meta:
         lines.extend(resolver_lines(meta["resolver_checks"]))
     if event.get("dropped_events", 0):
@@ -539,8 +563,10 @@ def validate_state_item(state):
 
 def _validate_saved(saved):
     required = {"version", "repository", "domain", "workflow_id", "observed", "last_operation", "pending", "dropped_events", "checkpoint_at"}
-    if not isinstance(saved, dict) or set(saved) != required or type(saved["version"]) is not int or saved["version"] != 1 or saved["repository"] != REPOSITORY or saved["domain"] != DOMAIN or saved["workflow_id"] != WORKFLOW_ID:
+    if not isinstance(saved, dict) or set(saved) not in (required, required | {"resolver_quorum"}) or type(saved["version"]) is not int or saved["version"] != 1 or saved["repository"] != REPOSITORY or saved["domain"] != DOMAIN or saved["workflow_id"] != WORKFLOW_ID:
         raise NotificationError("Invalid saved notification state")
+    if "resolver_quorum" in saved and saved["resolver_quorum"] not in ("PASS", "FAIL"):
+        raise NotificationError("Invalid saved resolver quorum")
     validate_state_item(saved["observed"])
     if not isinstance(saved["last_operation"], str) or not re.fullmatch(r"[0-9]{1,20}:[0-9]{1,6}|", saved["last_operation"]):
         raise NotificationError("Invalid saved notification operation")
@@ -558,16 +584,24 @@ def _validate_saved(saved):
         except (ValueError, TypeError, AttributeError) as exc:
             raise NotificationError("Invalid saved notification event") from exc
         ids.add(event["id"])
-        if event["kind"] not in {"baseline", "transition", "recovery", "repair"} or not isinstance(event["run_id"], str) or not re.fullmatch(r"[0-9]{1,20}", event["run_id"]) or not integer(event["run_attempt"], 1, 999999):
+        if event["kind"] not in {"baseline", "transition", "recovery", "repair", "resolver_failure", "resolver_recovery"} or not isinstance(event["run_id"], str) or not re.fullmatch(r"[0-9]{1,20}", event["run_id"]) or not integer(event["run_attempt"], 1, 999999):
             raise NotificationError("Invalid saved notification event")
         parsed_time(event["observed_at"])
         validate_state_item(event["state"])
         display = event["display"]
         display_keys = {"changed", "duration_ms", "dry_run"} | ({"provider_changes"} if "providers" in event["state"] else set())
-        if not isinstance(display, dict) or set(display) not in (display_keys, display_keys | {"resolver_checks"}) or type(display["changed"]) is not bool or type(display["dry_run"]) is not bool or (display["duration_ms"] is not None and not integer(display["duration_ms"], 0, 3600000)):
+        if not isinstance(display, dict) or not (display_keys <= set(display) <= display_keys | {"resolver_checks", "resolver_transition"}) or type(display["changed"]) is not bool or type(display["dry_run"]) is not bool or (display["duration_ms"] is not None and not integer(display["duration_ms"], 0, 3600000)):
             raise NotificationError("Invalid saved notification display")
         if "resolver_checks" in display:
             validate_resolver_metadata(display["resolver_checks"])
+        if "resolver_transition" in display:
+            if (display["resolver_transition"] not in ("FAIL", "PASS") or "resolver_checks" not in display
+                    or resolver_quorum(display["resolver_checks"]) != display["resolver_transition"]):
+                raise NotificationError("Invalid saved resolver transition")
+        if event["kind"] in ("resolver_failure", "resolver_recovery"):
+            expected = "FAIL" if event["kind"] == "resolver_failure" else "PASS"
+            if display.get("resolver_transition") != expected:
+                raise NotificationError("Missing saved resolver transition")
         if "provider_changes" in display:
             changes = display["provider_changes"]
             if (not isinstance(changes, dict) or not set(changes) <= {"cloudflare", "desec"}
@@ -829,12 +863,14 @@ def output(persist, env):
             stream.write("persist_state=" + str(persist).lower() + "\n")
 
 
-def build_event(current, old, result, run_id, attempt, now, dropped):
+def build_event(current, old, result, run_id, attempt, now, dropped, *, resolver_transition=None, resolver_only=False):
     kind = "baseline" if old is None else "transition"
     if old is not None and fingerprint(old) == fingerprint(current):
         kind = "repair"
     elif old is not None and current["status"] == "ACTIVE" and old["status"] in {"HOLD", "ERROR", "UNKNOWN", "AUTO_WITHDRAWN", "STOPPED", "OBSERVE"}:
         kind = "recovery"
+    if resolver_only:
+        kind = "resolver_failure" if resolver_transition == "FAIL" else "resolver_recovery"
     identity = REPOSITORY + ":" + run_id + ":" + str(attempt) + ":" + fingerprint(current) + ":" + kind
     observed = now
     if isinstance(result, dict) and result.get("observed_at"):
@@ -847,6 +883,8 @@ def build_event(current, old, result, run_id, attempt, now, dropped):
     event = {"id": str(uuid.uuid5(uuid.NAMESPACE_URL, identity)), "kind": kind,
              "observed_at": stamp(observed), "run_id": run_id, "run_attempt": attempt,
              "state": current, "display": display_metadata(result, current), "dropped_events": dropped}
+    if resolver_transition is not None:
+        event["display"]["resolver_transition"] = resolver_transition
     event["message"] = render_message(event)
     return event
 
@@ -886,13 +924,24 @@ def notify(env, github, http, now=None, sleep=time.sleep):
                  "observed": current, "last_operation": "", "pending": [], "dropped_events": 0,
                  "checkpoint_at": stamp(now)}
     operation = run_id + ":" + attempt_text
-    repair = display_metadata(result, current)["changed"] and saved["last_operation"] != operation
-    if old is None or fingerprint(old) != fingerprint(current) or repair:
+    meta = display_metadata(result, current)
+    repair = meta["changed"] and saved["last_operation"] != operation
+    previous_quorum = saved.get("resolver_quorum")
+    measured_quorum = resolver_quorum(meta["resolver_checks"])
+    resolver_transition = None
+    if measured_quorum is not None:
+        if (measured_quorum == "FAIL" and previous_quorum != "FAIL"
+                or measured_quorum == "PASS" and previous_quorum == "FAIL"):
+            resolver_transition = measured_quorum
+        saved["resolver_quorum"] = measured_quorum
+    dns_event = old is None or notification_fingerprint(old) != notification_fingerprint(current) or repair
+    if dns_event or resolver_transition is not None:
         if len(saved["pending"]) >= MAX_PENDING:
             saved["pending"].pop(0)
             saved["dropped_events"] += 1
             note("Notification backlog limit reached; the oldest undelivered event was discarded.", env, True)
-        event = build_event(current, old, result, run_id, int(attempt_text), now, saved["dropped_events"])
+        event = build_event(current, old, result, run_id, int(attempt_text), now, saved["dropped_events"],
+                            resolver_transition=resolver_transition, resolver_only=not dns_event)
         if not any(item["id"] == event["id"] for item in saved["pending"]):
             saved["pending"].append(event)
         saved["observed"] = current
