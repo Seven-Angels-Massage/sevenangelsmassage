@@ -107,6 +107,67 @@ class ClassificationTests(unittest.TestCase):
         self.assertEqual(actual["reason"], "WRITE_UNCERTAIN")
         self.assertEqual(actual["records"], [])
 
+    def test_quad9_discovery_hold_identifies_failure_without_claiming_api_error(self):
+        held = result(api_verified=False, decision={"action": "hold",
+            "reason": "Independent resolver agreement unavailable; fallback is observation-only"},
+            bootstrap_diagnostics={"hazel.ns.cloudflare.com": {"agreed": False, "resolvers": [
+                {"resolver": "https://dns.google/dns-query", "detail": "ok"},
+                {"resolver": "https://dns.quad9.net/dns-query", "detail": "DoH failure: ConnectError"}]}})
+        state = n.classify(held, "success")
+        self.assertEqual(state["reason"], "DNS_DISCOVERY_QUAD9_CONNECT")
+        self.assertEqual(state["status"], "HOLD")
+        event = n.build_event(state, n.classify(result(), "success"), held, "123", 1, NOW, 0)
+        self.assertIn("Quad9 DoH connection error", n.render_message(event))
+        n.validate_state_item(state)
+
+    def test_direct_dns_hold_and_desec_soa_controls_are_distinct(self):
+        held = result(api_verified=False, decision={"action": "hold",
+            "reason": "Partial, changing, or uncertain DNS health; retain current deSEC AAAA"})
+        self.assertEqual(n.classify(held, "success")["reason"], "DNS_AUTHORITATIVE_INCONCLUSIVE")
+        held["rounds"] = [{"cloudflare": [{"state": "down"}, {"state": "down"}], "control_ok": False}] * 4
+        self.assertEqual(n.classify(held, "success")["reason"], "DESEC_DNS_CONTROL_FAILED")
+
+    def test_desec_api_errors_keep_status_and_uncertain_write_safeguards(self):
+        cases = [
+            ("deSEC API rate-limited (429); no retry in this run", False, "DESEC_API_HTTP_429", "HTTP 429"),
+            ("deSEC API returned HTTP 403; stopping", False, "DESEC_API_HTTP_403", "HTTP 403"),
+            ("deSEC API transport failure", False, "DESEC_API_TRANSPORT", "transport failure"),
+            ("deSEC API returned HTTP 503; stopping", True, "DESEC_API_HTTP_503_UNCERTAIN", "write may have committed"),
+            ("Write returned success but API verification failed; inspect current state before retrying",
+                True, "DESEC_API_WRITE_VERIFY", "write verification failed"),
+        ]
+        for reason, uncertain, code, message in cases:
+            with self.subTest(code=code):
+                held = result(api_verified=False, write_may_have_occurred=uncertain,
+                    decision={"action": "hold", "reason": reason}, result="DO_NOT_LEAK_TOKEN")
+                state = n.classify(held, "failure")
+                self.assertEqual(state["status"], "ERROR")
+                self.assertEqual(state["reason"], code)
+                event = n.build_event(state, n.classify(result(), "success"), held, "123", 1, NOW, 0)
+                rendered = n.render_message(event)
+                self.assertIn(message, rendered)
+                self.assertNotIn("DO_NOT_LEAK_TOKEN", rendered)
+                self.assertNotIn("Changes:", rendered)
+                n.validate_state_item(state)
+        unsafe = result(api_verified=False, decision={"action": "hold",
+            "reason": "deSEC API returned HTTP 503; SECRET_TOKEN"})
+        self.assertEqual(n.classify(unsafe, "failure")["reason"], "CONTROLLER_FAILED")
+
+    def test_verified_withdrawal_distinguishes_nodata_from_dns_outage(self):
+        for reason, code in [
+            ("Both Cloudflare authorities confirmed apex AAAA NODATA in all four rounds; independent deSEC SOA controls succeeded",
+                "AUTO_WITHDRAWN_NODATA"),
+            ("Cloudflare endpoints unreachable in all four rounds; independent deSEC SOA controls succeeded",
+                "AUTO_WITHDRAWN_DNS_DOWN"),
+        ]:
+            actual = result("withdraw", "open", changed=True, decision={"action": "withdraw", "records": [], "reason": reason})
+            state = n.classify(actual, "success")
+            self.assertEqual(state["status"], "AUTO_WITHDRAWN")
+            self.assertEqual(state["reason"], code)
+            event = n.build_event(state, n.classify(result(), "success"), actual, "123", 1, NOW, 0)
+            self.assertIn(n.REASONS[code], n.render_message(event))
+            n.validate_state_item(state)
+
     def test_worker_format_counts_rrsets_not_addresses(self):
         actual = result(changed=True)
         event = n.build_event(n.classify(actual, "success"), None, actual, "123", 1, NOW, 0)

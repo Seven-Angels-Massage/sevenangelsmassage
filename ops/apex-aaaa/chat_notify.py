@@ -42,7 +42,32 @@ REASONS = {
     "MAINTENANCE_UNKNOWN": "START/STOP control could not be verified",
     "CONCURRENT_CHANGE": "Another change was detected; reconciliation held",
     "CHECKS_INCONCLUSIVE": "DNS checks were inconclusive; reconciliation held",
+    "DNS_DISCOVERY_QUAD9_CONNECT": "DNS discovery: Quad9 DoH connection error; independent nameserver verification unavailable; reconciliation held",
+    "DNS_DISCOVERY_GOOGLE_CONNECT": "DNS discovery: Google DoH connection error; independent nameserver verification unavailable; reconciliation held",
+    "DNS_DISCOVERY_QUAD9": "DNS discovery: Quad9 DoH lookup failed; independent nameserver verification unavailable; reconciliation held",
+    "DNS_DISCOVERY_GOOGLE": "DNS discovery: Google DoH lookup failed; independent nameserver verification unavailable; reconciliation held",
+    "DNS_DISCOVERY_MULTIPLE": "DNS discovery: both Google and Quad9 DoH reported lookup failures; reconciliation held",
+    "DNS_DISCOVERY_AGREEMENT": "DNS discovery: independent resolver agreement unavailable; reconciliation held",
+    "DNS_AUTHORITATIVE_INCONCLUSIVE": "Direct authoritative AAAA queries: incomplete, changing or conflicting answers; reconciliation held",
+    "DESEC_DNS_CONTROL_FAILED": "deSEC authoritative SOA control check failed; withdrawal not permitted (DNS check, not deSEC API)",
+    "CF_PREFIX_VALIDATION_FAILED": "Cloudflare IPv6 prefix validation failed; publication held",
+    "MAINTENANCE_CHANGED": "START/STOP control changed or could not be rechecked; reconciliation held",
+    "DESEC_API_TRANSPORT": "deSEC API transport failure; reconciliation stopped",
+    "DESEC_API_RESPONSE": "deSEC API returned invalid or unexpected data; reconciliation stopped",
+    "DESEC_API_RETRY_EXHAUSTED": "deSEC API retry budget exhausted; reconciliation stopped",
+    "DESEC_API_WRITE_VERIFY": "deSEC API write verification failed; a write may have committed; inspect current state before retrying",
+    "DESEC_API_WRITE_UNCERTAIN": "deSEC API write response uncertain; a write may have committed; inspect current state before retrying",
+    "AUTO_WITHDRAWN_NODATA": "Direct Cloudflare authoritative AAAA queries confirmed NODATA in all four rounds; deSEC API verified withdrawal",
+    "AUTO_WITHDRAWN_DNS_DOWN": "Cloudflare authoritative DNS endpoints unreachable in all four rounds; independent deSEC DNS controls passed; deSEC API verified withdrawal",
 }
+# Only bounded HTTP status numbers may enter a notification. Never copy response bodies.
+for _http_code in range(100, 600):
+    REASONS[f"DESEC_API_HTTP_{_http_code}"] = f"deSEC API returned HTTP {_http_code}; reconciliation stopped"
+    REASONS[f"DESEC_API_HTTP_{_http_code}_UNCERTAIN"] = (
+        f"deSEC API returned HTTP {_http_code}; a write may have committed; inspect current state before retrying"
+    )
+REASONS["DESEC_API_HTTP_429"] = "deSEC API rate-limited (HTTP 429); no retry in this run"
+
 
 
 class NotificationError(Exception):
@@ -94,6 +119,93 @@ def fingerprint(state):
     return hashlib.sha256(json.dumps(state, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
+def desec_failure_reason(result, decision):
+    """Translate only known controller error messages, never raw API responses."""
+    reason = decision.get("reason")
+    if not isinstance(reason, str):
+        return None
+    uncertain = result.get("write_may_have_occurred") is True
+    if reason == "deSEC API rate-limited (429); no retry in this run":
+        return "DESEC_API_HTTP_429_UNCERTAIN" if uncertain else "DESEC_API_HTTP_429"
+    http = re.fullmatch(r"deSEC API returned HTTP ([1-5][0-9]{2}); stopping", reason)
+    if http:
+        return "DESEC_API_HTTP_" + http.group(1) + ("_UNCERTAIN" if uncertain else "")
+    if reason in {
+        "Write returned success but API verification failed; inspect current state before retrying",
+        "Write returned success but deSEC API state differs; inspect competing writers",
+    }:
+        return "DESEC_API_WRITE_VERIFY"
+    if reason == "deSEC API transport failure":
+        return "DESEC_API_WRITE_UNCERTAIN" if uncertain else "DESEC_API_TRANSPORT"
+    if reason in {
+        "deSEC API returned invalid JSON", "deSEC returned an unexpected domain",
+        "Invalid or missing deSEC minimum_ttl", "deSEC returned an unexpected RRset",
+        "deSEC returned an invalid RRset TTL", "deSEC returned an invalid RRset revision",
+    }:
+        return "DESEC_API_WRITE_UNCERTAIN" if uncertain else "DESEC_API_RESPONSE"
+    if reason == "deSEC API retry budget exhausted":
+        return "DESEC_API_WRITE_UNCERTAIN" if uncertain else "DESEC_API_RETRY_EXHAUSTED"
+    return None
+
+
+def hold_reason(result, decision, control):
+    reason = decision.get("reason")
+    reason = reason if isinstance(reason, str) else ""
+    summary = result.get("result")
+    summary = summary if isinstance(summary, str) else ""
+    if control == "unknown":
+        return "MAINTENANCE_UNKNOWN"
+    if reason == "Maintenance changed or is unknown before write" or summary == "held: maintenance issue changed or could not be rechecked":
+        return "MAINTENANCE_CHANGED"
+    if "changed during sampling" in summary or "another writer" in summary:
+        return "CONCURRENT_CHANGE"
+    if reason == "Independent resolver agreement unavailable; fallback is observation-only":
+        diagnostic = result.get("bootstrap_diagnostics")
+        providers = {}
+        if isinstance(diagnostic, dict):
+            for host in ("hazel.ns.cloudflare.com", "nick.ns.cloudflare.com", "ns1.desec.io", "ns2.desec.org"):
+                observation = diagnostic.get(host)
+                if not isinstance(observation, dict) or observation.get("agreed") is not False:
+                    continue
+                resolvers = observation.get("resolvers")
+                if not isinstance(resolvers, list):
+                    continue
+                for source in resolvers[:2]:
+                    if not isinstance(source, dict):
+                        continue
+                    provider = {
+                        "https://dns.google/dns-query": "GOOGLE",
+                        "https://dns.quad9.net/dns-query": "QUAD9",
+                    }.get(source.get("resolver") if isinstance(source.get("resolver"), str) else "")
+                    detail = source.get("detail")
+                    if provider and isinstance(detail, str) and detail != "ok":
+                        providers.setdefault(provider, set()).add(
+                            "CONNECT" if detail == "DoH failure: ConnectError" else "OTHER")
+        if len(providers) > 1:
+            return "DNS_DISCOVERY_MULTIPLE"
+        if len(providers) == 1:
+            provider, failures = next(iter(providers.items()))
+            return "DNS_DISCOVERY_" + provider + ("_CONNECT" if failures == {"CONNECT"} else "")
+        return "DNS_DISCOVERY_AGREEMENT"
+    if reason == "Partial, changing, or uncertain DNS health; retain current deSEC AAAA":
+        rounds = result.get("rounds")
+        if isinstance(rounds, list) and len(rounds) == 4 and all(isinstance(r, dict) for r in rounds):
+            probes = [r.get("cloudflare") for r in rounds]
+            if all(isinstance(p, list) and len(p) == 2 and all(isinstance(x, dict) for x in p) for p in probes):
+                for state in ("down", "nodata"):
+                    if all(x.get("state") == state for p in probes for x in p) and any(r.get("control_ok") is False for r in rounds):
+                        return "DESEC_DNS_CONTROL_FAILED"
+        return "DNS_AUTHORITATIVE_INCONCLUSIVE"
+    if reason in {
+        "Cloudflare IPv6 prefix list unavailable; publishing held",
+        "Unexpected Cloudflare IPv6 prefix list", "Invalid Cloudflare IPv6 prefix list",
+        "Publishing requires a nonempty validated Cloudflare AAAA set",
+        "An observed AAAA address is outside Cloudflare's published IPv6 ranges",
+    }:
+        return "CF_PREFIX_VALIDATION_FAILED"
+    return "CHECKS_INCONCLUSIVE"
+
+
 def classify(result, outcome):
     """Build a small allowlisted state; raw diagnostic strings never leave GitHub."""
     result = result if isinstance(result, dict) else {}
@@ -104,14 +216,17 @@ def classify(result, outcome):
         control = "unknown"
     state = {"status": "UNKNOWN", "control": control, "records": [], "ttl": None,
              "reason": "RESULT_UNAVAILABLE", "verified": False}
+    decision = result.get("decision") if isinstance(result.get("decision"), dict) else {}
+    api_reason = desec_failure_reason(result, decision)
     if result.get("write_may_have_occurred") is True:
-        state.update(status="ERROR", reason="WRITE_UNCERTAIN")
+        state.update(status="ERROR", reason=api_reason or "WRITE_UNCERTAIN")
+    elif api_reason and result.get("api_verified") is not True:
+        state.update(status="ERROR", reason=api_reason)
     elif outcome in {"failure", "cancelled", "timed_out"}:
         state.update(status="ERROR", reason="CONTROLLER_CANCELLED" if outcome == "cancelled" else "CONTROLLER_FAILED")
     elif result.get("mode") == "observe":
         state.update(status="OBSERVE", reason="OBSERVE")
     elif result.get("mode") == "apply":
-        decision = result.get("decision") if isinstance(result.get("decision"), dict) else {}
         action = decision.get("action")
         if result.get("api_verified") is True and control in {"open", "closed"}:
             if action == "sync" and control == "open":
@@ -122,15 +237,15 @@ def classify(result, outcome):
                 state.update(status="ACTIVE", reason="VERIFIED", records=records, ttl=ttl, verified=True)
             elif action == "withdraw":
                 status = "STOPPED" if control == "closed" else "AUTO_WITHDRAWN"
-                state.update(status=status, reason=status, verified=True)
+                reason = status
+                if status == "AUTO_WITHDRAWN":
+                    if decision.get("reason") == "Both Cloudflare authorities confirmed apex AAAA NODATA in all four rounds; independent deSEC SOA controls succeeded":
+                        reason = "AUTO_WITHDRAWN_NODATA"
+                    elif decision.get("reason") == "Cloudflare endpoints unreachable in all four rounds; independent deSEC SOA controls succeeded":
+                        reason = "AUTO_WITHDRAWN_DNS_DOWN"
+                state.update(status=status, reason=reason, verified=True)
         if not state["verified"]:
-            reason = "CHECKS_INCONCLUSIVE"
-            diagnostic = str(result.get("result", "")) + " " + str(decision.get("reason", ""))
-            if control == "unknown":
-                reason = "MAINTENANCE_UNKNOWN"
-            elif "changed during sampling" in diagnostic or "another writer" in diagnostic:
-                reason = "CONCURRENT_CHANGE"
-            state.update(status="HOLD", reason=reason)
+            state.update(status="HOLD", reason=hold_reason(result, decision, control))
     return state
 
 
@@ -179,6 +294,9 @@ def render_message(event):
     if state["ttl"] is not None:
         lines.append("TTL: " + str(state["ttl"]) + " seconds")
     if status in {"HOLD", "OBSERVE", "UNKNOWN"}:
+        lines.append("Message: " + REASONS[state["reason"]])
+    # Preserve the exact rendering of older persisted v1 notification events.
+    if status == "AUTO_WITHDRAWN" and state["reason"] in {"AUTO_WITHDRAWN_NODATA", "AUTO_WITHDRAWN_DNS_DOWN"}:
         lines.append("Message: " + REASONS[state["reason"]])
     if event.get("dropped_events", 0):
         lines.append("Notification backlog: " + str(event["dropped_events"]) + " older undelivered events were discarded.")
