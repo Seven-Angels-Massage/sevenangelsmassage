@@ -1,0 +1,511 @@
+# deSEC apex AAAA controller
+
+This controller manages exactly one DNS resource record set:
+
+```text
+Provider: deSEC
+Domain:   sevenangelsmassage.com
+Subname:  empty string (the zone apex)
+Type:     AAAA
+```
+
+Cloudflare, `www`, IPv4 A records, HTTPS records, DNSKEYs, DS records, and the
+existing Google Cloud VM are outside its write scope. It does not call the
+Cloudflare API and needs no Cloudflare token. It runs on GitHub's standard
+`ubuntu-24.04` hosted runner in this public repository.
+
+## Where this runs
+
+The DNS controller runs only in GitHub Actions. Scheduled checks and the issue
+control do not push Git commits, deploy to Netlify, or request the Netlify website.
+Netlify publishes `public/` and packages its existing `netlify/functions/`;
+the controller directory and its GitHub workflows are outside both locations.
+
+Netlify's `build.ignore` command skips Git-triggered builds when the complete
+change since its cached build is confined to `ops/apex-aaaa/` and the two
+`apex-aaaa.yml` / `apex-aaaa-checks.yml` workflows. Website, function, and Netlify
+configuration changes still build normally, including changes combined with
+controller edits. Missing comparison history and explicit cache-cleared rebuilds
+also continue normally.
+
+A skipped event may still appear in Netlify's deploy list after initial Git
+processing. This is not a controller execution or a new website deployment.
+Netlify build hooks bypass its ignore command.
+
+## Decision policy
+
+This implements Nathan's DNS-based policy. Cloudflare Pages is deliberately not
+a condition for the apex AAAA: the apex currently uses a proxied Netlify origin,
+and `www` delivery is managed separately.
+
+The [manual control issue](https://github.com/Seven-Angels-Massage/sevenangelsmassage/issues/4)
+overrides automatic DNS health decisions. A closed issue requests certificate
+maintenance and prevents automatic restoration; an open issue permits automatic
+control. If the controller cannot verify the issue's current state, it holds the
+record instead of guessing.
+
+| Observations | Action |
+| --- | --- |
+| Manual control issue is closed | Withdraw deSEC apex AAAA and keep it absent, even while Cloudflare DNS is healthy. |
+| Both assigned Cloudflare nameservers consistently return the same valid public AAAA set | Synchronize that complete set to deSEC. |
+| Both Cloudflare nameservers consistently return authoritative NOERROR/NODATA for apex AAAA with the zone SOA in all four rounds, while independent deSEC SOA controls work | Withdraw deSEC's entire apex AAAA RRset and report automatic withdrawal to Google Chat after API verification. |
+| All tested Cloudflare authoritative endpoints are consistently unreachable, while independent deSEC DNS controls work | Withdraw deSEC's apex AAAA. |
+| Partial outage, inconsistent answers, an unavailable probe network, or other ambiguous evidence | Hold the existing record and report the uncertainty. |
+| Recovery consistently confirmed | Restore freshly retrieved addresses. |
+
+An empty or malformed answer without an authoritative zone SOA is not sufficient\nto delete anything. Mixed NODATA, valid AAAA, timeout, and unexpected responses\nremain an inconclusive hold. A confirmed NODATA withdrawal differs from an\nauthoritative DNS outage; the existing notifier reports verified automatic\nwithdrawal only after the deSEC API confirms the absent RRset. Identical\nsubsequent checks do not send duplicate Google Chat messages.\n\nOne invocation takes an initial observation and three retries, with five-second
+pauses between observations. Four matching observations are required for a
+change. Network timeouts add to the fifteen seconds spent waiting. These checks
+come from one GitHub runner, not four independent geographic locations.
+
+The workflow requests a run at minutes 2, 7, 12, ... 57 of each hour. GitHub's
+native minimum is five minutes, and scheduled jobs may start late or be dropped.
+This is best-effort automation, not a one-minute monitoring service or a
+guaranteed five-minute recovery system.
+
+## One-tap control during Netlify SSL/TLS renewal
+
+Bookmark [IPv6 control, issue #4](https://github.com/Seven-Angels-Massage/sevenangelsmassage/issues/4).
+While signed in to GitHub and viewing that page:
+
+| One action | Requested behavior |
+| --- | --- |
+| Tap **Close issue** | Remove only deSEC's apex AAAA and keep automatic restoration paused. |
+| Tap **Reopen issue** after renewal | Allow automatic control again; restore current AAAA only after the Cloudflare DNS checks pass and live mode is enabled. |
+
+Closing starts a deletion-only workflow without waiting for the next scheduled
+run. It requires the restricted token and ownership guard, but it can remove the
+record even when automatic mode is set to `observe`. A late close event cannot
+restore AAAA if the issue has already reopened. Reopening respects the global
+`APEX_AAAA_MODE` and `APEX_AAAA_PAUSED` settings.
+
+The job may queue, so the issue state records your requested mode, not proof of
+completed deletion. Check the latest
+[controller run](https://github.com/Seven-Angels-Massage/sevenangelsmassage/actions/workflows/apex-aaaa.yml)
+for the verified deSEC API result. Wait out the prior AAAA TTL before expecting
+cached IPv6 answers to disappear. Cloudflare's generated AAAA and proxy settings
+remain separate; deleting deSEC's AAAA alone does not guarantee certificate renewal.
+
+All controller jobs share one queue that preserves pending requests (up to
+GitHub's 100-job limit), so a scheduled observation cannot replace a queued
+manual deletion. Jobs read current issue state, including
+immediately before a write. Unrelated issue events do not enter that queue.
+Issue title, body, comments, and labels are not executed or interpreted as commands.
+Keep this issue in this repository and avoid automatic PR-closing references to it.
+
+## Observation mode
+
+The default is observation only. No token is needed to observe authoritative DNS:
+
+```bash
+python -m pip install -r ops/apex-aaaa/requirements.txt
+python ops/apex-aaaa/controller.py
+```
+
+The checks job runs unit tests and a public DNS observation without receiving
+any deSEC secret. Pull requests run only that job. On `main`, a separate
+credential job also checks the saved secret using read-only deSEC requests.
+Preparing a token requires an explicit manual workflow selection and its exact
+token ID. Neither credential mode writes DNS records or enables the controller.
+Logs and job summaries do not include secret values or the account's token list.
+
+Nameserver addresses are independently resolved through Google, Quad9 and Cisco
+OpenDNS (https://dns.opendns.com/dns-query), using DNS over HTTPS with HTTP/2
+support. Two of three must agree on the complete normalized address set for
+each nameserver. A single resolver failure does not block a matching quorum.
+If a third valid Cloudflare answer differs, query the union of the validated
+endpoints (bounded to 12 per nameserver); no quorum or an oversized union holds.
+deSEC control probes use only the majority endpoint set. All direct authoritative
+confirmation rounds, maintenance checks, and write safeguards remain unchanged.
+The report distinguishes failed lookup, resolver quorum and authoritative DNS.
+
+## Before enabling writes
+
+### 1. Give this controller exclusive ownership of apex AAAA
+
+The `cf-to-desec-sync` Worker originally included AAAA in its managed types and
+deleted records that were absent from Cloudflare's DNS
+management API. Cloudflare's automatically generated proxy AAAA answers are not
+ordinary API records. Without an exclusion, the Worker would delete the record
+that this controller creates.
+
+The exclusion in `worker-apex-aaaa-exclusion.patch` was deployed and verified on
+November 29, 2026 (Philippine time), together with this plain-text binding:
+
+```text
+PAUSE_APEX_AAAA_SYNC=true
+```
+
+This removes only apex AAAA from the Worker's comparison and write plans. It does
+not alter `PAUSE_WWW_SYNC` or any other record's ownership. Review the current
+Worker source before reapplying the patch after a future Worker replacement.
+The deployed source, existing bindings, and other settings were verified.
+
+Worker version: `84c0ad80-b3a4-4ba5-b972-e0e5ff0ebf9e`.
+Previous version for rollback: `cabc84fb-4f73-4ede-b682-d41ec3687d40`.
+The exclusion is a prerequisite; its deployment alone does not enable GitHub
+writes or create a deSEC AAAA record.
+
+Only after the exclusion is deployed and verified, set this GitHub repository
+variable under Settings > Secrets and variables > Actions > Variables:
+
+```text
+EXCLUSIVE_APEX_AAAA_OWNER=true
+```
+
+The controller refuses live writes without that assertion. It does not itself
+deploy or configure the Worker.
+
+### 2. Create a restricted deSEC token
+
+Use a new token named `SAM apex AAAA controller`. Do not give it permission to
+create domains, delete domains, or manage tokens. Create it with
+`auto_policy: true`, which makes deSEC create a restrictive default policy as part
+of token creation. Then add only the specific apex-AAAA allowance. Its final
+write policies must be:
+
+```json
+[
+  {"domain": null, "subname": null, "type": null, "perm_write": false},
+  {"domain": "sevenangelsmassage.com", "subname": "", "type": "AAAA", "perm_write": true}
+]
+```
+
+Verify the automatic deny-by-default policy before adding the specific allow
+policy. A token without restrictive policies may be broader than intended. deSEC allows token
+holders to read DNS record data even when write permissions are restricted.
+
+Store the token's secret value in this repository's Actions secret:
+
+```text
+DESEC_APEX_AAAA_TOKEN
+```
+
+Never put the secret in a committed file, issue, pull request, or workflow log.
+
+#### Browser setup when a temporary token is already saved in GitHub
+
+Use this route if you have already pasted your temporary setup token
+into the GitHub secret. It restricts that same token in place, so the saved
+secret value does not need to be copied again. No PowerShell download is needed.
+
+Keep these three different values separate:
+
+| Value | Where it belongs |
+| --- | --- |
+| `DESEC_APEX_AAAA_TOKEN` | The **Name** of the GitHub repository Actions secret. |
+| The long secret value shown by deSEC when the token was created | The **Secret** field in GitHub; never paste it into a workflow input, issue, or chat. |
+| That same token's ID, formatted as a UUID | The workflow's **deSEC token ID** input. This ID is not the secret. |
+
+1. In [deSEC's token dashboard](https://desec.io/tokens), find the exact temporary
+   token whose secret you saved in GitHub. Its name must be
+   `SAM AAAA temporary setup`. If needed, rename that same token; do not choose a
+   different token by name alone. It must still be valid, with **Can manage
+   tokens** enabled and domain creation/deletion disabled. An existing valid
+   token may have no expiration or a positive maximum age; exactly one hour is
+   not required. Its current lifetime remains unchanged until the final
+   permission update.
+2. Copy that token's **ID** (UUID). The current deSEC token table does not have
+   an ID column: its trash icon opens a confirmation dialog displaying the
+   token's name and ID. Open that dialog for this exact token, copy only the ID,
+   and choose **Cancel**. **Do not press Delete or press Enter in that dialog.**
+   Confirm this is the token
+   whose secret is saved as `DESEC_APEX_AAAA_TOKEN`. The helper never guesses a
+   token from its name, creation time, or last-used time.
+3. Open [Check apex AAAA controller](https://github.com/Seven-Angels-Massage/sevenangelsmassage/actions/workflows/apex-aaaa-checks.yml),
+   choose **Run workflow**, and keep the branch on **main**. Leaving the checkbox
+   off performs only a credential audit: whether the expected secret is present,
+   whether deSEC accepts it for this domain, and whether it can manage tokens.
+   Audit success alone does not certify the exact write scope or expiry.
+4. To prepare the saved token, check **Restrict saved temporary token**, paste
+   the UUID into **deSEC token ID**, then select **Run workflow**. The checkbox
+   confirms that this UUID belongs to the temporary token saved as the GitHub
+   secret. The current ID is prefilled from Nathan's confirmed preparation run.
+   If you replace the GitHub secret with another token, replace this ID with
+   that new token's UUID as well. Do not enter the secret value in that field.
+5. Open the run and read **Verify or prepare saved deSEC token**. Preparation
+   first creates and verifies the deny-by-default policy and the single apex
+   AAAA allowance shown above. Its final update removes token-management and
+   domain-management permissions, clears any maximum-age and unused-time expiry,
+   and renames the token to `SAM apex AAAA controller`. The same secret remains
+   saved in GitHub. Keep this prepared token; it is now the controller credential.
+
+Preparation is serialized with controller runs. It does not update GitHub
+variables, create or delete DNS records, or change the START/STOP issue.
+Complete the observation and activation steps below separately.
+
+If a token with an expiration has already expired, it cannot prepare itself.
+Create a fresh temporary token with the settings above, update the existing GitHub
+secret's **value**, and use the new token's UUID. If a run reports an interrupted
+or unverified final update, inspect that exact token in deSEC before trying
+again; a green read-only audit cannot prove that the expiry was removed.
+
+#### Alternative: one-time credential setup from Windows 11
+
+[Set-DeSECSecret.ps1](./Set-DeSECSecret.ps1) automates this token creation and stores the secret directly
+in GitHub using the official GitHub CLI. It does not write DNS records. It leaves
+the controller in observation mode for the final authenticated check.
+
+1. Install GitHub CLI if needed (`winget install --id GitHub.cli --exact`), then
+   open a fresh PowerShell terminal and run
+   `gh auth login --hostname github.com --web --git-protocol https`.
+2. In [deSEC's token dashboard](https://desec.io/tokens), create a temporary setup
+   token named `SAM AAAA temporary setup` with **Can manage tokens** enabled.
+   Leave domain creation and deletion
+   off. A maximum age of one hour is sufficient for setup. This temporary token
+   stays on your PC and is not sent to GitHub.
+3. Review `Set-DeSECSecret.ps1`, then run it in PowerShell. Paste the temporary
+   token only into its masked prompt. The helper refuses to overwrite an existing
+   `DESEC_APEX_AAAA_TOKEN` secret and verifies the new token's policy before saving.
+4. After success, delete the temporary setup token in deSEC. Keep the newly
+   created production token; GitHub needs it for the controller.
+
+The helper checks GitHub access before creating credentials, sends the production
+secret through standard input rather than command-line arguments, and never
+prints either token. If setup fails, its message distinguishes revoked tokens
+from credentials that were already saved and need attention. It also sets
+`EXCLUSIVE_APEX_AAAA_OWNER=true` for the Worker exemption verified above and
+`APEX_AAAA_MODE=observe`; it does not enable live DNS writes.
+
+The ordinary deSEC token checkboxes do not provide the exact RRset restriction.
+The helper configures that restriction through the documented policy API.
+
+### 3. Verify an observation on GitHub
+
+After the workflow is on the default branch, open Actions > deSEC apex AAAA
+controller > Run workflow. Leave `apply` unchecked. Confirm that the report sees
+the expected authorities and addresses. If the runner cannot reach authoritative
+DNS, fix that observation problem before enabling writes; do not reinterpret it
+as a Cloudflare outage.
+
+### 4. Enable the controller
+
+For one live reconciliation, select `apply` in Run workflow on `main`.
+For scheduled live reconciliations, set this repository variable:
+
+```text
+APEX_AAAA_MODE=apply
+```
+
+With this variable absent or set to `observe`, scheduled runs cannot change DNS.
+The controller checks the current record immediately before a write, sends only
+the exact apex AAAA change, and verifies the API's resulting record state.
+API verification is not a claim that every authoritative node or resolver has
+already received the change.
+
+The TTL is chosen using deSEC's domain minimum; Cloudflare's observed positive
+TTL cannot override deSEC's minimum. A 900-second minimum means a previously
+cached AAAA can remain usable for roughly 15 minutes after withdrawal, even if
+the GitHub job succeeds immediately. Negative caching can also delay restored
+IPv6 answers.
+
+## Google Chat notifications on status changes
+
+The existing GitHub controller can post directly to one Google Chat space. It
+reports its actual observed result after a run, using the same clean text
+layout as the `cf-to-desec-sync` Worker's notifications. It does not send a
+healthy message on every five-minute check or a daily report. Telegram, the VM,
+Netlify, and ChatGPT scheduled tasks are not used for this delivery.
+
+The first enabled run sends a clearly identified baseline. Later messages cover:
+
+| Actual result | Notification |
+| --- | --- |
+| Live, API-verified synchronization | Active baseline, changed IPv6 set/TTL, or a verified repair. |
+| Closed control issue and API-verified withdrawal | STOP completed. |
+| Open control issue and API-verified automatic withdrawal | Automatic DNS withdrawal active. |
+| Verified synchronization after STOP, withdrawal, hold, or error | Resumed/restored or recovered, with the current full address set. |
+| Held, observation-only, failed, or possibly committed but unverified | Explicit uncertainty; never a false success or deletion confirmation. |
+| Same state and same addresses/TTL | No new message. |
+
+Counts use the Worker's RRset convention: this controller can create/update or
+delete **one RRset** in an operation. An RRset can contain two, three, or more
+IPv6 addresses; the message lists the complete verified set separately.
+Timing fields and the difference between `changed` and `already matches` do not
+cause repetitive status-change messages.
+
+Example layout (illustrative values, not a delivered notification):
+
+```text
+✅ DNS sync completed.
+Time: 2026-11-29 06:00:00 PHT
+Zone: sevenangelsmassage.com
+Changes: 1
+Created/updated: 1
+Deleted: 0
+Dry-run: false
+Duration: 18350 ms
+Record: @ AAAA
+Status: ACTIVE
+Verification: deSEC API confirmed
+IPv6 records: 2
+2606:4700:3034::6815:4157
+2606:4700:3035::ac43:bdb3
+TTL: 900 seconds
+Run: https://github.com/Seven-Angels-Massage/sevenangelsmassage/actions/runs/...
+```
+
+### 1. Create the Google Chat destination on your Windows PC
+
+Google's straightforward incoming-webhook method requires an eligible
+**Business or Enterprise Google Workspace account**, with incoming webhooks
+allowed by the administrator. Personal/free Google Chat accounts cannot create
+these webhooks. An existing eligible Workspace account needs no new hosting
+service for this integration. Do not purchase an upgrade just to follow these
+steps; if the account is personal, a different authentication method needs to
+be assessed first.
+
+1. Open [Google Chat](https://chat.google.com/) in your desktop browser using the
+   account where you want the notifications.
+2. Open or create a private space named **SAM — AAAA DNS Status**. Keep its
+   membership limited to the people intended to receive these operational updates.
+3. Open the menu beside the space title, then **Apps & integrations → Add webhooks**.
+4. Name the webhook **SAM AAAA Controller** and save it.
+5. Open the webhook's **More** menu and choose **Copy link**.
+
+Webhook configuration is a browser task, not a Google Chat mobile-app setting.
+If **Add webhooks** is absent or disabled, check the account eligibility and
+Workspace administrator setting before continuing.
+
+### 2. Save the complete webhook URL as a GitHub secret
+
+Open this exact form, which is a **repository secret form**, not a file editor:
+
+[Add the Google Chat repository secret](https://github.com/Seven-Angels-Massage/sevenangelsmassage/settings/secrets/actions/new)
+
+Use:
+
+```text
+Name: GOOGLE_CHAT_APEX_AAAA_WEBHOOK
+Secret: the entire URL copied from Google Chat
+```
+
+Click **Add secret**. The URL contains a private token. Keep it out of issues,
+repository files, screenshots, and chat messages. This is a separate secret
+from `DESEC_APEX_AAAA_TOKEN`; it does not replace or alter the deSEC credential.
+The webhook secret is available only to the notification step on `main`.
+
+### 3. Verify the first delivery
+
+The next controller execution with the saved secret sends its baseline result.
+To run now, open
+[deSEC apex AAAA controller](https://github.com/Seven-Angels-Massage/sevenangelsmassage/actions/workflows/apex-aaaa.yml),
+select **Run workflow**, choose `main`, and select `apply` only for the normal
+authorized live reconciliation. Leaving `apply` unchecked produces an honest
+observation-only baseline; it is not proof of a live DNS update.
+
+Check **Notify Google Chat when actual status changes** in that run and verify
+that the corresponding message arrived in the intended space. A baseline from
+a manual run does not establish that scheduled GitHub runs are working.
+
+For phone/desktop alerts, open the Chat space's **Notifications** menu and choose
+**All**, then save. Allow Google Chat notifications on the desired device.
+Do Not Disturb and device/browser permissions still apply.
+
+### Delivery and stored state
+
+The notifier reads the controller's atomic JSON result and never invokes DNS
+changes itself. A Google Chat or state-storage failure is recorded separately
+and cannot undo a completed deSEC operation. Missing webhook configuration
+cleanly skips notifications.
+
+Publishing a change to the notifier or its workflow on `main` also retries
+already queued messages. This delivery-only run skips the DNS controller and its
+dependencies, does not read a new DNS result, and cannot create a baseline. It
+preserves each queued event's original timestamp, message, and internal event ID.
+It can deliver pending messages while the ordinary DNS controller is paused.
+If Google rejects a request, the summary shows only recognized error codes and
+fixed diagnostic labels; the webhook URL, credentials, and raw response are
+never logged.
+
+GitHub retains a tiny, sanitized `apex-aaaa-chat-state-v1` artifact with the last
+observed/delivered state and pending notifications. Successful uploads are
+followed by cleanup that keeps the newest two trusted checkpoints; quiet state
+is refreshed weekly. Retention is 90 days. No webhook or deSEC secret is stored
+in artifacts. The job's `actions: write` permission is used for this checkpoint
+cleanup, not repository edits or workflow dispatch.
+
+Delivery uses the incoming webhook's documented `key`/`token` URL and bounded
+retries. Google rejected the extra `requestId` parameter for incoming webhooks
+during live verification, so it is not sent. Stable internal event IDs prevent
+the same event from being queued repeatedly, and acknowledged messages are
+removed from the saved queue. If Google accepts a message but its response or
+the subsequent checkpoint upload is lost, a retry can produce a duplicate;
+incoming webhook delivery is not guaranteed to be exactly once. Pending
+observed changes can be retried on later runs, up to 16 queued events with four
+attempted per run. If a prolonged delivery problem fills that queue, an explicit
+notice identifies discarded older events. This is best-effort delivery,
+not a guarantee that every transient state or infrastructure outage is observed.
+The in-workflow notifier cannot send a message if GitHub never starts a run,
+the runner is lost, or the workflow is disabled. Pausing the DNS controller
+prevents new observations, but a delivery-only retry can send an older queued
+message. Normal five-minute
+sampling and GitHub scheduling delays also apply. The issue's STOP/START
+events still request runs immediately, subject to GitHub's queue.
+
+## Pause and rollback
+
+Set `APEX_AAAA_PAUSED=true` to skip automatic and ordinary manual controller jobs.
+An explicit **Close issue** maintenance request can still remove AAAA. Disable
+the workflow if all controller execution must stop.
+An already running job can finish: cancel it explicitly if necessary. Pausing
+does not remove an existing AAAA record. To return to the original no-AAAA state,
+pause the controller, remove only the apex AAAA at deSEC, and verify the answer.
+Keep the Worker exclusion enabled until record ownership is deliberately handed
+back. Never re-enable two writers for the same RRset.
+
+## Operational limits
+
+- A DNS-only health policy does not detect every Cloudflare proxy, TLS, HTTP, or
+  IPv6 routing outage. Healthy authoritative DNS can coexist with a failed web
+  service. This controller must not be described as an end-to-end IPv6 monitor.
+- AAAA records can be queried over IPv4. A GitHub runner's inability to open IPv6
+  connections does not establish that Cloudflare's IPv6 service has failed.
+- Withdrawing at deSEC cannot erase Cloudflare's own generated AAAA answers,
+  cached answers, or addresses in a DNS HTTPS record's `ipv6hint` parameter.
+  HTTPS records are intentionally outside this controller's write scope.
+- During a withdrawal, DNSViz may again show AAAA at Cloudflare and signed
+  NODATA at deSEC. This is an expected consequence of the chosen policy.
+- Adding AAAA does not fix the separate CDS and NSEC3PARAM notices observed in
+  the earlier DNSViz report.
+- GitHub may disable scheduled workflows in public repositories after 60 days
+  without repository activity. Check that the schedule remains active.
+- This workflow uses standard public-repository runners, no larger runner and
+  no VM. Optional Google Chat notifications store only small, sanitized state
+  artifacts, retaining the newest two checkpoints. It checks out only the
+  controller path and reads DNS/API responses, not website assets. GitHub's
+  public runner compute policy is free; artifact storage and general service
+  limits still apply. Google Chat webhook eligibility is separate from GitHub.
+
+## Verification
+
+```bash
+python -m unittest discover -s ops/apex-aaaa -p 'test_*.py' -v
+```
+
+Tests cover the decision states and the boundary that restricts every write to
+the single permitted RRset. Outage tests use simulated responses; production
+records should not be deleted merely to test the code.
+
+The initial [GitHub-hosted DNS validation run](https://github.com/Seven-Angels-Massage/sevenangelsmassage/actions/runs/46175166756)
+passed 42 tests and completed a usable public DNS observation: both independent
+resolvers agreed on nameserver addresses, both Cloudflare authorities returned
+the same IPv6 set in all four rounds, and the deSEC DNS controls succeeded.
+The current suite additionally covers the manual maintenance switch and the
+Windows credential helper's success and partial-failure paths without real
+credentials or DNS writes.
+
+## References
+
+- [GitHub scheduled workflow limits](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#schedule)
+- [GitHub Actions billing](https://docs.github.com/en/billing/concepts/product-billing/github-actions)
+- [Google Chat incoming webhooks and eligibility](https://developers.google.com/workspace/chat/quickstart/webhooks)
+- [Google Chat account feature differences](https://support.google.com/chat/answer/9291345)
+- [Google Chat notification settings](https://support.google.com/chat/answer/7655718)
+- [Google Chat message creation](https://developers.google.com/workspace/chat/api/reference/rest/v1/spaces.messages/create)
+- [GitHub artifact API](https://docs.github.com/en/rest/actions/artifacts)
+- [deSEC RRset API](https://desec.readthedocs.io/en/latest/dns/rrsets.html)
+- [deSEC token policies](https://desec.readthedocs.io/en/latest/auth/tokens.html#token-scoping-policies)
+- [deSEC domain minimum TTL](https://desec.readthedocs.io/en/latest/dns/domains.html)
+- [Cloudflare proxy behavior](https://developers.cloudflare.com/dns/proxy-status/)
+- [DNS negative caching](https://www.rfc-editor.org/rfc/rfc2308.html)

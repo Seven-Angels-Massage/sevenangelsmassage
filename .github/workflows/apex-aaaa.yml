@@ -1,0 +1,163 @@
+name: deSEC apex AAAA controller
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "ops/apex-aaaa/chat_notify.py"
+      - ".github/workflows/apex-aaaa.yml"
+  issues:
+    types: [closed, reopened]
+  schedule:
+    # GitHub's minimum is five minutes; schedules can still be delayed.
+    - cron: "1-56/5 * * * *"
+  workflow_dispatch:
+    inputs:
+      apply:
+        description: "Apply changes to the deSEC apex AAAA (requires configured secret and ownership guard)"
+        type: boolean
+        default: false
+      dual_preview:
+        description: "Read-only preview of the www-source dual-provider controller; never writes or sends Chat alerts"
+        type: boolean
+        default: false
+      external_scheduler:
+        description: "External scheduled check; obey repository automatic mode and pause settings"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  issues: read
+
+jobs:
+  controller:
+    if: >-
+      github.repository == 'Seven-Angels-Massage/sevenangelsmassage' &&
+      github.event.repository.private == false &&
+      (github.event_name != 'issues' || github.event.issue.number == 4) &&
+      (github.event_name == 'push' || vars.APEX_AAAA_PAUSED != 'true' || (github.event_name == 'workflow_dispatch' && inputs.dual_preview) || (github.event_name == 'issues' && github.event.action == 'closed'))
+    permissions:
+      contents: read
+      issues: read
+      # Retain only two sanitized notification-state artifacts after upload.
+      actions: write
+    # The issue filter is evaluated before this job enters the shared queue.
+    # Unrelated public issue events cannot displace pending controller jobs.
+    concurrency:
+      group: sevenangelsmassage-desec-apex-aaaa
+      cancel-in-progress: false
+      # Keep a queued explicit deletion from being replaced by a scheduled check.
+      queue: max
+    runs-on: ubuntu-24.04
+    # Reserve time for notification delivery/checkpointing after the DNS step.
+    timeout-minutes: 10
+    steps:
+      - name: Check out controller only
+        id: checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+          sparse-checkout: ops/apex-aaaa
+      - name: Set up Python
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.12"
+      - name: Install controller dependencies
+        if: ${{ github.event_name != 'push' }}
+        run: python -m pip install --disable-pip-version-check --no-input -r ops/apex-aaaa/requirements.txt
+      - name: Observe or apply the AAAA decision
+        id: dns
+        if: ${{ github.event_name != 'push' }}
+        timeout-minutes: 5
+        env:
+          PYTHONUNBUFFERED: "1"
+          DNS_STATE_PATH: ${{ runner.temp }}/apex-aaaa-reconcile/state.json
+          GITHUB_TOKEN: ${{ github.token }}
+          DESEC_APEX_AAAA_TOKEN: ${{ github.ref == 'refs/heads/main' && secrets.DESEC_APEX_AAAA_TOKEN || '' }}
+          EXCLUSIVE_APEX_AAAA_OWNER: ${{ vars.EXCLUSIVE_APEX_AAAA_OWNER }}
+          APEX_AAAA_DUAL_MODE: ${{ vars.APEX_AAAA_DUAL_MODE }}
+          CLOUDFLARE_APEX_AAAA_TOKEN: ${{ github.ref == 'refs/heads/main' && (vars.APEX_AAAA_DUAL_MODE == 'enabled' || inputs.dual_preview) && secrets.CLOUDFLARE_APEX_AAAA_TOKEN || '' }}
+          DUAL_PREVIEW: ${{ github.event_name == 'workflow_dispatch' && inputs.dual_preview }}
+          MAINTENANCE_REQUEST: ${{ github.event_name == 'issues' && github.event.action == 'closed' }}
+          APPLY_REQUESTED: ${{ (github.event_name == 'issues' && github.event.action == 'closed') || ((github.event_name == 'schedule' || github.event_name == 'issues' || (github.event_name == 'workflow_dispatch' && inputs.external_scheduler)) && vars.APEX_AAAA_MODE == 'apply') || (github.event_name == 'workflow_dispatch' && !inputs.external_scheduler && inputs.apply) }}
+        shell: bash
+        run: |
+          result_file="$RUNNER_TEMP/apex-aaaa-result.json"
+          controller="ops/apex-aaaa/controller.py"
+          if [[ "$DUAL_PREVIEW" == "true" ]]; then
+            python ops/apex-aaaa/dual_controller.py --result-file "$result_file"
+            exit $?
+          fi
+          if [[ "$APEX_AAAA_DUAL_MODE" == "enabled" ]]; then
+            controller="ops/apex-aaaa/dual_controller.py"
+          fi
+          if [[ "$APPLY_REQUESTED" == "true" ]]; then
+            if [[ "$GITHUB_REF" != "refs/heads/main" ]]; then
+              echo "Live writes are restricted to the main branch."
+              exit 1
+            fi
+            if [[ "$MAINTENANCE_REQUEST" == "true" ]]; then
+              python "$controller" --apply --maintenance-only --result-file "$result_file"
+            else
+              python "$controller" --apply --result-file "$result_file"
+            fi
+          else
+            python "$controller" --result-file "$result_file"
+          fi
+      - name: Save verified DNS reconciliation state
+        id: dns_state
+        if: ${{ always() && github.ref == 'refs/heads/main' && vars.APEX_AAAA_DUAL_MODE == 'enabled' && !(github.event_name == 'workflow_dispatch' && inputs.dual_preview) && steps.dns.outputs.persist_dns_state == 'true' }}
+        timeout-minutes: 1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: apex-aaaa-reconcile-state-v1
+          path: ${{ runner.temp }}/apex-aaaa-reconcile/state.json
+          if-no-files-found: error
+          retention-days: 90
+          overwrite: true
+      - name: Retain only the latest DNS reconciliation checkpoints
+        if: ${{ always() && steps.dns_state.outcome == 'success' && steps.dns_state.outputs.artifact-id != '' }}
+        continue-on-error: true
+        timeout-minutes: 1
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python ops/apex-aaaa/dual_controller.py --prune-state
+      - name: Notify Google Chat when actual status changes
+        id: chat
+        if: ${{ always() && github.ref == 'refs/heads/main' && steps.checkout.outcome == 'success' && !(github.event_name == 'workflow_dispatch' && inputs.dual_preview) }}
+        continue-on-error: true
+        timeout-minutes: 2
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          GOOGLE_CHAT_WEBHOOK_URL: ${{ secrets.GOOGLE_CHAT_APEX_AAAA_WEBHOOK }}
+          APEX_AAAA_RESULT_PATH: ${{ runner.temp }}/apex-aaaa-result.json
+          CONTROLLER_OUTCOME: ${{ steps.dns.outcome }}
+          DNS_STATE_UPLOAD_OUTCOME: ${{ steps.dns_state.outcome }}
+          STATE_PATH: ${{ runner.temp }}/apex-aaaa-chat/state.json
+        shell: bash
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" == "push" ]]; then
+            python ops/apex-aaaa/chat_notify.py --retry-pending
+          else
+            python ops/apex-aaaa/chat_notify.py
+          fi
+      - name: Save Google Chat notification state
+        id: chat_state
+        if: ${{ always() && steps.chat.outputs.persist_state == 'true' }}
+        continue-on-error: true
+        timeout-minutes: 1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: apex-aaaa-chat-state-v1
+          path: ${{ runner.temp }}/apex-aaaa-chat/state.json
+          if-no-files-found: error
+          retention-days: 90
+          overwrite: true
+      - name: Retain only the latest notification checkpoints
+        if: ${{ always() && steps.chat_state.outcome == 'success' && steps.chat_state.outputs.artifact-id != '' }}
+        continue-on-error: true
+        timeout-minutes: 1
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python ops/apex-aaaa/chat_notify.py --prune
