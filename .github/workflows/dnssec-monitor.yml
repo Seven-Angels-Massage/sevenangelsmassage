@@ -1,0 +1,83 @@
+name: SAM DNSSEC Key Monitor
+on:
+  pull_request:
+    paths:
+      - "ops/dnssec-monitor/**"
+      - ".github/workflows/dnssec-monitor.yml"
+  push:
+    branches: [main, "dns/dnssec-key-monitor"]
+    paths:
+      - "ops/dnssec-monitor/**"
+      - ".github/workflows/dnssec-monitor.yml"
+  schedule:
+    - cron: "3-58/5 * * * *"
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: sam-dnssec-monitor-${{ github.ref }}
+  cancel-in-progress: false
+  queue: max
+jobs:
+  preview:
+    if: github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/dns/dnssec-key-monitor')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            ops/dnssec-monitor
+            ops/apex-aaaa
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: "3.12"
+      - run: python -m pip install --disable-pip-version-check --no-input 'dnspython[dnssec]==2.9.2'
+      - run: python -m unittest discover -s ops/dnssec-monitor -p 'test_*.py' -v
+      - run: python -u ops/dnssec-monitor/monitor.py --preview
+  monitor:
+    if: >-
+      github.repository == 'Seven-Angels-Massage/sevenangelsmassage' &&
+      github.ref == 'refs/heads/main' &&
+      github.event_name != 'pull_request' &&
+      vars.DNSSEC_MONITOR_PAUSED != 'true'
+    permissions:
+      contents: read
+      actions: write
+    runs-on: ubuntu-24.04
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            ops/dnssec-monitor
+            ops/apex-aaaa
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: "3.12"
+      - run: python -m pip install --disable-pip-version-check --no-input 'dnspython[dnssec]==2.9.2'
+      - name: Read-only DNSSEC monitor and Google Chat transitions
+        id: check
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          GOOGLE_CHAT_WEBHOOK_URL: ${{ secrets.GOOGLE_CHAT_APEX_AAAA_WEBHOOK }}
+          STATE_PATH: ${{ runner.temp }}/sam-dnssec-monitor/state.json
+        run: python -u ops/dnssec-monitor/monitor.py
+      - name: Save DNSSEC notification checkpoint
+        id: state
+        if: ${{ always() && steps.check.outputs.persist_state == 'true' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: sam-dnssec-monitor-state-v1
+          path: ${{ runner.temp }}/sam-dnssec-monitor/state.json
+          if-no-files-found: error
+          retention-days: 90
+          overwrite: true
+      - name: Retain only two trusted monitor checkpoints
+        if: ${{ always() && steps.state.outcome == 'success' }}
+        continue-on-error: true
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python ops/dnssec-monitor/monitor.py --prune

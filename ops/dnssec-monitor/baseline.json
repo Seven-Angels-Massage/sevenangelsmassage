@@ -1,0 +1,138 @@
+{
+  "schema": 1,
+  "domain": "sevenangelsmassage.com.",
+  "source": "https://github.com/Seven-Angels-Massage/sevenangelsmassage/actions/runs/46931921810/job/143642637834",
+  "approved_date": "2026-12-03",
+  "parent": [
+    "2371 13 2 dc06758ef79008bc3fb555c57bb027a1ad75a5a6903cb265d7989dae9cc31240",
+    "41129 13 2 4c44da45cce365f5ccafea21834321b6823b0adcdb52e4f43aa4efa4bcc73570"
+  ],
+  "servers": {
+    "hazel.ns.cloudflare.com": {
+      "dnskey": [
+        "256 3 13 BH848Gs/Tt6HHtyA9O7KfQYqHszy6G0ATH+fQjbSMSVSbbUla0GGFpK9OU02kJx2AyEbC7J6OddMlELPTBYrdQ==",
+        "256 3 13 oJMRESz5E4gYzS/q6XDrvU1qMPYIjCWzJaOau8XNEZeqCYKD5ar0IRd8KqXXFJkqmVfRvMGPmM1x8fGAa2XhSA==",
+        "257 3 13 BH848Gs/Tt6HHtyA9O7KfQYqHszy6G0ATH+fQjbSMSVSbbUla0GGFpK9OU02kJx2AyEbC7J6OddMlELPTBYrdQ==",
+        "257 3 13 mdsswUyr3DPW132mOi8V9xESWE8jTo0dxCjjnopKl+GqJxpVXckHAeF+KkxLbxILfDLUT0rAK9iUzy1L53eKGQ=="
+      ],
+      "cds": [
+        "2371 13 2 dc06758ef79008bc3fb555c57bb027a1ad75a5a6903cb265d7989dae9cc31240",
+        "41129 13 2 4c44da45cce365f5ccafea21834321b6823b0adcdb52e4f43aa4efa4bcc73570"
+      ],
+      "cdnskey": [
+        "257 3 13 BH848Gs/Tt6HHtyA9O7KfQYqHszy6G0ATH+fQjbSMSVSbbUla0GGFpK9OU02kJx2AyEbC7J6OddMlELPTBYrdQ==",
+        "257 3 13 mdsswUyr3DPW132mOi8V9xESWE8jTo0dxCjjnopKl+GqJxpVXckHAeF+KkxLbxILfDLUT0rAK9iUzy1L53eKGQ=="
+      ],
+      "dnskey_signers": [
+        "257 3 13 mdsswUyr3DPW132mOi8V9xESWE8jTo0dxCjjnopKl+GqJxpVXckHAeF+KkxLbxILfDLUT0rAK9iUzy1L53eKGQ=="
+      ],
+      "soa_signers": [
+        "256 3 13 oJMRESz5E4gYzS/q6XDrvU1qMPYIjCWzJaOau8XNEZeqCYKD5ar0IRd8KqXXFJkqmVfRvMGPmM1x8fGAa2XhSA=="
+      ],
+      "a_signers": [
+        "256 3 13 oJMRESz5E4gYzS/q6XDrvU1qMPYIjCWzJaOau8XNEZeqCYKD5ar0IRd8KqXXFJkqmVfRvMGPmM1x8fGAa2XhSA=="
+      ],
+      "cds_signers": [
+        "257 3 13 mdsswUyr3DPW132mOi8V9xESWE8jTo0dxCjjnopKl+GqJxpVXckHAeF+KkxLbxILfDLUT0rAK9iUzy1L53eKGQ=="
+      ],
+      "cdnskey_signers": [
+        "257 3 13 mdsswUyr3DPW132mOi8V9xESWE8jTo0dxCjjnopKl+GqJxpVXckHAeF+KkxLbxILfDLUT0rAK9iUzy1L53eKGQ=="
+      ]
+    },
+    "nick.ns.cloudflare.com": {
+      "dnskey": [
+        "256 3 13 BH848Gs/Tt6HHtyA9O7KfQYqHszy6G0ATH+fQjbSMSVSbbUla0GGFpK9OU02kJx2AyEbC7J6OddMlELPTBYrdQ==",
+        "256 3 13 oJMRESz5E4gYzS/q6XDrvU1qMPYIjCWzJaOau8XNEZeqCYKD5ar0IRd8KqXXFJkqmVfRvMGPmM1x8fGAa2XhSA==",
+        "257 3 13 BH848Gs/Tt6HHtyA9O7KfQYqHszy6G0ATH+fQjbSMSVSbbUla0GGFpK9OU02kJx2AyEbC7J6OddMlELPTBYrdQ==",
+        "257 3 13 mdsswUyr3DPW132mOi8V9xESWE8jTo0dxCjjnopKl+GqJxpVXckHAeF+KkxLbxILfDLUT0rAK9iUzy1L53eKGQ=="
+      ],
+      "cds": [
+        "2371 13 2 dc06758ef79008bc3fb555c57bb027a1ad75a5a6903cb265d7989dae9cc31240",
+        "41129 13 2 4c44da45cce365f5ccafea21834321b6823b0adcdb52e4f43aa4efa4bcc73570"
+      ],
+      "cdnskey": [
+        "257 3 13 BH848Gs/Tt6HHtyA9O7KfQYqHszy6G0ATH+fQjbSMSVSbbUla0GGFpK9OU02kJx2AyEbC7J6OddMlELPTBYrdQ==",
+        "257 3 13 mdsswUyr3DPW132mOi8V9xESWE8jTo0dxCjjnopKl+GqJxpVXckHAeF+KkxLbxILfDLUT0rAK9iUzy1L53eKGQ=="
+      ],
+      "dnskey_signers": [
+        "257 3 13 mdsswUyr3DPW132mOi8V9xESWE8jTo0dxCjjnopKl+GqJxpVXckHAeF+KkxLbxILfDLUT0rAK9iUzy1L53eKGQ=="
+      ],
+      "soa_signers": [
+        "256 3 13 oJMRESz5E4gYzS/q6XDrvU1qMPYIjCWzJaOau8XNEZeqCYKD5ar0IRd8KqXXFJkqmVfRvMGPmM1x8fGAa2XhSA=="
+      ],
+      "a_signers": [
+        "256 3 13 oJMRESz5E4gYzS/q6XDrvU1qMPYIjCWzJaOau8XNEZeqCYKD5ar0IRd8KqXXFJkqmVfRvMGPmM1x8fGAa2XhSA=="
+      ],
+      "cds_signers": [
+        "257 3 13 mdsswUyr3DPW132mOi8V9xESWE8jTo0dxCjjnopKl+GqJxpVXckHAeF+KkxLbxILfDLUT0rAK9iUzy1L53eKGQ=="
+      ],
+      "cdnskey_signers": [
+        "257 3 13 mdsswUyr3DPW132mOi8V9xESWE8jTo0dxCjjnopKl+GqJxpVXckHAeF+KkxLbxILfDLUT0rAK9iUzy1L53eKGQ=="
+      ]
+    },
+    "ns1.desec.io": {
+      "dnskey": [
+        "256 3 13 BH848Gs/Tt6HHtyA9O7KfQYqHszy6G0ATH+fQjbSMSVSbbUla0GGFpK9OU02kJx2AyEbC7J6OddMlELPTBYrdQ==",
+        "256 3 13 oJMRESz5E4gYzS/q6XDrvU1qMPYIjCWzJaOau8XNEZeqCYKD5ar0IRd8KqXXFJkqmVfRvMGPmM1x8fGAa2XhSA==",
+        "257 3 13 BH848Gs/Tt6HHtyA9O7KfQYqHszy6G0ATH+fQjbSMSVSbbUla0GGFpK9OU02kJx2AyEbC7J6OddMlELPTBYrdQ==",
+        "257 3 13 mdsswUyr3DPW132mOi8V9xESWE8jTo0dxCjjnopKl+GqJxpVXckHAeF+KkxLbxILfDLUT0rAK9iUzy1L53eKGQ=="
+      ],
+      "cds": [
+        "2371 13 2 dc06758ef79008bc3fb555c57bb027a1ad75a5a6903cb265d7989dae9cc31240",
+        "41129 13 2 4c44da45cce365f5ccafea21834321b6823b0adcdb52e4f43aa4efa4bcc73570",
+        "41129 13 4 98863e8c97a99ef22af0e6e245c1cdcf95f307975300ad2f177d5da628d139cfbe3010ff9626fced5fdb7521727bee3b"
+      ],
+      "cdnskey": [
+        "257 3 13 BH848Gs/Tt6HHtyA9O7KfQYqHszy6G0ATH+fQjbSMSVSbbUla0GGFpK9OU02kJx2AyEbC7J6OddMlELPTBYrdQ==",
+        "257 3 13 mdsswUyr3DPW132mOi8V9xESWE8jTo0dxCjjnopKl+GqJxpVXckHAeF+KkxLbxILfDLUT0rAK9iUzy1L53eKGQ=="
+      ],
+      "dnskey_signers": [
+        "257 3 13 BH848Gs/Tt6HHtyA9O7KfQYqHszy6G0ATH+fQjbSMSVSbbUla0GGFpK9OU02kJx2AyEbC7J6OddMlELPTBYrdQ=="
+      ],
+      "soa_signers": [
+        "257 3 13 BH848Gs/Tt6HHtyA9O7KfQYqHszy6G0ATH+fQjbSMSVSbbUla0GGFpK9OU02kJx2AyEbC7J6OddMlELPTBYrdQ=="
+      ],
+      "a_signers": [
+        "257 3 13 BH848Gs/Tt6HHtyA9O7KfQYqHszy6G0ATH+fQjbSMSVSbbUla0GGFpK9OU02kJx2AyEbC7J6OddMlELPTBYrdQ=="
+      ],
+      "cds_signers": [
+        "257 3 13 BH848Gs/Tt6HHtyA9O7KfQYqHszy6G0ATH+fQjbSMSVSbbUla0GGFpK9OU02kJx2AyEbC7J6OddMlELPTBYrdQ=="
+      ],
+      "cdnskey_signers": [
+        "257 3 13 BH848Gs/Tt6HHtyA9O7KfQYqHszy6G0ATH+fQjbSMSVSbbUla0GGFpK9OU02kJx2AyEbC7J6OddMlELPTBYrdQ=="
+      ]
+    },
+    "ns2.desec.org": {
+      "dnskey": [
+        "256 3 13 BH848Gs/Tt6HHtyA9O7KfQYqHszy6G0ATH+fQjbSMSVSbbUla0GGFpK9OU02kJx2AyEbC7J6OddMlELPTBYrdQ==",
+        "256 3 13 oJMRESz5E4gYzS/q6XDrvU1qMPYIjCWzJaOau8XNEZeqCYKD5ar0IRd8KqXXFJkqmVfRvMGPmM1x8fGAa2XhSA==",
+        "257 3 13 BH848Gs/Tt6HHtyA9O7KfQYqHszy6G0ATH+fQjbSMSVSbbUla0GGFpK9OU02kJx2AyEbC7J6OddMlELPTBYrdQ==",
+        "257 3 13 mdsswUyr3DPW132mOi8V9xESWE8jTo0dxCjjnopKl+GqJxpVXckHAeF+KkxLbxILfDLUT0rAK9iUzy1L53eKGQ=="
+      ],
+      "cds": [
+        "2371 13 2 dc06758ef79008bc3fb555c57bb027a1ad75a5a6903cb265d7989dae9cc31240",
+        "41129 13 2 4c44da45cce365f5ccafea21834321b6823b0adcdb52e4f43aa4efa4bcc73570",
+        "41129 13 4 98863e8c97a99ef22af0e6e245c1cdcf95f307975300ad2f177d5da628d139cfbe3010ff9626fced5fdb7521727bee3b"
+      ],
+      "cdnskey": [
+        "257 3 13 BH848Gs/Tt6HHtyA9O7KfQYqHszy6G0ATH+fQjbSMSVSbbUla0GGFpK9OU02kJx2AyEbC7J6OddMlELPTBYrdQ==",
+        "257 3 13 mdsswUyr3DPW132mOi8V9xESWE8jTo0dxCjjnopKl+GqJxpVXckHAeF+KkxLbxILfDLUT0rAK9iUzy1L53eKGQ=="
+      ],
+      "dnskey_signers": [
+        "257 3 13 BH848Gs/Tt6HHtyA9O7KfQYqHszy6G0ATH+fQjbSMSVSbbUla0GGFpK9OU02kJx2AyEbC7J6OddMlELPTBYrdQ=="
+      ],
+      "soa_signers": [
+        "257 3 13 BH848Gs/Tt6HHtyA9O7KfQYqHszy6G0ATH+fQjbSMSVSbbUla0GGFpK9OU02kJx2AyEbC7J6OddMlELPTBYrdQ=="
+      ],
+      "a_signers": [
+        "257 3 13 BH848Gs/Tt6HHtyA9O7KfQYqHszy6G0ATH+fQjbSMSVSbbUla0GGFpK9OU02kJx2AyEbC7J6OddMlELPTBYrdQ=="
+      ],
+      "cds_signers": [
+        "257 3 13 BH848Gs/Tt6HHtyA9O7KfQYqHszy6G0ATH+fQjbSMSVSbbUla0GGFpK9OU02kJx2AyEbC7J6OddMlELPTBYrdQ=="
+      ],
+      "cdnskey_signers": [
+        "257 3 13 BH848Gs/Tt6HHtyA9O7KfQYqHszy6G0ATH+fQjbSMSVSbbUla0GGFpK9OU02kJx2AyEbC7J6OddMlELPTBYrdQ=="
+      ]
+    }
+  }
+}
