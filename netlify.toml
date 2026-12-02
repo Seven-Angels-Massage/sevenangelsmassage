@@ -4,3 +4,6 @@
   publish = "public"
   functions = "netlify/functions"
   ignore = "bash ./ops/netlify/ignore-controller-only.sh"
+
+[functions."sam-http"]
+  included_files = ["public/chat/fallback.html"]

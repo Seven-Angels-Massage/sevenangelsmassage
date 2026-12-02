@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "include": [
+    "/chat*",
+    "/api/fresha-reviews",
+    "/api/fresha-reviews/",
+    "/r2/*",
+    "/yandex_e114cbb8763a0424",
+    "/yandex_e114cbb8763a0424.html",
+    "/_hcms",
+    "/_hcms/*",
+    "/api/comments",
+    "/api/comments/"
+  ],
+  "exclude": []
+}

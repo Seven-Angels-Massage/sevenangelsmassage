@@ -1,0 +1,33 @@
+name: Check website HTTP routing
+on:
+  pull_request:
+    paths:
+      - "functions/**"
+      - "netlify/**"
+      - "public/_routes.json"
+      - "netlify.toml"
+      - "ops/http-routing/**"
+      - ".github/workflows/http-routing-checks.yml"
+  push:
+    branches: [main]
+    paths:
+      - "functions/**"
+      - "netlify/**"
+      - "public/_routes.json"
+      - "netlify.toml"
+      - "ops/http-routing/**"
+      - ".github/workflows/http-routing-checks.yml"
+permissions:
+  contents: read
+jobs:
+  checks:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: node --experimental-default-type=module --test ops/http-routing/routes.test.mjs
