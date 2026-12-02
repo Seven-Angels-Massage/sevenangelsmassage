@@ -101,6 +101,19 @@ class PolicyTests(unittest.TestCase):
         event = n.build_event(state, None, result, "123", 1, NOW, 0)
         self.assertIn("Last successful API operation (no current API call)", event["message"])
 
+    def test_legacy_www_checkpoint_reconfirms_new_owner_without_dns_api_calls(self):
+        old = checkpoint()
+        old.pop("source_owner")
+        result, rounds, waits = self.run_case(saved=old)
+        self.assertEqual(result["source_query"], "cloudflare." + c.DOMAIN)
+        self.assertFalse(result["fast_path"])
+        self.assertEqual((rounds, waits), (4, 3))
+        self.assertTrue(result["destinations_verified"])
+        self.assertEqual(result["checkpoint"]["source_owner"], d.SOURCE)
+        self.assertEqual(result["checkpoint"]["source"], list(V6))
+        self.assert_no_api()
+        self.invalidate.assert_not_called()
+
     def test_healthy_refreshes_only_old_endpoint_timestamp(self):
         result, rounds, waits = self.run_case(saved=checkpoint(age=6))
         self.assertEqual((rounds, waits), (1, 0))
@@ -154,7 +167,7 @@ class PolicyTests(unittest.TestCase):
         state = n.classify(result, "success")
         self.assertEqual(state["status"], "ERROR")
         event = n.build_event(state, None, result, "123", 1, NOW, 0)
-        self.assertIn("Cloudflare www source: CONFIRMED (2 IPv6 addresses)", event["message"])
+        self.assertIn("cloudflare.sevenangelsmassage.com source: CONFIRMED (2 IPv6 addresses)", event["message"])
         self.assertIn("Cloudflare: Cloudflare API HTTP 503", event["message"])
         self.assertIn("deSEC API change: AAAA updated", event["message"])
 
@@ -422,6 +435,16 @@ class CloudflareApiTests(unittest.TestCase):
             api.request("GET", name=c.DOMAIN)
         self.assertEqual(err.exception.code, "CF_API_HTTP_429")
         self.assertEqual(session.request.call_count, 1)
+
+    def test_snapshot_checks_dedicated_source_not_www(self):
+        api = d.Cloudflare("fake", session=Mock())
+        apex = [{"name": c.DOMAIN, "type": "A", "content": d.APEX_A, "ttl": 900, "proxied": False}]
+        source = [{"name": d.SOURCE, "type": "CNAME", "content": "public.r2.dev", "proxied": True}]
+        with patch.object(api, "list_name", side_effect=[apex, source]) as read:
+            self.assertTrue(api.snapshot().ready)
+            self.assertEqual([call.args[0] for call in read.call_args_list], [c.DOMAIN, "cloudflare." + c.DOMAIN])
+        with patch.object(api, "list_name", side_effect=[apex, [{**source[0], "proxied": False}]]):
+            self.assertFalse(api.snapshot().ready)
 
     def test_batch_writes_only_apex_aaaa_900_dns_only(self):
         api = d.Cloudflare("fake", session=Mock())

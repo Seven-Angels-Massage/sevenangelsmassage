@@ -74,10 +74,10 @@ REASONS["DESEC_API_HTTP_429"] = "deSEC API rate-limited (HTTP 429); no retry in 
 
 
 DUAL_REASONS = {
-    "DUAL_SYNC": "Desired apex AAAA set obtained exclusively from Cloudflare www; see destination verification",
+    "DUAL_SYNC": "Desired apex AAAA set obtained exclusively from Cloudflare cloudflare subdomain; see destination verification",
     "DUAL_STOP": "STOP requested; managed apex AAAA withdrawal",
-    "DUAL_SOURCE_NODATA": "Both Cloudflare www authorities returned NODATA throughout the confirmation window",
-    "DUAL_DNS_DOWN": "Cloudflare www and zone SOA unreachable throughout confirmation; independent authoritative root SOA control passed",
+    "DUAL_SOURCE_NODATA": "Both authorities for cloudflare.sevenangelsmassage.com returned NODATA throughout the confirmation window",
+    "DUAL_DNS_DOWN": "Cloudflare source AAAA and zone SOA unreachable throughout confirmation; independent authoritative root SOA control passed",
     "DUAL_STATE_HOLD": "Persistent reconciliation state unavailable or could not be safely invalidated; no DNS writes authorized",
     "DUAL_STATE_SAVE_FAILED": "DNS operation result shown; reconciliation checkpoint upload failed; next run will reinitialize safely",
     "DUAL_APEX_NODATA": "Cloudflare apex AAAA repeatedly absent and could not be restored; deSEC withdrawal",
@@ -93,7 +93,7 @@ PROVIDER_REASONS = {
     "CF_VERIFIED": "Destination state verified",
     "CF_RETAINED": "Retained; no write authorized",
     "CF_RETAINED_DNS_DOWN": "Existing Cloudflare configuration retained during authoritative DNS outage",
-    "CF_CONFIG_GUARD": "Apex A must be DNS-only TTL 900 and www must remain the proxied Pages CNAME",
+    "CF_CONFIG_GUARD": "Apex A must be DNS-only TTL 900 and cloudflare must remain the proxied public.r2.dev CNAME",
     "CF_CONCURRENT_CHANGE": "Apex records changed during sampling; held",
     "CF_PUBLICATION_PENDING": "API state verified, but authoritative apex AAAA/TTL publication not yet confirmed",
     "CF_API_MISSING": "Cloudflare token unavailable",
@@ -535,7 +535,7 @@ def render_message(event):
             if name in changes:
                 lines.append(label + " API change: " + ("AAAA updated" if changes[name] == "sync" else "AAAA withdrawn"))
         if "source_records" in meta:
-            lines.append("Cloudflare www source: CONFIRMED (" + str(len(meta["source_records"])) + " IPv6 addresses)")
+            lines.append("cloudflare.sevenangelsmassage.com source: CONFIRMED (" + str(len(meta["source_records"])) + " IPv6 addresses)")
             if not state["verified"]:
                 lines.extend(meta["source_records"])
                 lines.append("Desired TTL: 900 seconds")
@@ -658,7 +658,7 @@ def _validate_saved(saved):
             if ("providers" not in event["state"] or event["state"]["reason"] not in ("DUAL_SYNC", "DUAL_STATE_SAVE_FAILED")
                     or not isinstance(display["source_records"], list) or not display["source_records"]
                     or canonical_records(display["source_records"]) != display["source_records"]):
-                raise NotificationError("Invalid saved www source records")
+                raise NotificationError("Invalid saved IPv6 source records")
         if "provider_verification" in display:
             evidence = display["provider_verification"]
             if ("providers" not in event["state"] or not isinstance(evidence, dict) or set(evidence) != {"cloudflare", "desec"}

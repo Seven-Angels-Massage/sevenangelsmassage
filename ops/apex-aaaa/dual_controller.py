@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Gated dual-provider apex AAAA reconciliation. Never writes apex A or www."""
+"""Gated dual-provider apex AAAA reconciliation. Never writes apex A, www or the source hostname."""
 from __future__ import annotations
 
 import argparse
@@ -27,12 +27,12 @@ import chat_notify as n
 import reconcile_state as memory
 
 TTL = 900
-SOURCE = "www." + c.DOMAIN
+SOURCE = memory.SOURCE_NAME
 SOURCE_OWNER = dns.name.from_text(SOURCE)
 ZONE_ID = "71c82fe983658e4aea213fc38acfe425"
 CF_URL = f"https://api.cloudflare.com/client/v4/zones/{ZONE_ID}/dns_records"
 APEX_A = "75.2.60.5"
-PAGES = "sevenangelsmassage.pages.dev"
+SOURCE_CNAME = "public.r2.dev"
 CF_ATTEMPTS = 4
 ROOTS = ("198.41.0.4", "192.33.4.12")
 
@@ -119,12 +119,12 @@ class Cloudflare:
 
     def snapshot(self):
         apex = self.list_name(c.DOMAIN)
-        www = self.list_name(SOURCE)
+        source_rows = self.list_name(SOURCE)
         a = [r for r in apex if r.get("type") == "A"]
-        cn = [r for r in www if r.get("type") in {"A", "AAAA", "CNAME"}]
+        cn = [r for r in source_rows if r.get("type") in {"A", "AAAA", "CNAME"}]
         ready = (len(a) == 1 and a[0].get("content") == APEX_A and a[0].get("proxied") is False
                  and a[0].get("ttl") == TTL and len(cn) == 1 and cn[0].get("type") == "CNAME"
-                 and cn[0].get("content") == PAGES and cn[0].get("proxied") is True)
+                 and cn[0].get("content") == SOURCE_CNAME and cn[0].get("proxied") is True)
         records = []
         for row in apex:
             if row.get("type") != "AAAA":
@@ -143,7 +143,7 @@ class Cloudflare:
         return CFState(tuple(sorted(records, key=lambda r: r.id)), ready)
 
     def replace(self, initial, desired, *, guard=None):
-        """Read again before the batch; never use arbitrary IDs or modify A/www."""
+        """Read again before the batch; never use arbitrary IDs or modify A/www/source."""
         desired = c.ipv6_records(desired)
         current = self.snapshot()
         if current != initial:
