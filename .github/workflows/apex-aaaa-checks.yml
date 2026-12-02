@@ -55,6 +55,14 @@ jobs:
       - name: Test Windows credential setup without credentials
         shell: pwsh
         run: ./ops/apex-aaaa/Test-DeSECSetup.ps1
+      - name: Parse Windows apex A credential helper without credentials
+        shell: pwsh
+        run: |
+          $tokens = $null
+          $errors = $null
+          $null = [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path './ops/apex-aaaa/Set-DeSECApexASecret.ps1'), [ref]$tokens, [ref]$errors)
+          if ($errors.Count -ne 0) { throw 'A credential helper failed PowerShell syntax validation' }
+          Write-Host 'A credential helper parses successfully; no credentials or API writes used.'
       - name: Observe public DNS from the hosted runner
         env:
           PYTHONUNBUFFERED: "1"
