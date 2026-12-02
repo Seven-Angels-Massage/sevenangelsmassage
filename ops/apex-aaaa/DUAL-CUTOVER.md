@@ -10,16 +10,17 @@ is read-only and does not send Chat messages. Never enable live dual mode before
   Cloudflare's DNS Edit scope is zone-wide; the Python controller enforces its narrower exact apex AAAA scope.
 - Preserve `DESEC_APEX_AAAA_TOKEN` and its record-level write restriction.
 - Keep `PAUSE_APEX_AAAA_SYNC=true` in the Cloudflare Worker; no other writer may manage either apex AAAA.
-- Verify Cloudflare authoritative DNS-only apex A `75.2.60.5`, TTL 900, and www remains the proxied
-  `sevenangelsmassage.pages.dev` CNAME. The controller never edits the apex A or www.
+- Verify Cloudflare authoritative DNS-only apex A `75.2.60.5`, TTL 900, and the dedicated
+  `cloudflare.sevenangelsmassage.com` proxied CNAME to `public.r2.dev`. The controller never
+  edits apex A, www, or the dedicated source. The public www proxy is a separate website-routing decision.
 - Coordinate cutover while automatic writes are paused. Confirm both providers' authoritative apex A
   and AAAA values/TTL, direct HTTPS redirect and HSTS, and DNSSEC validation.
 - Only after acceptance checks set `APEX_AAAA_DUAL_MODE=enabled`, resume apply, and observe first live run.
 
 ## Decision policy
 
-- Cloudflare www is the sole IPv6 source. Google, Quad9 and OpenDNS discover only
-  Cloudflare's nameserver IPv4 addresses; actual www AAAA and zone SOA are direct
+- `cloudflare.sevenangelsmassage.com` is the sole IPv6 source. Google, Quad9 and OpenDNS discover only
+  Cloudflare's nameserver IPv4 addresses; actual dedicated-source AAAA and zone SOA are direct
   nonrecursive authoritative queries. No deSEC nameserver lookup, SOA, or apex
   query is used by the dual controller. Neither destination determines source.
 - Normal unchanged source: one observation, compare with the saved confirmed
@@ -32,7 +33,7 @@ is read-only and does not send Chat messages. Never enable live dual mode before
 - Resolver discovery retries up to three times. If quorum is unavailable, use
   saved, previously directly verified CF nameserver endpoints (maximum 15
   minutes old) plus any newly reported valid endpoints. Four matching rounds of
-  transport failure from the complete stable endpoint set, both www AAAA and
+  transport failure from the complete stable endpoint set, both dedicated-source AAAA and
   CF SOA, plus at least one successful independent authoritative root SOA per
   round, authorize a Cloudflare outage withdrawal even without current quorum.
   Never authorize sync or NODATA withdrawal from fallback-only observation.
@@ -55,7 +56,7 @@ is read-only and does not send Chat messages. Never enable live dual mode before
   state changes or five-minute endpoint refresh. Invalidate all trusted prior
   state artifacts before a needed management reconciliation, so a failed upload
   or interrupted write cannot leave an old checkpoint falsely marking success.
-  Missing checkpoint bootstraps against live API state after confirming source;
+  An existing legacy www-source checkpoint keeps verified destinations but requires four fresh observations of the dedicated source before trusting it. Missing checkpoint bootstraps against live API state after confirming source;
   unreadable checkpoint holds. Retain at most two trusted checkpoint artifacts.
   Serialized main-only workflow and exclusive ownership are required.
 - API verification is intentionally distinct from authoritative DNS publication.
@@ -66,7 +67,7 @@ is read-only and does not send Chat messages. Never enable live dual mode before
 - STOP: first explicit issue close commands both withdrawals independently;
   repeated closed runs retain verified empty destinations, retry pending
   ones, and never restore until issue #4 reopens.
-- Read-only preview checks both credentials and config after observing www.
+- Read-only preview checks both credentials and config after observing the dedicated source.
   It does not write DNS or persistent state, nor send Chat messages.
 - Chat reports the source, per-provider outcomes and resolver quorum transitions.
   Checkpoint evidence is labeled as prior verified API state, not a current API

@@ -12,13 +12,14 @@ import chat_notify as n
 
 ARTIFACT_NAME = "apex-aaaa-reconcile-state-v1"
 TTL = 900
+SOURCE_NAME = "cloudflare." + c.DOMAIN
 FALLBACK_MAX_AGE = timedelta(minutes=15)
 REFRESH_AFTER = timedelta(minutes=5)
 
 
 def empty():
     return {"version": 1, "repository": n.REPOSITORY, "domain": c.DOMAIN,
-            "workflow_id": n.WORKFLOW_ID, "ttl": TTL, "source": None,
+            "workflow_id": n.WORKFLOW_ID, "ttl": TTL, "source_owner": SOURCE_NAME, "source": None,
             "providers": {"cloudflare": None, "desec": None}, "control": "unknown",
             "endpoints": None, "endpoints_verified_at": None}
 
@@ -44,8 +45,13 @@ def normalize_endpoints(values):
 
 def validate(saved):
     template = empty()
-    if (not isinstance(saved, dict) or set(saved) != set(template)
+    # Existing v1 checkpoints have no owner field: they came from the old www source.
+    # Validate their original fields, retain verified destinations and endpoint discovery,
+    # but clear the source so the new owner requires all four direct observations.
+    legacy = isinstance(saved, dict) and set(saved) == set(template) - {"source_owner"}
+    if (not isinstance(saved, dict) or (not legacy and set(saved) != set(template))
             or any(saved[k] != template[k] for k in ("version", "repository", "domain", "workflow_id", "ttl"))
+            or (not legacy and saved["source_owner"] != SOURCE_NAME)
             or type(saved["version"]) is not int or type(saved["ttl"]) is not int
             or saved["control"] not in ("open", "closed", "unknown")
             or not isinstance(saved["providers"], dict) or set(saved["providers"]) != {"cloudflare", "desec"}):
@@ -60,6 +66,8 @@ def validate(saved):
         if normalize_endpoints(saved["endpoints"]) != saved["endpoints"]:
             raise n.NotificationError("Invalid reconciliation endpoint set")
         n.parsed_time(saved["endpoints_verified_at"])
+    if legacy:
+        saved = {**saved, "source_owner": SOURCE_NAME, "source": None}
     return saved
 
 

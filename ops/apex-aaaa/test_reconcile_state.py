@@ -27,6 +27,20 @@ class StateTests(unittest.TestCase):
         with self.assertRaises(n.NotificationError):
             m.validate(bad)
 
+    def test_legacy_source_owner_migrates_without_losing_destinations(self):
+        old = m.empty()
+        old.pop("source_owner")
+        values = ["2606:4700:3034::6815:4157"]
+        old["source"] = values[:]
+        old["providers"] = {"cloudflare": values[:], "desec": values[:]}
+        migrated = m.validate(old)
+        self.assertIsNone(migrated["source"])
+        self.assertEqual(migrated["source_owner"], "cloudflare." + c.DOMAIN)
+        self.assertEqual(migrated["providers"], old["providers"])
+        bad = {**migrated, "source_owner": "untrusted.example"}
+        with self.assertRaises(n.NotificationError):
+            m.validate(bad)
+
     def test_write_ahead_invalidation_only_trusted_artifacts(self):
         http = Mock()
         http.request.return_value = (204, {}, b"")
