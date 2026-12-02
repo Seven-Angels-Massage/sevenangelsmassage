@@ -1,8 +1,24 @@
 # Credential-free functional checks. Every GitHub/deSEC operation is mocked.
-# Run with pwsh on a GitHub Ubuntu runner, where gh exists for discovery only.
+# GitHub CLI is used for executable discovery only.
+param([switch]$ApexA)
+
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
-$helperPath = Join-Path $PSScriptRoot 'Set-DeSECSecret.ps1'
+if ($ApexA) {
+    $helperName = 'Set-DeSECApexASecret.ps1'
+    $script:RecordType = 'A'
+    $script:ModeVariable = 'APEX_A_BACKUP_MODE'
+    $script:SafeMode = 'disabled'
+} else {
+    $helperName = 'Set-DeSECSecret.ps1'
+    $script:RecordType = 'AAAA'
+    $script:ModeVariable = 'APEX_AAAA_MODE'
+    $script:SafeMode = 'observe'
+}
+$script:UseRestArray = $ApexA.IsPresent
+$script:SecretName = 'DESEC_APEX_{0}_TOKEN' -f $script:RecordType
+$script:OwnerVariable = 'EXCLUSIVE_APEX_{0}_OWNER' -f $script:RecordType
+$helperPath = Join-Path $PSScriptRoot $helperName
 $source = [IO.File]::ReadAllText($helperPath)
 $tokens = $null; $parseErrors = $null
 $ast = [System.Management.Automation.Language.Parser]::ParseInput($source, [ref]$tokens, [ref]$parseErrors)
@@ -47,11 +63,11 @@ function Invoke-GitHub {
             }
         }
         'secret list' {
-            if ($script:State.SecretStored) { return 'DESEC_APEX_AAAA_TOKEN' }
+            if ($script:State.SecretStored) { return $script:SecretName }
             return ''
         }
         'secret set' {
-            Assert-True ($ArgumentList[2] -ceq 'DESEC_APEX_AAAA_TOKEN') 'Only the dedicated secret may be stored.'
+            Assert-True ($ArgumentList[2] -ceq $script:SecretName) 'Only the dedicated secret may be stored.'
             Assert-True ($InputValue -ceq $script:FakeChild) 'Only the restricted token goes to stdin.'
             $script:State.SecretSubmissions++
             $script:State.SecretStored = $true
@@ -60,10 +76,10 @@ function Invoke-GitHub {
         }
         'variable set' {
             $name = $ArgumentList[2]; $value = $ArgumentList[4]
-            if ($name -eq 'APEX_AAAA_MODE') {
-                Assert-True ($value -ceq 'observe') 'Setup must select observation mode.'
-                if ($script:Case -eq 'observe-failure') { throw 'Simulated observation variable failure.' }
-            } elseif ($name -eq 'EXCLUSIVE_APEX_AAAA_OWNER') {
+            if ($name -eq $script:ModeVariable) {
+                Assert-True ($value -ceq $script:SafeMode) 'Setup must select the non-writing mode.'
+                if ($script:Case -eq 'mode-failure') { throw 'Simulated mode-variable failure.' }
+            } elseif ($name -eq $script:OwnerVariable) {
                 Assert-True ($script:State.SecretStored -and $value -ceq 'true') 'Ownership follows confirmed storage.'
             } else { Reject-Unexpected }
             $script:State.Variables[$name] = $value
@@ -88,7 +104,7 @@ function Invoke-RestMethod {
             return [pscustomobject]@{ name = 'sevenangelsmassage.com'; minimum_ttl = 900 }
         }
         'POST auth/tokens/' {
-            Assert-True ($script:State.Variables['APEX_AAAA_MODE'] -ceq 'observe') 'Observe must be set before minting.'
+            Assert-True ($script:State.Variables[$script:ModeVariable] -ceq $script:SafeMode) 'The non-writing mode must be set before minting.'
             Assert-True ($data.auto_policy -eq $true) 'Default-deny must be created atomically.'
             Assert-True (-not $data.perm_create_domain -and -not $data.perm_delete_domain -and -not $data.perm_manage_tokens) 'New token must lack administration rights.'
             $script:State.Created++
@@ -96,12 +112,19 @@ function Invoke-RestMethod {
         }
         "GET auth/tokens/$script:NewId/policies/rrsets/" {
             $deny = [pscustomobject]@{ domain = $null; subname = $null; type = $null; perm_write = $false }
-            if (-not $script:State.PolicyCreated) { return $deny }
-            $subname = if ($script:Case -eq 'bad-scope') { 'www' } else { '' }
-            return @($deny, [pscustomobject]@{ domain = 'sevenangelsmassage.com'; subname = $subname; type = 'AAAA'; perm_write = $true })
+            $policies = @($deny)
+            if ($script:State.PolicyCreated) {
+                $subname = if ($script:Case -eq 'bad-scope') { 'www' } elseif ($script:Case -eq 'any-subname') { $null } else { '' }
+                $policies += [pscustomobject]@{
+                    domain = 'sevenangelsmassage.com'; subname = $subname; type = $script:RecordType; perm_write = $true
+                }
+            }
+            # Invoke-RestMethod emits the entire JSON array as one pipeline object.
+            if ($script:UseRestArray) { return ,$policies }
+            return $policies
         }
         "POST auth/tokens/$script:NewId/policies/rrsets/" {
-            Assert-True ($data.domain -ceq 'sevenangelsmassage.com' -and $data.subname -ceq '' -and $data.type -ceq 'AAAA' -and $data.perm_write -eq $true) 'Only apex AAAA may be granted.'
+            Assert-True ($data.domain -ceq 'sevenangelsmassage.com' -and $data.subname -ceq '' -and $data.type -ceq $script:RecordType -and $data.perm_write -eq $true) 'Only the expected apex record type may be granted.'
             $script:State.PolicyCreated = $true
             return $null
         }
@@ -113,7 +136,10 @@ function Invoke-RestMethod {
     }
 }
 
-foreach ($caseName in @('success', 'bad-scope', 'ambiguous', 'observe-failure')) {
+$cases = @('success', 'bad-scope', 'ambiguous', 'mode-failure')
+if ($ApexA) { $cases += 'any-subname' }
+
+foreach ($caseName in $cases) {
     $script:Case = $caseName
     $script:State = @{
         Variables = @{}; Calls = [System.Collections.Generic.List[object]]::new()
@@ -133,9 +159,9 @@ foreach ($caseName in @('success', 'bad-scope', 'ambiguous', 'observe-failure'))
     switch ($caseName) {
         'success' {
             Assert-True (-not $failed -and $script:State.Created -eq 1 -and $script:State.Revoked -eq 0) 'Successful setup retains exactly its new token.'
-            Assert-True ($script:State.SecretSubmissions -eq 1 -and $script:State.Variables['APEX_AAAA_MODE'] -ceq 'observe' -and $script:State.Variables['EXCLUSIVE_APEX_AAAA_OWNER'] -ceq 'true') 'Success stores one secret with safe variables.'
+            Assert-True ($script:State.SecretSubmissions -eq 1 -and $script:State.Variables[$script:ModeVariable] -ceq $script:SafeMode -and $script:State.Variables[$script:OwnerVariable] -ceq 'true') 'Success stores one secret with safe variables.'
         }
-        'bad-scope' {
+        { $_ -in 'bad-scope', 'any-subname' } {
             Assert-True ($failed -and $script:State.Created -eq 1 -and $script:State.Revoked -eq 1 -and $script:State.SecretSubmissions -eq 0) 'Bad scope revokes only the newly created token before secret submission.'
             $deletes = @($script:State.Calls | Where-Object { $_.Method -eq 'DELETE' })
             Assert-True ($deletes.Count -eq 1 -and $deletes[0].Path -ceq "auth/tokens/$script:NewId/") 'Cleanup targets exactly the new token ID.'
@@ -145,10 +171,10 @@ foreach ($caseName in @('success', 'bad-scope', 'ambiguous', 'observe-failure'))
             Assert-True ($failed -and $script:State.Created -eq 1 -and $script:State.Revoked -eq 0 -and $script:State.SecretSubmissions -eq 1) 'Unknown GitHub result must retain the potentially stored token.'
             Assert-True ($output -match 'storage may have succeeded' -and $output -match 'NOT revoked') 'Ambiguous storage must be explicitly reported.'
         }
-        'observe-failure' {
-            Assert-True ($failed -and $script:State.Created -eq 0 -and $script:State.Revoked -eq 0 -and $script:State.SecretSubmissions -eq 0 -and $script:State.Prompts -eq 0) 'Observation-mode failure must stop before credential input or minting.'
+        'mode-failure' {
+            Assert-True ($failed -and $script:State.Created -eq 0 -and $script:State.Revoked -eq 0 -and $script:State.SecretSubmissions -eq 0 -and $script:State.Prompts -eq 0) 'A mode-variable failure must stop before credential input or minting.'
         }
     }
     Write-Host "PASS: $caseName (mocked; no external operations)"
 }
-Write-Host 'All four deSEC setup-helper scenarios passed.'
+Write-Host "All $($cases.Count) deSEC apex $script:RecordType setup-helper scenarios passed."
