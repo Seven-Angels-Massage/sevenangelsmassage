@@ -32,9 +32,41 @@ SOURCE_OWNER = dns.name.from_text(SOURCE)
 ZONE_ID = "71c82fe983658e4aea213fc38acfe425"
 CF_URL = f"https://api.cloudflare.com/client/v4/zones/{ZONE_ID}/dns_records"
 APEX_A = "75.2.60.5"
+MANAGED_A_COMMENT = "SAM managed apex IPv4 backup"
 SOURCE_CNAME = "public.r2.dev"
 CF_ATTEMPTS = 4
 ROOTS = ("198.41.0.4", "192.33.4.12")
+
+
+def cf_ipv4_records(values):
+    if not isinstance(values, (list, tuple)) or len(values) > 32:
+        raise c.ControllerError("Invalid Cloudflare IPv4 set")
+    result = []
+    for value in values:
+        try:
+            ip = c.ipaddress.IPv4Address(value)
+        except (ValueError, TypeError) as exc:
+            raise c.ControllerError("Invalid Cloudflare IPv4 address") from exc
+        if not isinstance(value, str) or not ip.is_global or not any(ip in net for net in c.CF_V4):
+            raise c.ControllerError("IPv4 address outside approved Cloudflare ranges")
+        result.append(str(ip))
+    return tuple(sorted(set(result)))
+
+
+def apex_a_ready(rows):
+    """Allow only Netlify's fixed A plus explicitly managed CF backup addresses."""
+    fixed = [r for r in rows if r.get("content") == APEX_A]
+    if (len(fixed) != 1 or len(rows) > 33
+            or fixed[0].get("comment") == MANAGED_A_COMMENT
+            or any(r.get("proxied") is not False or r.get("ttl") != TTL for r in rows)):
+        return False
+    extra = [r for r in rows if r.get("content") != APEX_A]
+    if any(r.get("comment") != MANAGED_A_COMMENT for r in extra):
+        return False
+    try:
+        return len(cf_ipv4_records([r.get("content") for r in extra])) == len(extra)
+    except c.ControllerError:
+        return False
 
 
 class CFError(c.ControllerError):
@@ -122,8 +154,7 @@ class Cloudflare:
         source_rows = self.list_name(SOURCE)
         a = [r for r in apex if r.get("type") == "A"]
         cn = [r for r in source_rows if r.get("type") in {"A", "AAAA", "CNAME"}]
-        ready = (len(a) == 1 and a[0].get("content") == APEX_A and a[0].get("proxied") is False
-                 and a[0].get("ttl") == TTL and len(cn) == 1 and cn[0].get("type") == "CNAME"
+        ready = (apex_a_ready(a) and len(cn) == 1 and cn[0].get("type") == "CNAME"
                  and cn[0].get("content") == SOURCE_CNAME and cn[0].get("proxied") is True)
         records = []
         for row in apex:
@@ -178,9 +209,10 @@ class Cloudflare:
         return True
 
 
-def probe(address, owner):
+def probe(address, owner, rrtype="AAAA"):
     """Direct authoritative lookup, not a cached recursive answer."""
-    query = dns.message.make_query(owner, "AAAA", want_dnssec=True)
+    query = dns.message.make_query(owner, rrtype, want_dnssec=True)
+    kind = dns.rdatatype.from_text(rrtype)
     query.flags &= ~dns.flags.RD
     try:
         try:
@@ -192,14 +224,16 @@ def probe(address, owner):
         c.checked_response(query, response)
         if any(rr.rdtype == dns.rdatatype.CNAME for rr in response.answer):
             return c.Probe("unknown", detail="Unexpected CNAME"), False
-        rrsets = [rr for rr in response.answer if rr.name == owner and rr.rdtype == dns.rdatatype.AAAA]
+        rrsets = [rr for rr in response.answer if rr.name == owner and rr.rdtype == kind]
         if len(rrsets) == 1:
             rrset = rrsets[0]
-            records = c.ipv6_records([r.address for r in rrset])
+            records = (c.ipv6_records if rrtype == "AAAA" else cf_ipv4_records)([r.address for r in rrset])
             if not records:
                 return c.Probe("unknown"), False
             sigs = [r for rr in response.answer if rr.name == owner and rr.rdtype == dns.rdatatype.RRSIG
-                    for r in rr if r.type_covered == dns.rdatatype.AAAA]
+                    for r in rr if r.type_covered == kind]
+            if rrtype == "A" and not sigs:
+                return c.Probe("unknown", detail="Unsigned A answer"), False
             ttl_ok = rrset.ttl == TTL and bool(sigs) and all(r.original_ttl == TTL for r in sigs)
             return c.Probe("healthy", records), ttl_ok
         soa = [rr for rr in response.authority if rr.name == c.OWNER and rr.rdtype == dns.rdatatype.SOA]
@@ -251,12 +285,13 @@ class Sample:
         return "healthy" in self.root_soa
 
 
-def sample(endpoints, suspected=False):
+def sample(endpoints, suspected=False, rrtype="AAAA"):
     # No deSEC discovery, SOA, or apex queries in this controller.
     jobs = [(h, a) for h in c.CF_NS for a in endpoints.get(h, ())]
     with ThreadPoolExecutor(max_workers=50) as pool:
         root_jobs = [pool.submit(soa_probe, ip, dns.name.root) for ip in ROOTS] if suspected else []
-        sources = [(h, pool.submit(probe, a, SOURCE_OWNER)) for h, a in jobs]
+        sources = [(h, pool.submit(probe, a, SOURCE_OWNER) if rrtype == "AAAA"
+                    else pool.submit(probe, a, SOURCE_OWNER, rrtype)) for h, a in jobs]
         soa = [(h, pool.submit(soa_probe, a, c.OWNER)) for h, a in jobs]
         values = [(h, f.result()[0]) for h, f in sources]
         health = [(h, f.result()) for h, f in soa]

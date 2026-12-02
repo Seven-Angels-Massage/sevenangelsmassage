@@ -9,6 +9,7 @@ on:
     branches:
       - "main"
       - "dns/apex-aaaa-controller"
+      - "dns/apex-ipv4-backup"
     paths:
       - "ops/apex-aaaa/**"
       - ".github/workflows/apex-aaaa*.yml"
@@ -66,6 +67,11 @@ jobs:
         run: |
           python ops/apex-aaaa/dual_controller.py
           PYTHONPATH=ops/apex-aaaa python -c 'import dual_controller as d, dns.name; from concurrent.futures import ThreadPoolExecutor; pool=ThreadPoolExecutor(max_workers=2); print("Independent root SOA:", list(pool.map(lambda ip: d.soa_probe(ip, dns.name.root), d.ROOTS))); pool.shutdown()'
+
+      - name: Read-only preview of apex IPv4 backups and direct HTTPS
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python -u ops/apex-aaaa/apex_ipv4.py
 
   credential:
     name: Verify or prepare saved deSEC token
