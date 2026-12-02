@@ -680,7 +680,7 @@ document.addEventListener("DOMContentLoaded", function () {
 // FRESHA REVIEWS WIDGET (UNCHANGED)
 // =========================
 (function () {
-  const API_ENDPOINT = "https://www.sevenangelsmassage.com/api/fresha-reviews";
+  const API_ENDPOINT = "/api/fresha-reviews";
   const FRESHA_LINK = "https://www.fresha.com/a/seven-angels-massage-makati-city-valero-street-salcedo-village-barangay-bel-air-ppd0tkwk?utm_source=website&utm_medium=fresha_booking&utm_campaign=booking_intent&utm_content=footer_fresha_reviews&utm_term=seven_angels_massage";
   const FRESHA_LOGO = "/assets/media/Fresha-Logo.webp";
   const FRESHA_LOGO_LINK = "https://www.fresha.com/a/seven-angels-massage-makati-city-valero-street-salcedo-village-barangay-bel-air-ppd0tkwk?utm_source=website&utm_medium=fresha_booking&utm_campaign=booking_intent&utm_content=footer_fresha_logo&utm_term=seven_angels_massage";
@@ -762,7 +762,7 @@ document.addEventListener('DOMContentLoaded', function () {
 //   /chat/track/<app> -> 204 tracking collector
 // =========================
 document.addEventListener("DOMContentLoaded", function () {
-  const TRACK_BASE = "https://www.sevenangelsmassage.com/chat/track/";
+  const TRACK_BASE = "/chat/track/";
 
   function buildTrackingParams(utmContentOverride) {
     const params = new URLSearchParams(window.location.search);
