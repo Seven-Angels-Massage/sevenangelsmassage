@@ -91,7 +91,8 @@ function Invoke-DeSEC {
         $request.ContentType = 'application/json'
         $request.Body = $Body | ConvertTo-Json -Depth 5 -Compress
     }
-    try { return Invoke-RestMethod @request }
+    # Enumerate JSON arrays so callers can count individual policy objects.
+    try { return (Invoke-RestMethod @request) }
     catch { throw "deSEC $Method request failed. Response details are withheld." }
 }
 
@@ -146,12 +147,16 @@ try {
     }
     $policies = @(Invoke-DeSEC -Method GET -Path $policyPath -Headers $managementHeaders)
     $denies = @($policies | Where-Object { $null -eq $_.domain -and $null -eq $_.subname -and $null -eq $_.type -and $_.perm_write -eq $false })
-    $allows = @($policies | Where-Object { $_.domain -ceq $domain -and $_.subname -ceq '' -and $_.type -ceq 'A' -and $_.perm_write -eq $true })
+    $allows = @($policies | Where-Object {
+        $_.domain -ceq $domain -and $_.subname -is [string] -and $_.subname -ceq '' -and
+        $_.type -ceq 'A' -and $_.perm_write -eq $true
+    })
     $details = Invoke-DeSEC -Method GET -Path "auth/tokens/$newTokenId/" -Headers $managementHeaders
-    if ($policies.Count -ne 2 -or $denies.Count -ne 1 -or $allows.Count -ne 1 -or
-        $details.perm_create_domain -ne $false -or $details.perm_delete_domain -ne $false -or
-        $details.perm_manage_tokens -ne $false -or $details.auto_policy -ne $true) {
-        throw 'The new token failed the exact-scope verification.'
+    $tokenSettingsMatch = $details.perm_create_domain -eq $false -and $details.perm_delete_domain -eq $false -and
+        $details.perm_manage_tokens -eq $false -and $details.auto_policy -eq $true
+    if ($policies.Count -ne 2 -or $denies.Count -ne 1 -or $allows.Count -ne 1 -or -not $tokenSettingsMatch) {
+        throw ('The new token failed exact-scope verification. Policies: {0}. Default-deny matches: {1}. Apex A matches: {2}. Token settings match: {3}.' -f
+            $policies.Count, $denies.Count, $allows.Count, $tokenSettingsMatch)
     }
     $restrictedHeaders = @{ Authorization = 'Token ' + $created.token }
     $verifiedDomain = Invoke-DeSEC -Method GET -Path "domains/$domain/" -Headers $restrictedHeaders
