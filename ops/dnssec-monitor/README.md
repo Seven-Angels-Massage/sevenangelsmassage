@@ -1,0 +1,26 @@
+# SAM DNSSEC Key Monitor (read-only)
+
+Approved baseline: exact public DNSKEY, CDS, CDNSKEY and parent DS values from the 3 December 2026 authoritative audit. See baseline.json and the linked run. DNSKEY signer and SOA/A signer expectations distinguish the current CF KSK/ZSK and deSEC CSK (two flags on identical deSEC public material). The optional CDS SHA-384 difference is part of the observed baseline, not treated as a fault.
+
+## Operation
+
+Five-minute native GitHub Actions schedule (UTC minute 3, 8, ... 58), manual dispatch, and scoped main pushes. No GAS dependency, DNS management API calls, DNS writes, DNS credentials, Netlify Function requests, or scheduled Netlify activity. GitHub schedules are best-effort, not a hard five-minute SLA. Separate workflow and concurrency group. Pause with Actions variable DNSSEC_MONITOR_PAUSED=true; unset or false to resume. Existing apex AAAA control and separate failover remain untouched.
+
+1. Discover IPv4 authoritative endpoints using two-of-three public recursive address agreement.
+2. Query two .com authorities for DS; require agreement and at least two validating recursors' AD-authenticated DS and apex A matching the DS view.
+3. Query one reachable endpoint per four authoritative nameservers; validate DNSKEY signatures using the parent DS and authenticate SOA/A/CDS/CDNSKEY with exact public keys. Identify validated signer identities by verifying each RRSIG with the matching individual DNSKEY. Compare full records, not key tags alone. At least one valid signature per RRset is required; redundant invalid signatures are not separately reported. Not an exhaustive IPv6 or all-anycast-endpoint audit.
+4. Healthy baseline: one observation, no alert after first activation. Differences/errors: second full observation after five seconds. Equal results are confirmed; conflicting rounds are UNSTABLE, not an accepted rollover.
+5. Google Chat uses existing apex AAAA webhook with distinct SAM DNSSEC Monitor heading. Alerts on transitions, including recovery; durable separately named trusted checkpoints; retry pending messages, max two per run; max eight queued (coalesce backlog); retain two checkpoints; daily quiet refresh. Notification acknowledgement can be ambiguous, so duplicate messages are possible on lost acknowledgement or checkpoint failure. Initial activation alerts once. Failure of the monitor itself requires checking GitHub Actions (not an independent dead-man's switch).
+6. Review exact public records in JSON run logs. HEALTHY means matching approved baseline and tested validation; CHANGE_DETECTED means verified publication changed, not automatically a fault; DEGRADED/UNSTABLE means trust or observation is incomplete. The last three states intentionally mark the run failed for visibility.
+
+## Rollovers
+
+No automatic acceptance or DNS changes. Key changes, parent DS changes, external imports and retirement require manual coordination. Confirm new key ownership and provider advance publication; publish additions first, honor TTL and rollover timing, confirm signatures and parent chain of trust before retiring old keys. Update baseline.json via reviewed commit only when the new state is approved. Do not change DS or DNSKEY solely to silence this monitor. Approval is separate from the notification checkpoint.
+
+## Validation
+
+python -m pip install 'dnspython[dnssec]==2.9.2'
+python -m unittest discover -s ops/dnssec-monitor -p 'test_*.py' -v
+python ops/dnssec-monitor/monitor.py --preview
+
+Preview has no GitHub state writes, notifications or credentials. Monitor job only sends Google Chat and writes its own checkpoint artifact; no Cloudflare/deSEC/Dynadot management token supplied. Keep new infrastructure commits prefixed [skip netlify], on dns/* branch; website content is unchanged.
