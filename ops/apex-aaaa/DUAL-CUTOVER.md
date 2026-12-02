@@ -1,4 +1,6 @@
-# Opt-in dual-provider apex AAAA controller (staging)
+# Dual-provider apex AAAA controller
+
+Optional IPv4 backup extension: see [IPV4-BACKUP.md](IPV4-BACKUP.md). The existing AAAA-only policy below remains valid; the separately gated IPv4 step may manage tagged Cloudflare A additions while always retaining Netlify's fixed A. It uses the same workflow and issue #4. Do not enable it until its independent A-specific deSEC credential and exclusive ownership gates are satisfied.
 
 The existing GitHub workflow and GAS dispatch remain unchanged unless repository variable
 `APEX_AAAA_DUAL_MODE=enabled` is explicitly set. A separate `dual_preview` workflow input
@@ -12,7 +14,7 @@ is read-only and does not send Chat messages. Never enable live dual mode before
 - Keep `PAUSE_APEX_AAAA_SYNC=true` in the Cloudflare Worker; no other writer may manage either apex AAAA.
 - Verify Cloudflare authoritative DNS-only apex A `75.2.60.5`, TTL 900, and the dedicated
   `cloudflare.sevenangelsmassage.com` proxied CNAME to `public.r2.dev`. The controller never
-  edits apex A, www, or the dedicated source. The public www proxy is a separate website-routing decision.
+  edits apex A, www, or the dedicated source. The separate opt-in IPv4 step may manage only approved CF A additions; the AAAA config guard accepts only explicitly tagged CF backup A records. The public www proxy is a separate website-routing decision.
 - Coordinate cutover while automatic writes are paused. Confirm both providers' authoritative apex A
   and AAAA values/TTL, direct HTTPS redirect and HSTS, and DNSSEC validation.
 - Only after acceptance checks set `APEX_AAAA_DUAL_MODE=enabled`, resume apply, and observe first live run.

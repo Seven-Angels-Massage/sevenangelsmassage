@@ -9,6 +9,7 @@ on:
     branches:
       - "main"
       - "dns/apex-aaaa-controller"
+      - "dns/apex-ipv4-backup"
     paths:
       - "ops/apex-aaaa/**"
       - ".github/workflows/apex-aaaa*.yml"
@@ -54,6 +55,14 @@ jobs:
       - name: Test Windows credential setup without credentials
         shell: pwsh
         run: ./ops/apex-aaaa/Test-DeSECSetup.ps1
+      - name: Parse Windows apex A credential helper without credentials
+        shell: pwsh
+        run: |
+          $tokens = $null
+          $errors = $null
+          $null = [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path './ops/apex-aaaa/Set-DeSECApexASecret.ps1'), [ref]$tokens, [ref]$errors)
+          if ($errors.Count -ne 0) { throw 'A credential helper failed PowerShell syntax validation' }
+          Write-Host 'A credential helper parses successfully; no credentials or API writes used.'
       - name: Observe public DNS from the hosted runner
         env:
           PYTHONUNBUFFERED: "1"
@@ -66,6 +75,11 @@ jobs:
         run: |
           python ops/apex-aaaa/dual_controller.py
           PYTHONPATH=ops/apex-aaaa python -c 'import dual_controller as d, dns.name; from concurrent.futures import ThreadPoolExecutor; pool=ThreadPoolExecutor(max_workers=2); print("Independent root SOA:", list(pool.map(lambda ip: d.soa_probe(ip, dns.name.root), d.ROOTS))); pool.shutdown()'
+
+      - name: Read-only preview of apex IPv4 backups and direct HTTPS
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python -u ops/apex-aaaa/apex_ipv4.py
 
   credential:
     name: Verify or prepare saved deSEC token
