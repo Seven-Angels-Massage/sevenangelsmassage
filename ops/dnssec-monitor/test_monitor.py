@@ -86,6 +86,21 @@ class Tests(unittest.TestCase):
             state,_=m.transition(state,a,h,"https://github.com/test/"+str(n),now)
         self.assertEqual(len(state["pending"]),m.MAX_PENDING)
         self.assertIn("coalesced",state["pending"][-1]["message"])
+    def test_real_cryptographic_signature_and_exact_key_identity(self):
+        from cryptography.hazmat.primitives.asymmetric import ec
+        import dns.rdata, dns.rdataclass, dns.rdatatype
+        private=ec.generate_private_key(ec.SECP256R1())
+        other=ec.generate_private_key(ec.SECP256R1())
+        key=m.dns.dnssec.make_dnskey(private.public_key(),13,flags=257)
+        wrong=m.dns.dnssec.make_dnskey(other.public_key(),13,flags=257)
+        rr=m.dns.rrset.from_rdata_list(m.ZONE,3600,[key])
+        sig=m.dns.dnssec.sign(rr,private,m.ZONE,key,lifetime=600)
+        response=m.dns.message.Message()
+        response.answer=[rr,m.dns.rrset.from_rdata_list(m.ZONE,3600,[sig])]
+        self.assertEqual(m.verified_signers(response,rr,[key,wrong]),[m.canon(key)])
+        with self.assertRaises(m.CheckError):m.verified_signers(response,rr,[wrong])
+        ds=m.dns.dnssec.make_ds(m.ZONE,key,"SHA256")
+        self.assertEqual(m.matching_keys([key,wrong],[m.canon(ds)]),[key])
     def test_no_write_methods(self):
         # Only the shared artifact and Chat helpers perform HTTP operations.
         text=(m.ROOT/"monitor.py").read_text()

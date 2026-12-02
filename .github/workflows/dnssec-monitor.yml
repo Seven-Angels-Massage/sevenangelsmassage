@@ -5,7 +5,7 @@ on:
       - "ops/dnssec-monitor/**"
       - ".github/workflows/dnssec-monitor.yml"
   push:
-    branches: [main]
+    branches: [main, "dns/dnssec-key-monitor"]
     paths:
       - "ops/dnssec-monitor/**"
       - ".github/workflows/dnssec-monitor.yml"
@@ -20,7 +20,7 @@ concurrency:
   queue: max
 jobs:
   preview:
-    if: github.event_name == 'pull_request'
+    if: github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/dns/dnssec-key-monitor')
     runs-on: ubuntu-24.04
     timeout-minutes: 4
     steps:
@@ -29,7 +29,7 @@ jobs:
           persist-credentials: false
           sparse-checkout: |
             ops/dnssec-monitor
-            ops/apex-aaaa/chat_notify.py
+            ops/apex-aaaa
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
         with:
           python-version: "3.12"
@@ -53,7 +53,7 @@ jobs:
           persist-credentials: false
           sparse-checkout: |
             ops/dnssec-monitor
-            ops/apex-aaaa/chat_notify.py
+            ops/apex-aaaa
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
         with:
           python-version: "3.12"

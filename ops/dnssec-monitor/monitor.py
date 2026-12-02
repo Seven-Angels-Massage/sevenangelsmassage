@@ -196,6 +196,9 @@ def authoritative(host, parent):
         r=request(ip,ZONE,"DNSKEY")
         keys=answer(r,ZONE,"DNSKEY",authoritative=True)
         observed["dnskey"]=canonical_set(keys)
+        # Log raw public key evidence even if the following validation fails.
+        # It is not compared as authenticated data unless all checks succeed.
+        result["unverified_dnskey"]=observed["dnskey"]
         if not parent:raise CheckError("parent_trust_unavailable")
         trusted=matching_keys(keys,parent)
         if not trusted:raise CheckError("no_parent_DS_match")
@@ -210,6 +213,7 @@ def authoritative(host, parent):
     try:
         values,ip=at_server(host,get)
         result.update(values)
+        result.pop("unverified_dnskey",None)
     except Exception as e:result["error"]=safe_error(e)
     return result
 
