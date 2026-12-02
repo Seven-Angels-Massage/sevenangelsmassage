@@ -53,18 +53,34 @@ def cf_ipv4_records(values):
     return tuple(sorted(set(result)))
 
 
+def apex_ipv4_records(values, limit=65):
+    """Normalize public IPv4 addresses without assuming their hosting provider."""
+    if not isinstance(values, (list, tuple)) or len(values) > limit:
+        raise c.ControllerError("Invalid apex IPv4 set")
+    addresses = []
+    for value in values:
+        try:
+            address = c.ipaddress.IPv4Address(value)
+        except (ValueError, TypeError) as exc:
+            raise c.ControllerError("Invalid apex IPv4 address") from exc
+        if not isinstance(value, str) or not address.is_global:
+            raise c.ControllerError("Invalid public apex IPv4 address")
+        addresses.append(str(address))
+    if len(set(addresses)) != len(addresses):
+        raise c.ControllerError("Duplicate apex IPv4 address")
+    return tuple(sorted(addresses))
+
+
 def apex_a_ready(rows):
-    """Allow only Netlify's fixed A plus explicitly managed CF backup addresses."""
+    """Require Netlify and DNS-only records, distinguishing backups by their tag."""
     fixed = [r for r in rows if r.get("content") == APEX_A]
-    if (len(fixed) != 1 or len(rows) > 33
-            or fixed[0].get("comment") == MANAGED_A_COMMENT
+    if (len(fixed) != 1 or fixed[0].get("comment") == MANAGED_A_COMMENT
             or any(r.get("proxied") is not False or r.get("ttl") != TTL for r in rows)):
         return False
-    extra = [r for r in rows if r.get("content") != APEX_A]
-    if any(r.get("comment") != MANAGED_A_COMMENT for r in extra):
-        return False
+    managed = [r.get("content") for r in rows if r.get("comment") == MANAGED_A_COMMENT]
     try:
-        return len(cf_ipv4_records([r.get("content") for r in extra])) == len(extra)
+        apex_ipv4_records([r.get("content") for r in rows])
+        return len(cf_ipv4_records(managed)) == len(managed)
     except c.ControllerError:
         return False
 
@@ -227,7 +243,9 @@ def probe(address, owner, rrtype="AAAA"):
         rrsets = [rr for rr in response.answer if rr.name == owner and rr.rdtype == kind]
         if len(rrsets) == 1:
             rrset = rrsets[0]
-            records = (c.ipv6_records if rrtype == "AAAA" else cf_ipv4_records)([r.address for r in rrset])
+            normalize = c.ipv6_records if rrtype == "AAAA" else (
+                apex_ipv4_records if owner == c.OWNER else cf_ipv4_records)
+            records = normalize([r.address for r in rrset])
             if not records:
                 return c.Probe("unknown"), False
             sigs = [r for rr in response.answer if rr.name == owner and rr.rdtype == dns.rdatatype.RRSIG
