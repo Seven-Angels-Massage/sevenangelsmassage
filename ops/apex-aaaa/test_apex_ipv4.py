@@ -93,7 +93,7 @@ class Tests(unittest.TestCase):
         a.transition(s,r,"https://github.com/example/2");self.assertEqual(s["pending"],[])
     def test_bad_state_rejected(self):
         s=a.empty();s["providers"]["desec"]=["8.8.8.8"]
-        with self.assertRaises(c.ControllerError):a.validate(s)
+        with self.assertRaises(a.n.NotificationError):a.validate(s)
     def test_future_apex_records_mirror_and_survive_stop(self):
         r,s,cf,ds,inv=self.run_case(baseline=BASE_WITH_MANUAL)
         expected=tuple(sorted([*BASE_WITH_MANUAL,*IPS]))
