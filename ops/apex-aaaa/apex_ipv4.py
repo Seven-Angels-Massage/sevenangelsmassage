@@ -110,6 +110,7 @@ class CloudflareA(d.Cloudflare):
         desired=d.cf_ipv4_records(desired)
         current=self.snapshot()
         if current!=initial:raise d.CFError("CF_CONCURRENT_CHANGE")
+        if set(desired) & set(current.baseline):raise d.CFError("CF_SCOPE_GUARD")
         if current.matches(desired):return False
         existing={r.address:r for r in current.records}
         deletes=[{"id":r.id} for ip,r in existing.items() if ip not in desired]
@@ -405,7 +406,10 @@ def main():
         store.invalidate();invalidated=True
     result,state=run(before,args.apply,invalidate=invalidate if store else None)
     print(json.dumps(result,sort_keys=True),flush=True)
-    if not args.apply:return 0 if result["status"]=="OBSERVE" else 1
+    if not args.apply:
+        netlify_ok = https_ok(FIXED)
+        print(json.dumps({"netlify_pinned_https_verified": netlify_ok}), flush=True)
+        return 0 if result["status"] == "OBSERVE" and netlify_ok else 1
     publication_required = result["status"] in ("ACTIVE", "STOPPED")
     if publication_required and not state["publication_verified"]:
         state["publication_verified"] = verify_publication(tuple(state["providers"]["desec"]))
