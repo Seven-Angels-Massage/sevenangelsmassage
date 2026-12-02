@@ -4,6 +4,10 @@ import {classify,localResponse,methodAllowed,siteHeaders} from "../../netlify/li
 import {onRequest} from "../../functions/[[path]].js";
 import netlify from "../../netlify/functions/sam-http.mjs";
 import gateway from "./worker-gateway.mjs";
+import {parseFresha,resetReviewState} from "../../netlify/lib/standby.mjs";
+import r2, {config as r2Config} from "../../netlify/functions/r2-standby.mjs";
+import {createHash} from "node:crypto";
+import {readFile} from "node:fs/promises";
 const host="https://www.sevenangelsmassage.com";
 const req=(p,init)=>new Request(host+p,init);
 const url=p=>new URL(host+p);
@@ -50,36 +54,87 @@ test("Netlify local chat and verification work without CF",async()=>{
   const r=await netlify(req("/chat/fallback?app=whatsapp"));
   assert.equal(r.status,200);assert.match(await r.text(),/<!doctype html/i);
 });
-test("Netlify direct gateway, no forwarded client credentials or recursion",async()=>{
-  const original=globalThis.fetch, previous=globalThis.Netlify;
-  const token="a".repeat(64);
+test("native standby works with CF and Fresha unavailable",async()=>{
+  const prev=globalThis.fetch,env=globalThis.Netlify,log=console.log;
+  let calls=0,events=[];
   try{
-    globalThis.Netlify={env:{get:key=>key==="SAM_WORKER_GATEWAY_TOKEN"?token:undefined}};
-    globalThis.fetch=async (u,opts)=>{
-      assert.equal(u.origin,"https://sam-netlify-gateway.sevenangelsmassage.workers.dev");
-      assert.equal(u.pathname,"/api/fresha-reviews");
-      assert.equal(opts.redirect,"manual");
-      assert.equal(opts.headers.get("authorization"),"Bearer "+token);
-      for(const h of ["cookie","x-reload-mime","cf-connecting-ip"])assert.equal(opts.headers.has(h),false);
-      return Response.json({ok:true},{headers:{"x-sam-upstream":"worker-gateway","cache-control":"private, no-store","x-sam-origin-cache-control":"public, max-age=600"}});
-    };
-    const r=await netlify(req("/api/fresha-reviews",{headers:{authorization:"client-value",cookie:"test","x-reload-mime":"test","cf-connecting-ip":"1.2.3.4"}}));
-    assert.equal(r.status,200);
-    assert.equal(r.headers.get("x-sam-handler"),"netlify");
-    assert.equal(r.headers.get("x-sam-upstream"),"worker-gateway");
-    assert.equal(r.headers.get("cache-control"),"public, max-age=600");
-    assert.equal(r.headers.has("x-sam-origin-cache-control"),false);
-    globalThis.fetch=async()=>new Response(null,{status:301,headers:{location:host,"x-sam-upstream":"worker-gateway"}});
-    assert.equal((await netlify(req("/api/fresha-reviews"))).status,503);
-    globalThis.fetch=async()=>new Response("unauthorized",{status:401});
-    assert.equal((await netlify(req("/api/fresha-reviews"))).status,503);
-    globalThis.fetch=async()=>{throw Error("offline")};
-    assert.equal((await netlify(req("/r2/example.png"))).status,503);
     globalThis.Netlify={env:{get:()=>undefined}};
-    globalThis.fetch=async()=>{assert.fail("Missing token must not make an upstream request")};
-    assert.equal((await netlify(req("/api/fresha-reviews"))).status,503);
+    globalThis.fetch=async u=>{calls++;assert.equal(String(u),"https://www.fresha.com/a/seven-angels-massage-makati-city-valero-street-salcedo-village-barangay-bel-air-ppd0tkwk");throw Error("offline");};
+    console.log=(...x)=>events.push(x);
+    resetReviewState();
+    let res=await netlify(req("/chat/track/whatsapp?utm_source=website&utm_content=footer",{method:"POST"}));
+    assert.equal(res.status,204);assert.equal(res.headers.get("x-sam-upstream"),"local-backup");assert.equal(calls,0);
+    assert.equal(events.length,1);assert.match(events[0][1],/"app":"whatsapp"/);
+    assert.equal(res.body,null);
+    res=await netlify(req("/api/fresha-reviews"));
+    assert.equal(res.status,200);assert.equal(res.headers.get("x-sam-data-stale"),"true");
+    const data=await res.json();
+    assert.equal(data.average,4.9);assert.equal(data.count,18);assert.equal(data.lastUpdated,"2026-12-02T15:41:40.778Z");
+    assert.match(res.headers.get("netlify-cdn-cache-control"),/durable/);
+    await netlify(req("/api/fresha-reviews?ignored=1"));assert.equal(calls,1);
     assert.equal((await netlify(req("/chat/whatsapp"))).status,302);
-  }finally{globalThis.fetch=original;globalThis.Netlify=previous}
+    assert.equal((await netlify(req("/yandex_e114cbb8763a0424.html"))).status,200);
+  }finally{globalThis.fetch=prev;globalThis.Netlify=env;console.log=log;resetReviewState();}
+});
+test("Fresha direct fetch and warm cache: validate live values and preserve allowed CORS",async()=>{
+  const prev=globalThis.fetch,env=globalThis.Netlify;
+  let calls=0;
+  try{
+    globalThis.Netlify={env:{get:()=>undefined}};
+    globalThis.fetch=async u=>{calls++;assert.match(String(u),/^https:\/\/www\.fresha\.com\/a\//);return new Response('{"aggregateRating":{"ratingValue":4.8,"reviewCount":20}}');};
+    resetReviewState();
+    const res=await netlify(req("/api/fresha-reviews",{headers:{origin:host}}));
+    assert.equal(res.status,200);assert.equal(res.headers.get("x-sam-upstream"),"fresha-direct");
+    assert.equal(res.headers.get("access-control-allow-origin"),host);
+    assert.equal(res.headers.get("x-sam-data-stale"),null);
+    assert.match(res.headers.get("netlify-cdn-cache-control"),/durable.*1800/);
+    const data=await res.json();assert.equal(data.average,4.8);assert.equal(data.count,20);
+    assert.equal((await netlify(req("/api/fresha-reviews?unrelated=x"))).status,200);
+    assert.equal((await netlify(req("/api/fresha-reviews",{method:"HEAD"}))).body,null);
+    assert.equal(calls,1);
+    const preflight=await netlify(req("/api/fresha-reviews",{method:"OPTIONS",headers:{origin:host}}));
+    assert.equal(preflight.status,204);assert.equal(calls,1);
+    assert.equal(parseFresha('{"aggregateRating":{"ratingValue":"99","reviewCount":10}}'),null);
+  }finally{globalThis.fetch=prev;globalThis.Netlify=env;resetReviewState();}
+});
+test("optional authenticated direct gateway succeeds or falls back without Pages",async()=>{
+  const prev=globalThis.fetch,env=globalThis.Netlify,log=console.log;
+  const token="a".repeat(64);let calls=[];
+  try{
+    globalThis.Netlify={env:{get:key=>key==="SAM_WORKER_GATEWAY_MODE"?"primary":key==="SAM_WORKER_GATEWAY_TOKEN"?token:undefined}};
+    globalThis.fetch=async(u,opts)=>{
+      calls.push(String(u));
+      assert.equal(opts.headers.get("authorization"),"Bearer "+token);
+      assert.equal(opts.redirect,"manual");
+      assert.equal(opts.headers.get("cookie"),null);
+      assert.equal(new URL(u).origin,"https://sam-netlify-gateway.sevenangelsmassage.workers.dev");
+      if(new URL(u).pathname.startsWith("/chat/track/"))return new Response(null,{status:204,headers:{"x-sam-upstream":"worker-gateway"}});
+      return Response.json({average:4.7,count:22,lastUpdated:"2026-12-02T00:00:00Z"},{headers:{"x-sam-upstream":"worker-gateway"}});
+    };
+    resetReviewState();
+    let res=await netlify(req("/chat/track/whatsapp",{method:"POST",headers:{authorization:"untrusted",cookie:"test"}}));assert.equal(res.headers.get("x-sam-upstream"),"worker-gateway");
+    res=await netlify(req("/api/fresha-reviews"));assert.equal(res.headers.get("x-sam-upstream"),"worker-gateway");assert.equal((await res.json()).count,22);
+    assert.equal(calls.length,2);
+    globalThis.fetch=async u=>{if(new URL(u).hostname.endsWith(".workers.dev"))return new Response(null,{status:301,headers:{location:host}});throw Error("offline");};
+    console.log=()=>{};
+    resetReviewState();
+    res=await netlify(req("/chat/track/whatsapp",{method:"POST"}));assert.equal(res.status,204);assert.equal(res.headers.get("x-sam-upstream"),"local-backup");
+    res=await netlify(req("/api/fresha-reviews"));assert.equal(res.headers.get("x-sam-data-stale"),"true");
+  }finally{globalThis.fetch=prev;globalThis.Netlify=env;console.log=log;resetReviewState();}
+});
+test("R2 public backup allowlist and integrity; unknown objects do not contact Cloudflare",async()=>{
+  const base=new URL("../../netlify/standby-assets/",import.meta.url);
+  const entries=JSON.parse(await readFile(new URL("manifest.json",base),"utf8"));
+  assert.equal(entries.length,5);assert.equal(entries.reduce((n,x)=>n+x.bytes,0),579449);
+  for(const a of entries){
+    assert.match(a.name,/^(AI-chat-bot\.jpg|Seven Angels Massage \(120x120\)\.(ico|png|svg|webp))$/);
+    const b=await readFile(new URL("r2/"+encodeURIComponent(a.name),base));
+    assert.equal(b.length,a.bytes);assert.equal(createHash("sha256").update(b).digest("hex"),a.sha256);
+  }
+  assert.equal(r2Config.preferStatic,true);
+  assert.equal((await r2(req("/r2/nonexistent.png"))).status,404);
+  assert.equal((await r2(req("/r2/private-archive"))).status,404);
+  assert.equal((await r2(req("/r2/a",{method:"PUT"}))).status,405);
 });
 test("Gateway denies missing or incorrect credentials before invoking any service",async()=>{
   const token="a".repeat(64);
