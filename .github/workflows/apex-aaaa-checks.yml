@@ -55,14 +55,6 @@ jobs:
       - name: Test Windows credential setup without credentials
         shell: pwsh
         run: ./ops/apex-aaaa/Test-DeSECSetup.ps1
-      - name: Parse Windows apex A credential helper without credentials
-        shell: pwsh
-        run: |
-          $tokens = $null
-          $errors = $null
-          $null = [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path './ops/apex-aaaa/Set-DeSECApexASecret.ps1'), [ref]$tokens, [ref]$errors)
-          if ($errors.Count -ne 0) { throw 'A credential helper failed PowerShell syntax validation' }
-          Write-Host 'A credential helper parses successfully; no credentials or API writes used.'
       - name: Observe public DNS from the hosted runner
         env:
           PYTHONUNBUFFERED: "1"
@@ -80,6 +72,20 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: python -u ops/apex-aaaa/apex_ipv4.py
+
+  apex-a-helper:
+    name: Test apex A helper in Windows PowerShell
+    runs-on: windows-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check out credential helper only
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+          sparse-checkout: ops/apex-aaaa
+      - name: Verify credential setup and rejection using mocked responses
+        shell: powershell
+        run: ./ops/apex-aaaa/Test-DeSECSetup.ps1 -ApexA
 
   credential:
     name: Verify or prepare saved deSEC token
