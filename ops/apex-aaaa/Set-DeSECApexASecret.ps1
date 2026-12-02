@@ -7,9 +7,9 @@ Requires GitHub CLI (gh), an authenticated repository administrator, and a new
 temporary deSEC token with "Can manage tokens" enabled. Enter that secret only
 at the masked prompt. Never paste it into this file, a command argument, or chat.
 
-The Cloudflare Worker PAUSE_A_APEX=true exclusion must already be deployed and verified. This
-helper asserts that ownership guard, sets disabled mode, and never writes DNS or
-starts a workflow. It refuses to replace an existing repository secret.
+Verify that the deployed Cloudflare Worker has PAUSE_APEX_A_SYNC=true before
+running this helper. It sets the GitHub ownership variable and disabled mode,
+never writes DNS or starts a workflow, and refuses to replace an existing secret.
 
 deSEC's auto_policy=true creates the default-deny policy atomically. The helper
 then permits only sevenangelsmassage.com / empty subname / A writes. Read
