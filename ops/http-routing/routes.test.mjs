@@ -5,6 +5,7 @@ import {onRequest} from "../../functions/[[path]].js";
 import netlify from "../../netlify/functions/sam-http.mjs";
 import gateway from "./worker-gateway.mjs";
 import {parseFresha,resetReviewState} from "../../netlify/lib/standby.mjs";
+import {STANDBY_RELEASE} from "../../netlify/lib/standby-release.mjs";
 import r2, {config as r2Config} from "../../netlify/functions/r2-standby.mjs";
 import {createHash} from "node:crypto";
 import {readFile} from "node:fs/promises";
@@ -177,4 +178,13 @@ test("Gateway forwards tracking and R2 to correct bindings; never follows upstre
 test("HEAD and 204 do not get an illegal response body",async()=>{
   assert.equal(siteHeaders(new Response(null,{status:204}),req("/chat/track/whatsapp"),"pages").body,null);
   assert.equal(siteHeaders(new Response("body"),req("/r2/a",{method:"HEAD"}),"pages").body,null);
+});
+
+test("native release marker is present on redirects, verification and missing assets",async()=>{
+  for(const response of [await netlify(req("/chat/whatsapp")),await netlify(req("/yandex_e114cbb8763a0424.html")),await r2(req("/r2/missing.png"))])assert.equal(response.headers.get("x-sam-standby-release"),STANDBY_RELEASE);
+});
+test("website widgets request the current hosting origin",async()=>{
+  const child=await readFile(new URL("../../public/assets/js/child.js",import.meta.url),"utf8");
+  assert.match(child,/const API_ENDPOINT = "\/api\/fresha-reviews";/);
+  assert.match(child,/const TRACK_BASE = "\/chat\/track\/";/);
 });

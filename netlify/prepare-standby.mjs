@@ -1,6 +1,8 @@
-import {readFile,readdir,mkdir,copyFile,appendFile} from "node:fs/promises";
+import {readFile,readdir,mkdir,copyFile,appendFile,writeFile} from "node:fs/promises";
 import {resolve} from "node:path";
 import {createHash} from "node:crypto";
+import {execFileSync} from "node:child_process";
+import {STANDBY_RELEASE} from "./lib/standby-release.mjs";
 
 const root=resolve("netlify/standby-assets");
 const manifest=JSON.parse(await readFile(resolve(root,"manifest.json"),"utf8"));
@@ -23,3 +25,11 @@ if(!existing.includes("# Netlify-only R2 backup headers")){
   await appendFile(hdr,"\n\n# Netlify-only R2 backup headers\n/r2/*\n  Cache-Control: public, max-age=31536000, immutable\n  X-SAM-Handler: netlify-static\n  X-SAM-Upstream: local-backup\n  X-Content-Type-Options: nosniff\n  Strict-Transport-Security: max-age=31536000; includeSubDomains; preload\n");
 }
 console.log("Verified and staged "+manifest.length+" public R2 assets ("+manifest.reduce((n,x)=>n+x.bytes,0)+" bytes)");
+
+// Verify the actual checkout and publish a small, Netlify-only release marker.
+const checkedOut=execFileSync("git",["rev-parse","HEAD"],{encoding:"utf8"}).trim();
+if(!/^[0-9a-f]{40}$/.test(checkedOut))throw Error("Unrecognized build commit");
+await writeFile(resolve("public/standby-release.json"),JSON.stringify({release:STANDBY_RELEASE,commit:checkedOut,assets:manifest.length,bytes:manifest.reduce((n,x)=>n+x.bytes,0)})+"\n");
+const mark=await readFile(hdr,"utf8");
+if(!mark.includes("# Netlify standby release marker"))await appendFile(hdr,"\n\n# Netlify standby release marker\n/standby-release.json\n  Cache-Control: no-store\n  X-Content-Type-Options: nosniff\n");
+console.log("Standby release "+STANDBY_RELEASE+" at "+checkedOut);

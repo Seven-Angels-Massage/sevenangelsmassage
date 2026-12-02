@@ -24,3 +24,7 @@ Run: node --experimental-default-type=module --test ops/http-routing/routes.test
 Build locally: node netlify/prepare-standby.mjs (produces public/r2 and appends Netlify-only headers; do not commit generated public files).
 
 No changes to the apex AAAA controller, CF-to-deSEC synchronization or separate VM failover project.
+
+## Consolidated release verification
+
+The Netlify build emits `/standby-release.json` with its actual Git checkout SHA, public mirror count and byte total. Native Functions return `x-sam-standby-release: sam-independent-standby-v1`. Verify both markers against the intended commit before publishing, along with actual responses and asset hashes. The review widget and tracking beacon use same-origin URLs, so a Netlify direct-host or custom-domain failover does not send those requests to CF Pages. Keep the current production deploy locked during previews and the single production candidate build; publish only that verified candidate. Do not repeatedly rebuild production just to refresh the review snapshot.

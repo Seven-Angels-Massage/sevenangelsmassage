@@ -5,6 +5,7 @@ on:
       - "functions/**"
       - "netlify/**"
       - "public/_routes.json"
+      - "public/assets/js/child.js"
       - "netlify.toml"
       - "ops/http-routing/**"
       - ".github/workflows/http-routing-checks.yml"
@@ -14,6 +15,7 @@ on:
       - "functions/**"
       - "netlify/**"
       - "public/_routes.json"
+      - "public/assets/js/child.js"
       - "netlify.toml"
       - "ops/http-routing/**"
       - ".github/workflows/http-routing-checks.yml"
@@ -31,3 +33,8 @@ jobs:
         with:
           node-version: "22"
       - run: node --experimental-default-type=module --test ops/http-routing/routes.test.mjs
+      - name: Verify Netlify standby build output
+        run: |
+          node netlify/prepare-standby.mjs
+          node -e 'const m=require("./public/standby-release.json"); if(m.release!=="sam-independent-standby-v1" || m.assets!==5 || m.bytes!==579449 || !/^[a-f0-9]{40}$/.test(m.commit)) process.exit(1); console.log(JSON.stringify(m))'
+          test -f public/r2/AI-chat-bot.jpg
