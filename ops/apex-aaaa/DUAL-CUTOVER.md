@@ -1,6 +1,18 @@
 # Dual-provider apex AAAA controller
 
-Optional IPv4 backup extension: see [IPV4-BACKUP.md](IPV4-BACKUP.md). The existing AAAA-only policy below remains valid; the separately gated IPv4 step may manage tagged Cloudflare A additions while always retaining Netlify's fixed A. It uses the same workflow and issue #4. Do not enable it until its independent A-specific deSEC credential and exclusive ownership gates are satisfied.
+The one-minute Python workflow owns the complete deSEC apex AAAA RRset.
+Cloudflare is the source for ordinary apex AAAA. Add an ordinary public IPv6
+address at the apex as DNS-only with TTL 900 and a blank or custom comment.
+The exact comment `SAM managed apex IPv6 backup` identifies controller-managed
+rows. Existing managed rows must receive that comment before cutover, with the
+address, TTL and proxy mode preserved.
+
+The Cloudflare Worker stays paused for apex AAAA writes. On its own minute cron,
+it uses the existing Cloudflare zone read and a deSEC GET on a changed ordinary
+list. It saves its notification state under
+`checkpoint:ordinary-apex-aaaa:v1:sevenangelsmassage.com.` and sends ordinary changes
+to Telegram. Managed status and changes continue to use Google Chat.
+The independent apex A path is described in [IPV4-BACKUP.md](IPV4-BACKUP.md).
 
 The existing GitHub workflow and GAS dispatch remain unchanged unless repository variable
 `APEX_AAAA_DUAL_MODE=enabled` is explicitly set. A separate `dual_preview` workflow input
@@ -12,9 +24,9 @@ is read-only and does not send Chat messages. Never enable live dual mode before
   Cloudflare's DNS Edit scope is zone-wide; the Python controller enforces its narrower exact apex AAAA scope.
 - Preserve `DESEC_APEX_AAAA_TOKEN` and its record-level write restriction.
 - Keep `PAUSE_APEX_AAAA_SYNC=true` in the Cloudflare Worker; no other writer may manage either apex AAAA.
-- Verify Cloudflare authoritative DNS-only apex A `75.2.60.5`, TTL 900, and the dedicated
-  `cloudflare.sevenangelsmassage.com` proxied CNAME to `public.r2.dev`. The controller never
-  edits apex A, www, or the dedicated source. The separate opt-in IPv4 step may manage only approved CF A additions; the AAAA config guard accepts only explicitly tagged CF backup A records. The public www proxy is a separate website-routing decision.
+- Verify the dedicated `cloudflare.sevenangelsmassage.com` proxied CNAME to
+  `public.r2.dev`, and mark the existing managed apex AAAA rows before allowing
+  ordinary AAAA. The controller edits only tagged apex AAAA rows at Cloudflare.
 - Coordinate cutover while automatic writes are paused. Confirm both providers' authoritative apex A
   and AAAA values/TTL, direct HTTPS redirect and HSTS, and DNSSEC validation.
 - Only after acceptance checks set `APEX_AAAA_DUAL_MODE=enabled`, resume apply, and observe first live run.
@@ -27,11 +39,11 @@ is read-only and does not send Chat messages. Never enable live dual mode before
   query is used by the dual controller. Neither destination determines source.
 - Normal unchanged source: one observation, compare with the saved confirmed
   source and last independently API-verified destination RRsets (TTL 900).
-  No destination DNS probes, no management API calls, no mandatory sleep.
-  If a destination is unknown or out of date, reconcile just that destination.
+  One Cloudflare apex API read observes ordinary AAAA. The healthy unchanged path
+  skips deSEC management calls and DNS writes. Reconcile unknown or outdated destinations.
 - New or absent source: initial observation plus three confirmations at five
   seconds. Both authorities must agree; require valid zone SOA, validate new
-  IPv6 prefixes. NODATA with valid zone SOA withdraws both destinations.
+  IPv6 prefixes. NODATA with valid zone SOA withdraws managed rows at both destinations.
 - Resolver discovery retries up to three times. If quorum is unavailable, use
   saved, previously directly verified CF nameserver endpoints (maximum 15
   minutes old) plus any newly reported valid endpoints. Four matching rounds of
@@ -43,17 +55,22 @@ is read-only and does not send Chat messages. Never enable live dual mode before
   or a changing endpoint set hold. Pinned addresses are observation-only.
 - Neutral roots A (198.41.0.4) and C (192.33.4.12) are queried only on suspected
   outage; later confirmation rounds probe the roots in parallel with CF.
-  Confirmed CF outage retains CF's configuration and withdraws deSEC AAAA.
+  Confirmed CF outage retains CF's configuration and withdraws managed deSEC AAAA.
+  The deSEC set keeps ordinary values. During a qualifying Cloudflare API outage,
+  a saved ordinary list can be used to preserve them.
   This is operational evidence from one runner, not proof of global outage.
 - The two management APIs execute independently in parallel after a confirmed
-  decision. CF and dS only touch managed apex AAAA; never edit apex A, www or
-  DNSSEC records. API read errors have bounded retry budgets. Ambiguous writes
+  decision. Cloudflare writes are scoped to the tagged rows. deSEC receives the
+  union of ordinary AAAA and allowed managed AAAA. Unknown existing deSEC values
+  hold reconciliation, and a changed ordinary source holds the deSEC write.
+  This controller has no write path for apex A, www or DNSSEC records. API read errors have bounded retry budgets. Ambiguous writes
   are reread first; if already committed, do not repeat; if unchanged baseline,
   retry up to three times; if unknown or concurrent change, hold for a later run.
   Authentication errors and rate limits are not blindly retried.
 - The state artifact apex-aaaa-reconcile-state-v1 stores public DNS data only:
   last confirmed source, separate last successful API-verified provider RRsets,
-  verified Cloudflare endpoints/time, and manual control. Unknown/pending
+  verified Cloudflare endpoints/time, manual control, the ordinary Cloudflare list,
+  and the managed subset last verified at deSEC. Unknown/pending
   provider state is null, an empty list means verified withdrawal. Save only
   state changes or five-minute endpoint refresh. Invalidate all trusted prior
   state artifacts before a needed management reconciliation, so a failed upload
@@ -66,9 +83,11 @@ is read-only and does not send Chat messages. Never enable live dual mode before
   later reconciliation. Use explicit STOP/START or a coordinated manual audit.
   Before enabling, verify both authorities' actual TTL/RRSIG, HTTPS/HSTS and
   DNSSEC; independent API writes can temporarily produce differing RRsets.
-- STOP: first explicit issue close commands both withdrawals independently;
-  repeated closed runs retain verified empty destinations, retry pending
-  ones, and never restore until issue #4 reopens.
+- STOP: the first explicit issue close withdraws managed AAAA at both providers.
+  Ordinary AAAA continues to mirror on later closed runs. Python deletes the
+  deSEC AAAA RRset only when the combined list is empty.
+- During a managed HOLD, ordinary AAAA can still sync when the last managed
+  deSEC placement was verified.
 - Read-only preview checks both credentials and config after observing the dedicated source.
   It does not write DNS or persistent state, nor send Chat messages.
 - Chat reports the source, per-provider outcomes and resolver quorum transitions.

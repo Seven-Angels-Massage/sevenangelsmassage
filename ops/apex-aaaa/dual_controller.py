@@ -32,6 +32,7 @@ SOURCE_OWNER = dns.name.from_text(SOURCE)
 ZONE_ID = "71c82fe983658e4aea213fc38acfe425"
 CF_URL = f"https://api.cloudflare.com/client/v4/zones/{ZONE_ID}/dns_records"
 MANAGED_A_COMMENT = "SAM managed apex IPv4 backup"
+MANAGED_AAAA_COMMENT = "SAM managed apex IPv6 backup"
 SOURCE_CNAME = "public.r2.dev"
 CF_ATTEMPTS = 4
 ROOTS = ("198.41.0.4", "192.33.4.12")
@@ -101,6 +102,7 @@ class CFRecord:
 class CFState:
     records: tuple[CFRecord, ...]
     ready: bool
+    baseline: tuple[str, ...] = ()
 
     def matches(self, desired):
         return (self.ready and tuple(sorted(r.address for r in self.records)) == desired
@@ -162,16 +164,12 @@ class Cloudflare:
             raise CFError("CF_API_RESPONSE")
         return rows
 
-    def snapshot(self):
-        apex = self.list_name(c.DOMAIN)
-        source_rows = self.list_name(SOURCE)
-        cn = [r for r in source_rows if r.get("type") in {"A", "AAAA", "CNAME"}]
-        ready = (len(cn) == 1 and cn[0].get("type") == "CNAME"
-                 and cn[0].get("content") == SOURCE_CNAME and cn[0].get("proxied") is True)
+    def apex_snapshot(self):
+        apex = [row for row in self.list_name(c.DOMAIN) if row.get("type") == "AAAA"]
         records = []
+        baseline = []
+        ids = set()
         for row in apex:
-            if row.get("type") != "AAAA":
-                continue
             identifier, ttl, proxied = row.get("id"), row.get("ttl"), row.get("proxied")
             if (not isinstance(identifier, str) or not re.fullmatch(r"[0-9a-f]{32}", identifier)
                     or type(ttl) is not int or not 1 <= ttl <= 86400 or type(proxied) is not bool):
@@ -180,10 +178,24 @@ class Cloudflare:
                 address = c.ipv6_records([row.get("content")])[0]
             except (c.ControllerError, IndexError) as exc:
                 raise CFError("CF_API_RESPONSE") from exc
-            records.append(CFRecord(identifier, address, ttl, proxied))
-        if len(records) > 32 or len({r.id for r in records}) != len(records):
+            ids.add(identifier)
+            if row.get("comment") == MANAGED_AAAA_COMMENT:
+                records.append(CFRecord(identifier, address, ttl, proxied))
+            else:
+                if ttl != TTL or proxied:
+                    raise CFError("CF_CONFIG_GUARD")
+                baseline.append(address)
+        values = [r.address for r in records] + baseline
+        if len(apex) > 32 or len(ids) != len(apex) or len(set(values)) != len(values):
             raise CFError("CF_API_RESPONSE")
-        return CFState(tuple(sorted(records, key=lambda r: r.id)), ready)
+        return CFState(tuple(sorted(records, key=lambda r: r.id)), True, tuple(sorted(baseline)))
+
+    def snapshot(self):
+        apex = self.apex_snapshot()
+        cn = [r for r in self.list_name(SOURCE) if r.get("type") in {"A", "AAAA", "CNAME"}]
+        ready = (len(cn) == 1 and cn[0].get("type") == "CNAME"
+                 and cn[0].get("content") == SOURCE_CNAME and cn[0].get("proxied") is True)
+        return CFState(apex.records, ready, apex.baseline)
 
     def replace(self, initial, desired, *, guard=None):
         """Read again before the batch; never use arbitrary IDs or modify A/www/source."""
@@ -193,6 +205,8 @@ class Cloudflare:
             raise CFError("CF_CONCURRENT_CHANGE")
         if not current.ready:
             raise CFError("CF_CONFIG_GUARD")
+        if set(desired) & set(current.baseline):
+            raise CFError("CF_SCOPE_GUARD")
         if current.matches(desired):
             return False
         remaining = set(desired)
@@ -207,7 +221,7 @@ class Cloudflare:
                                     "content": row.address, "ttl": TTL, "proxied": False})
         for address in sorted(remaining):
             posts.append({"type": "AAAA", "name": c.DOMAIN, "content": address,
-                          "ttl": TTL, "proxied": False})
+                          "ttl": TTL, "proxied": False, "comment": MANAGED_AAAA_COMMENT})
         # The batch is constructed solely from the fresh validated apex AAAA read.
         if guard is not None and not guard():
             raise CFError("CF_CONCURRENT_CHANGE")
@@ -216,7 +230,7 @@ class Cloudflare:
             after = self.snapshot()
         except c.ControllerError as exc:
             raise CFError("CF_API_WRITE_VERIFY", uncertain=True) from exc
-        if not after.matches(desired):
+        if after.baseline != current.baseline or not after.matches(desired):
             raise CFError("CF_API_WRITE_VERIFY", uncertain=True)
         return True
 
@@ -522,13 +536,48 @@ def run(apply=False, environ=None, *, maintenance_only=False, maintenance_reader
         return finish(action, desired, reason, cf, ds, save_state=False)
     if state_error:
         return finish("hold", (), "DUAL_STATE_HOLD", *retained, save_state=False)
+    cf_down = reason == "DUAL_DNS_DOWN"
+    if cf_api is None:
+        return finish(action, desired, reason, status("CF_API_MISSING"), retained[1])
+    try:
+        apex = cf_api.apex_snapshot()
+        baseline = apex.baseline
+    except CFError as exc:
+        unavailable = exc.code in {"CF_API_TRANSPORT", "CF_API_HTTP_500", "CF_API_HTTP_502",
+                                   "CF_API_HTTP_503", "CF_API_HTTP_504"}
+        if not (cf_down and unavailable and state["baseline"] is not None):
+            return finish(action, desired, reason, cf_error(exc), retained[1])
+        apex = None
+        baseline = tuple(state["baseline"])
+
+    previous_baseline = state["baseline"]
+    previous_managed = state["desec_managed"]
+    # Before the first composition, confirm that legacy managed rows were marked.
+    if previous_baseline is None and set(baseline) & set(state["providers"]["cloudflare"] or ()):
+        return finish("hold", (), "DUAL_AAAA_OWNERSHIP_HOLD", *retained, save_state=False)
+    state["baseline"] = list(baseline)
+    result["ordinary_addresses"] = list(baseline)
     if action == "hold":
-        return finish(action, desired, reason, *retained)
+        if previous_managed is None or state["providers"]["desec"] is None:
+            return finish(action, desired, reason, *retained)
+        managed = tuple(previous_managed)
+    else:
+        managed = desired
+    managed = tuple(address for address in managed if address not in baseline)
+    if action == "sync":
+        result["ordinary_covers_managed_source"] = bool(desired) and not managed
+    target = c.ipv6_records(sorted({*baseline, *managed}))
+    result["desec_target"] = list(target)
+    tagged = {row.address for row in apex.records} if apex is not None else set()
+    known_managed = tagged | set(previous_managed or ())
+    known_desec = {*known_managed, *baseline, *(previous_baseline or ()), *managed,
+                   *state["known_desec"], *(state["providers"]["desec"] or ())}
     force_stop = closed and (maintenance_only or state["control"] != "closed")
     state["control"] = maintenance.state
-    desired_list = list(desired)
-    need_cf = reason != "DUAL_DNS_DOWN" and (force_stop or state["providers"]["cloudflare"] != desired_list)
-    need_ds = force_stop or state["providers"]["desec"] != desired_list
+    managed_list = list(managed)
+    need_cf = action != "hold" and not cf_down and (
+        force_stop or state["providers"]["cloudflare"] != managed_list or not apex.matches(managed))
+    need_ds = force_stop or state["providers"]["desec"] != list(target)
     if need_cf or need_ds:
         if invalidate is None:
             return finish("hold", (), "DUAL_STATE_HOLD", *retained, save_state=False)
@@ -549,15 +598,17 @@ def run(apply=False, environ=None, *, maintenance_only=False, maintenance_reader
         return c.checked_maintenance(reader).state == maintenance.state
 
     def reconcile_cf():
-        if reason == "DUAL_DNS_DOWN":
+        if cf_down:
             return status("CF_RETAINED_DNS_DOWN")
+        if action == "hold":
+            return retained[0]
         if not need_cf:
             return status("CF_VERIFIED", verified=True, verification="CHECKPOINT")
         initial, provider = read_cf(cf_api)
         if provider["code"] != "CF_READY":
             return provider
         try:
-            changed = safe_cf_replace(cf_api, initial, desired, guard)
+            changed = safe_cf_replace(cf_api, initial, managed, guard)
             return status("CF_VERIFIED", verified=True, changed=changed, action=action, verification="API")
         except c.ControllerError as exc:
             return cf_error(exc)
@@ -566,13 +617,30 @@ def run(apply=False, environ=None, *, maintenance_only=False, maintenance_reader
         if not need_ds:
             return status("DESEC_VERIFIED", verified=True, verification="CHECKPOINT")
         initial, provider = read_ds(ds_api)
-        if provider["code"] != "DESEC_READY" and not (action == "withdraw" and provider["code"] == "DESEC_TTL_BLOCKED"):
+        if provider["code"] != "DESEC_READY" and not (not target and provider["code"] == "DESEC_TTL_BLOCKED"):
             return provider
         try:
-            outcome = safe_ds_reconcile(ds_api, initial, c.Decision(action, desired, reason), maintenance, reader)
+            current = set(initial.records) if initial else set()
+            if not current <= known_desec:
+                return status("DESEC_AAAA_UNMANAGED_ADDRESSES")
+            state["known_desec"] = sorted(current | set(target))
+            def checked_write_control():
+                latest = c.checked_maintenance(reader)
+                if latest.state == maintenance.state and apex is not None and cf_api.apex_snapshot().baseline != baseline:
+                    return c.MaintenanceState("unknown", "Ordinary Cloudflare apex AAAA changed")
+                return latest
+
+            # The managed action can HOLD or withdraw while ordinary addresses are reconciled.
+            write_action = "withdraw" if closed or not target else "sync"
+            outcome = safe_ds_reconcile(ds_api, initial, c.Decision(write_action, target, reason),
+                                        maintenance, checked_write_control, target_records=target)
             if not outcome.get("api_verified"):
                 return status("DESEC_RETAINED")
-            return status("DESEC_VERIFIED", verified=True, changed=outcome["changed"], action=action, verification="API")
+            managed_changed = (set(managed) - current or current & (known_managed - set(managed) - set(baseline))
+                               or (managed and initial is not None and initial.ttl != TTL))
+            return status("DESEC_VERIFIED", verified=True,
+                          changed=bool(outcome["changed"] and managed_changed and action != "hold"),
+                          action=action if action != "hold" else None, verification="API")
         except c.ControllerError as exc:
             return ds_error(exc)
 
@@ -580,10 +648,13 @@ def run(apply=False, environ=None, *, maintenance_only=False, maintenance_reader
         cf_job = pool.submit(reconcile_cf)
         ds_job = pool.submit(reconcile_ds)
         cf, ds = cf_job.result(), ds_job.result()
-    for name, provider in (("cloudflare", cf), ("desec", ds)):
-        if provider["verified"]:
-            state["providers"][name] = desired_list.copy()
-    return finish(action, desired, reason, cf, ds)
+    if cf["verified"]:
+        state["providers"]["cloudflare"] = managed_list
+    if ds["verified"]:
+        state["providers"]["desec"] = list(target)
+        state["desec_managed"] = managed_list
+        state["known_desec"] = list(target)
+    return finish(action, managed if action == "sync" else desired, reason, cf, ds)
 
 
 def safe_cf_replace(api, initial, desired, guard, sleep=time.sleep):
@@ -630,11 +701,11 @@ def retry_desec_change(operation, api, initial, records, guard, sleep=time.sleep
     raise c.ApiError("deSEC API retry budget exhausted", uncertain=True)
 
 
-def safe_ds_reconcile(api, initial, decision, maintenance, reader, sleep=time.sleep):
+def safe_ds_reconcile(api, initial, decision, maintenance, reader, sleep=time.sleep, *, target_records=None):
     return retry_desec_change(
         lambda: c.reconcile(api, initial, decision, TTL, True,
-                            maintenance=maintenance, maintenance_reader=reader),
-        api, initial, decision.records,
+                            maintenance=maintenance, maintenance_reader=reader, target_records=target_records),
+        api, initial, decision.records if target_records is None else target_records,
         lambda: c.checked_maintenance(reader).state == maintenance.state, sleep)
 
 

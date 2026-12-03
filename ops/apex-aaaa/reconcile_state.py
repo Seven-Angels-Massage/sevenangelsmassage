@@ -21,7 +21,8 @@ def empty():
     return {"version": 1, "repository": n.REPOSITORY, "domain": c.DOMAIN,
             "workflow_id": n.WORKFLOW_ID, "ttl": TTL, "source_owner": SOURCE_NAME, "source": None,
             "providers": {"cloudflare": None, "desec": None}, "control": "unknown",
-            "endpoints": None, "endpoints_verified_at": None}
+            "endpoints": None, "endpoints_verified_at": None,
+            "baseline": None, "desec_managed": None, "known_desec": []}
 
 
 def normalize_endpoints(values):
@@ -48,17 +49,32 @@ def validate(saved):
     # Existing v1 checkpoints have no owner field: they came from the old www source.
     # Validate their original fields, retain verified destinations and endpoint discovery,
     # but clear the source so the new owner requires all four direct observations.
-    legacy = isinstance(saved, dict) and set(saved) == set(template) - {"source_owner"}
-    if (not isinstance(saved, dict) or (not legacy and set(saved) != set(template))
+    ordinary_fields = {"baseline", "desec_managed", "known_desec"}
+    legacy = isinstance(saved, dict) and "source_owner" not in saved
+    if legacy:
+        saved = {**saved, "source_owner": SOURCE_NAME, "source": None}
+    if isinstance(saved, dict) and set(saved) == set(template) - ordinary_fields:
+        managed = saved.get("providers")
+        managed = managed.get("desec") if isinstance(managed, dict) else None
+        saved = {**saved, "baseline": None, "desec_managed": managed, "known_desec": []}
+    if (not isinstance(saved, dict) or set(saved) != set(template)
             or any(saved[k] != template[k] for k in ("version", "repository", "domain", "workflow_id", "ttl"))
-            or (not legacy and saved["source_owner"] != SOURCE_NAME)
+            or saved["source_owner"] != SOURCE_NAME
             or type(saved["version"]) is not int or type(saved["ttl"]) is not int
             or saved["control"] not in ("open", "closed", "unknown")
             or not isinstance(saved["providers"], dict) or set(saved["providers"]) != {"cloudflare", "desec"}):
         raise n.NotificationError("Invalid reconciliation checkpoint")
-    for records in [saved["source"], *saved["providers"].values()]:
+    for records in [saved["source"], *saved["providers"].values(), saved["baseline"], saved["desec_managed"]]:
         if records is not None and (not isinstance(records, list) or n.canonical_records(records) != records):
             raise n.NotificationError("Invalid reconciliation IPv6 set")
+    known = saved["known_desec"]
+    if (not isinstance(known, list) or len(known) > 64
+            or any(not isinstance(ip, str) or n.canonical_records([ip]) != [ip] for ip in known)
+            or sorted(set(known)) != known):
+        raise n.NotificationError("Invalid known deSEC IPv6 history")
+    if saved["providers"]["desec"] is not None and (
+            saved["desec_managed"] is None or not set(saved["desec_managed"]) <= set(saved["providers"]["desec"])):
+        raise n.NotificationError("Invalid managed deSEC IPv6 checkpoint")
     if saved["endpoints"] is None:
         if saved["endpoints_verified_at"] is not None:
             raise n.NotificationError("Invalid reconciliation endpoint timestamp")
@@ -66,8 +82,6 @@ def validate(saved):
         if normalize_endpoints(saved["endpoints"]) != saved["endpoints"]:
             raise n.NotificationError("Invalid reconciliation endpoint set")
         n.parsed_time(saved["endpoints_verified_at"])
-    if legacy:
-        saved = {**saved, "source_owner": SOURCE_NAME, "source": None}
     return saved
 
 
