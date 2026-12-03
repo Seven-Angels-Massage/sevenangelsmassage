@@ -81,3 +81,23 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: python ops/dnssec-monitor/monitor.py --prune
+      - name: Send DNSSEC key monitor heartbeat
+        if: >-
+          ${{ always() && !cancelled() &&
+              (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') &&
+              steps.check.outputs.check_completed == 'true' &&
+              (steps.check.outputs.persist_state != 'true' || steps.state.outcome == 'success') }}
+        continue-on-error: true
+        timeout-minutes: 1
+        env:
+          HEARTBEAT_URL: ${{ secrets.HETRIX_DNSSEC_KEYS_HEARTBEAT_URL }}
+        shell: bash
+        run: |
+          if [[ "$HEARTBEAT_URL" != https://sm.hetrixtools.net/* ]]; then
+            echo "::warning::HetrixTools DNSSEC heartbeat URL is missing or invalid."
+          elif status=$(curl --silent --fail --proto '=https' --connect-timeout 2 --max-time 5 \
+              --output /dev/null --write-out '%{http_code}' -- "$HEARTBEAT_URL") && [[ "$status" == 2[0-9][0-9] ]]; then
+            echo "HetrixTools DNSSEC key monitor heartbeat accepted."
+          else
+            echo "::warning::HetrixTools did not accept the DNSSEC key monitor heartbeat."
+          fi
