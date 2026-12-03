@@ -29,7 +29,8 @@ class StateTests(unittest.TestCase):
 
     def test_legacy_source_owner_migrates_without_losing_destinations(self):
         old = m.empty()
-        old.pop("source_owner")
+        for key in ("source_owner", "baseline", "desec_managed", "known_desec"):
+            old.pop(key)
         values = ["2606:4700:3034::6815:4157"]
         old["source"] = values[:]
         old["providers"] = {"cloudflare": values[:], "desec": values[:]}
@@ -37,6 +38,7 @@ class StateTests(unittest.TestCase):
         self.assertIsNone(migrated["source"])
         self.assertEqual(migrated["source_owner"], "cloudflare." + c.DOMAIN)
         self.assertEqual(migrated["providers"], old["providers"])
+        self.assertEqual(migrated["desec_managed"], values)
         bad = {**migrated, "source_owner": "untrusted.example"}
         with self.assertRaises(n.NotificationError):
             m.validate(bad)

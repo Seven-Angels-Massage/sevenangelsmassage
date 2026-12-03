@@ -87,6 +87,7 @@ DUAL_REASONS = {
     "DUAL_DNS_INCONCLUSIVE": "Authoritative observations were inconclusive; reconciliation held",
     "DUAL_PREFIX_HOLD": "Cloudflare IPv6 prefix validation failed; publication held",
     "DUAL_CONTROL_HOLD": "Maintenance or ownership guard did not permit reconciliation",
+    "DUAL_AAAA_OWNERSHIP_HOLD": "Legacy managed apex AAAA rows still require the managed comment",
     "DUAL_INTERNAL_ERROR": "Controller execution failed; inspect the linked run",
     "A_HTTPS_HOLD": "Cloudflare IPv4 candidate failed direct HTTPS or redirect verification",
     "A_CREDENTIALS_MISSING": "Apex A reconciliation credentials unavailable",
@@ -96,7 +97,7 @@ PROVIDER_REASONS = {
     "CF_VERIFIED": "Destination state verified",
     "CF_RETAINED": "Retained; no write authorized",
     "CF_RETAINED_DNS_DOWN": "Existing Cloudflare configuration retained during authoritative DNS outage",
-    "CF_CONFIG_GUARD": "Apex A must be DNS-only TTL 900 and cloudflare must remain the proxied public.r2.dev CNAME",
+    "CF_CONFIG_GUARD": "Check the apex DNS-only and TTL settings and the proxied public.r2.dev source CNAME",
     "CF_CONCURRENT_CHANGE": "Apex records changed during sampling; held",
     "CF_PUBLICATION_PENDING": "API state verified, but authoritative apex AAAA/TTL publication not yet confirmed",
     "CF_API_MISSING": "Cloudflare token unavailable",
@@ -114,6 +115,7 @@ PROVIDER_REASONS = {
     "DESEC_TTL_BLOCKED": "deSEC minimum TTL exceeds 900; publication held",
     "DESEC_UNCONFIRMED": "deSEC state unconfirmed",
     "DESEC_A_UNMANAGED_ADDRESSES": "deSEC apex A has unexpected addresses; reconciliation held",
+    "DESEC_AAAA_UNMANAGED_ADDRESSES": "deSEC apex AAAA has unexpected addresses; reconciliation held",
     "DESEC_A_CONFIG_GUARD": "deSEC returned an unexpected apex A record set",
     "DESEC_A_CONCURRENT_CHANGE": "deSEC apex A changed during verification; held",
     "DESEC_A_CONTROL_HOLD": "START/STOP or the ordinary A source changed during verification; held",
@@ -295,7 +297,8 @@ def classify_dual(result, outcome, state, decision):
                 and state["control"] == "open"):
             rrtype = state.get("rrtype", "AAAA")
             records = canonical_records(decision.get("records"), rrtype)
-            if (not records and rrtype == "AAAA") or result.get("target_ttl") != 900:
+            if (not records and rrtype == "AAAA" and result.get("ordinary_covers_managed_source") is not True
+                    or result.get("target_ttl") != 900):
                 raise NotificationError("Invalid dual-provider verified records")
             state.update(status="ACTIVE", records=records, ttl=900, verified=True)
         elif (action == "withdraw" and ds_ok and confirmed
@@ -623,7 +626,8 @@ def validate_state_item(state):
     if state["verified"] != verified or (not verified and (state["records"] or state["ttl"] is not None)):
         raise NotificationError("Invalid saved notification state")
     if state["status"] == "ACTIVE" and (
-            (not state["records"] and state.get("rrtype") != "A") or state["ttl"] is None or state["control"] != "open"):
+            (not state["records"] and state.get("rrtype") != "A" and state["reason"] != "DUAL_SYNC")
+            or state["ttl"] is None or state["control"] != "open"):
         raise NotificationError("Invalid saved notification state")
     if state["status"] in {"STOPPED", "AUTO_WITHDRAWN"} and (state["records"] or state["ttl"] is not None):
         raise NotificationError("Invalid saved notification state")

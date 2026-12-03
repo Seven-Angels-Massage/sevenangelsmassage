@@ -532,7 +532,8 @@ def matches(snapshot: Snapshot | None, records: tuple[str, ...], ttl: int) -> bo
 
 def reconcile(api: DeSEC | None, initial: Snapshot | None, decision: Decision,
               ttl: int | None, apply: bool, *, maintenance: MaintenanceState | None = None,
-              maintenance_reader: Callable[[], MaintenanceState] | None = None) -> dict:
+              maintenance_reader: Callable[[], MaintenanceState] | None = None,
+              target_records: tuple[str, ...] | None = None) -> dict:
     result = {"decision": asdict(decision), "mode": "apply" if apply else "observe",
               "target_ttl": ttl, "changed": False, "api_verified": False,
               "initial_api_state": asdict(initial) if initial else None,
@@ -547,7 +548,7 @@ def reconcile(api: DeSEC | None, initial: Snapshot | None, decision: Decision,
         result.update(result="held: maintenance state does not permit this decision",
                       decision=asdict(Decision("hold", reason="Verified maintenance state required")))
         return result
-    records = decision.records if decision.action == "sync" else ()
+    records = (decision.records if decision.action == "sync" else ()) if target_records is None else target_records
     if not apply:
         result["result"] = "would change" if api is None or not matches(initial, records, ttl) else "already matches"
         return result
