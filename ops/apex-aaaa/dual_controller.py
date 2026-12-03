@@ -31,7 +31,6 @@ SOURCE = memory.SOURCE_NAME
 SOURCE_OWNER = dns.name.from_text(SOURCE)
 ZONE_ID = "71c82fe983658e4aea213fc38acfe425"
 CF_URL = f"https://api.cloudflare.com/client/v4/zones/{ZONE_ID}/dns_records"
-APEX_A = "75.2.60.5"
 MANAGED_A_COMMENT = "SAM managed apex IPv4 backup"
 SOURCE_CNAME = "public.r2.dev"
 CF_ATTEMPTS = 4
@@ -72,10 +71,8 @@ def apex_ipv4_records(values, limit=65):
 
 
 def apex_a_ready(rows):
-    """Require Netlify and DNS-only records, distinguishing backups by their tag."""
-    fixed = [r for r in rows if r.get("content") == APEX_A]
-    if (len(fixed) != 1 or fixed[0].get("comment") == MANAGED_A_COMMENT
-            or any(r.get("proxied") is not False or r.get("ttl") != TTL for r in rows)):
+    """Allow an empty apex or DNS-only A records, with managed addresses tagged."""
+    if any(r.get("proxied") is not False or r.get("ttl") != TTL for r in rows):
         return False
     managed = [r.get("content") for r in rows if r.get("comment") == MANAGED_A_COMMENT]
     try:
@@ -168,9 +165,8 @@ class Cloudflare:
     def snapshot(self):
         apex = self.list_name(c.DOMAIN)
         source_rows = self.list_name(SOURCE)
-        a = [r for r in apex if r.get("type") == "A"]
         cn = [r for r in source_rows if r.get("type") in {"A", "AAAA", "CNAME"}]
-        ready = (apex_a_ready(a) and len(cn) == 1 and cn[0].get("type") == "CNAME"
+        ready = (len(cn) == 1 and cn[0].get("type") == "CNAME"
                  and cn[0].get("content") == SOURCE_CNAME and cn[0].get("proxied") is True)
         records = []
         for row in apex:
@@ -256,7 +252,14 @@ def probe(address, owner, rrtype="AAAA"):
             return c.Probe("healthy", records), ttl_ok
         soa = [rr for rr in response.authority if rr.name == c.OWNER and rr.rdtype == dns.rdatatype.SOA]
         if not rrsets and not response.answer and len(soa) == 1 and len(soa[0]) == 1:
-            return c.Probe("nodata", detail="Authoritative NOERROR/NODATA with zone SOA"), False
+            signed_denial = False
+            if rrtype == "A" and owner == c.OWNER:
+                proofs = {(rr.name, rr.rdtype) for rr in response.authority
+                          if rr.rdtype in (dns.rdatatype.NSEC, dns.rdatatype.NSEC3)}
+                signed_denial = any(
+                    (rr.name, sig.type_covered) in proofs
+                    for rr in response.authority if rr.rdtype == dns.rdatatype.RRSIG for sig in rr)
+            return c.Probe("nodata", detail="Authoritative NOERROR/NODATA with zone SOA"), signed_denial
         return c.Probe("unknown", detail="Incomplete or unexpected answer"), False
     except (dns.exception.Timeout, OSError):
         return c.Probe("down", detail="No authoritative reply over UDP or TCP"), False
@@ -408,6 +411,66 @@ def read_ds(api):
         return None, ds_error(exc)
 
 
+def validate_aaaa_candidate(addresses):
+    try:
+        c.validate_publish(addresses, c.fetch_cf_ipv6_ranges())
+    except c.ControllerError:
+        return "DUAL_PREFIX_HOLD"
+    return None
+
+
+def observe_managed_source(state, now, result, *, rrtype="AAAA",
+                           validate_candidate=validate_aaaa_candidate, sleep=None):
+    """Use the same quorum, fast path and outage evidence for both families."""
+    sleep = sleep or time.sleep
+    diag = result.setdefault("bootstrap_diagnostics", {})
+    previous = memory.recent_endpoints(state, now)
+    fallback_samples, fallback_endpoints = [], None
+    for attempt in range(c.ROUNDS):
+        if attempt:
+            sleep(c.ROUND_INTERVAL)
+        endpoints, trusted = c.discover(diag, include_desec=False)
+        if trusted:
+            break
+        if previous is not None:
+            candidate = fallback_candidates(previous, diag)
+            if candidate is None:
+                fallback_samples, fallback_endpoints = [], None
+            else:
+                if candidate != fallback_endpoints:
+                    fallback_samples = []
+                    fallback_endpoints = candidate
+                fallback_samples.append(sample(candidate, rrtype=rrtype,
+                    suspected=bool(fallback_samples and fallback_samples[-1].all_cf_down)))
+                previous = candidate
+    result.update(discovery_attempts=attempt + 1, trusted_bootstrap=trusted, fast_path=False)
+    if not trusted:
+        samples = fallback_samples or [sample(endpoints, rrtype=rrtype)]
+        result["recent_fallback_used"] = len(fallback_samples) == c.ROUNDS
+        action, desired, reason = decide(samples, False, result["recent_fallback_used"])
+    else:
+        samples = [sample(endpoints, rrtype=rrtype)]
+        source = common_records(samples)
+        fast = bool(source) and samples[0].cf_soa_ok and state["source"] == list(source)
+        result["fast_path"] = fast
+        if fast:
+            action, desired, reason = "sync", source, "DUAL_SYNC"
+        else:
+            for _ in range(c.ROUNDS - 1):
+                sleep(c.ROUND_INTERVAL)
+                samples.append(sample(endpoints, rrtype=rrtype, suspected=samples[-1].all_cf_down))
+            action, desired, reason = decide(samples, True)
+            if action == "sync":
+                validation_error = validate_candidate(desired)
+                if validation_error:
+                    action, desired, reason = "hold", (), validation_error
+        if action == "sync" or reason == "DUAL_SOURCE_NODATA":
+            memory.remember_endpoints(state, endpoints, now)
+            state["source"] = list(desired)
+    result["rounds"] = [asdict(observation) for observation in samples]
+    return action, desired, reason
+
+
 def run(apply=False, environ=None, *, maintenance_only=False, maintenance_reader=None,
         cf_api=None, ds_api=None, saved=None, invalidate=None, now=None, state_error=False):
     env = os.environ if environ is None else environ
@@ -444,63 +507,12 @@ def run(apply=False, environ=None, *, maintenance_only=False, maintenance_reader
     cf_token, ds_token = env.get("CLOUDFLARE_APEX_AAAA_TOKEN", ""), env.get("DESEC_APEX_AAAA_TOKEN", "")
     cf_api = cf_api or (Cloudflare(cf_token) if cf_token else None)
     ds_api = ds_api or (c.DeSEC(ds_token, read_attempts=4) if ds_token else None)
-    diag = result["bootstrap_diagnostics"]
     closed = maintenance.state == "closed"
-    samples, endpoints, trusted = [], {}, False
     if closed:
         action, desired, reason = "withdraw", (), "DUAL_STOP"
+        result["fast_path"] = False
     else:
-        previous = memory.recent_endpoints(state, now)
-        fallback_samples, fallback_endpoints = [], None
-        # When quorum fails, sample recent verified endpoints during each
-        # discovery retry. Only four observations of the same complete candidate
-        # set can authorize outage withdrawal without fresh quorum.
-        for attempt in range(c.ROUNDS):
-            if attempt:
-                time.sleep(c.ROUND_INTERVAL)
-            endpoints, trusted = c.discover(diag, include_desec=False)
-            if trusted:
-                break
-            if previous is not None:
-                candidate = fallback_candidates(previous, diag)
-                if candidate is None:
-                    fallback_samples, fallback_endpoints = [], None
-                else:
-                    if candidate != fallback_endpoints:
-                        fallback_samples = []
-                        fallback_endpoints = candidate
-                    fallback_samples.append(sample(candidate, suspected=bool(fallback_samples and fallback_samples[-1].all_cf_down)))
-                    previous = candidate
-        result["discovery_attempts"] = attempt + 1
-        result["trusted_bootstrap"] = trusted
-        if not trusted:
-            samples = fallback_samples or [sample(endpoints)]
-            result["recent_fallback_used"] = len(fallback_samples) == c.ROUNDS
-            action, desired, reason = decide(samples, False, len(fallback_samples) == c.ROUNDS)
-        else:
-            samples = [sample(endpoints)]
-            source = common_records(samples)
-            # A known, previously confirmed source needs no 15-second delay.
-            # Pending provider work uses the same fresh source and no other DNS.
-            fast = bool(source) and samples[0].cf_soa_ok and state["source"] == list(source)
-            result["fast_path"] = fast
-            if fast:
-                action, desired, reason = "sync", source, "DUAL_SYNC"
-            else:
-                for _ in range(c.ROUNDS - 1):
-                    time.sleep(c.ROUND_INTERVAL)
-                    samples.append(sample(endpoints, suspected=samples[-1].all_cf_down))
-                action, desired, reason = decide(samples, True)
-            if action == "sync" and not fast:
-                try:
-                    c.validate_publish(desired, c.fetch_cf_ipv6_ranges())
-                except c.ControllerError:
-                    action, desired, reason = "hold", (), "DUAL_PREFIX_HOLD"
-            if action == "sync" or reason == "DUAL_SOURCE_NODATA":
-                memory.remember_endpoints(state, endpoints, now)
-                state["source"] = list(desired)
-    result.setdefault("fast_path", False)
-    result.update(rounds=[asdict(s) for s in samples])
+        action, desired, reason = observe_managed_source(state, now, result)
     if not apply:
         # Explicit read-only preview validates both credentials/configurations.
         with ThreadPoolExecutor(max_workers=2) as pool:
@@ -598,11 +610,11 @@ def safe_cf_replace(api, initial, desired, guard, sleep=time.sleep):
     raise CFError("CF_API_WRITE_UNCERTAIN", uncertain=True)
 
 
-def safe_ds_reconcile(api, initial, decision, maintenance, reader, sleep=time.sleep):
+def retry_desec_change(operation, api, initial, records, guard, sleep=time.sleep):
+    """On an ambiguous result, verify first and retry only a still-current write."""
     for attempt in range(CF_ATTEMPTS):
         try:
-            return c.reconcile(api, initial, decision, TTL, True,
-                               maintenance=maintenance, maintenance_reader=reader)
+            return operation()
         except c.ApiError as exc:
             if not exc.uncertain:
                 raise
@@ -610,14 +622,20 @@ def safe_ds_reconcile(api, initial, decision, maintenance, reader, sleep=time.sl
                 current = api.snapshot()
             except c.ControllerError:
                 raise exc
-            if c.matches(current, decision.records, TTL):
+            if c.matches(current, records, TTL):
                 return {"api_verified": True, "changed": True}
-            if current != initial or attempt + 1 == CF_ATTEMPTS:
-                raise exc
-            if c.checked_maintenance(reader).state != maintenance.state:
+            if current != initial or attempt + 1 == CF_ATTEMPTS or not guard():
                 raise exc
             sleep(1)
     raise c.ApiError("deSEC API retry budget exhausted", uncertain=True)
+
+
+def safe_ds_reconcile(api, initial, decision, maintenance, reader, sleep=time.sleep):
+    return retry_desec_change(
+        lambda: c.reconcile(api, initial, decision, TTL, True,
+                            maintenance=maintenance, maintenance_reader=reader),
+        api, initial, decision.records,
+        lambda: c.checked_maintenance(reader).state == maintenance.state, sleep)
 
 
 def main(argv=None):
