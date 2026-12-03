@@ -28,13 +28,15 @@ TTL = d.TTL
 COMMENT = d.MANAGED_A_COMMENT
 
 def empty():
-    return {"version":1,"source":None,"providers":{"cloudflare":None,"desec":None},
+    return {"version":1,"source_owner":d.SOURCE,"source":None,"providers":{"cloudflare":None,"desec":None},
             "control":"unknown","endpoints":None,"endpoints_verified_at":None,
             "alert":None,"pending":[],"saved_at":None,
             "baseline":None,"known_desec":[],"publication_verified":False,
             "desec_managed":None}
 
 def validate(v):
+    if isinstance(v, dict) and "source_owner" not in v:
+        v = {**v, "source_owner": n.LEGACY_MANAGED_SOURCE}
     legacy_fields = {"baseline", "known_desec", "publication_verified", "desec_managed"}
     if isinstance(v, dict) and set(v) == set(empty()) - legacy_fields:
         # The first controller stored only the managed addresses for deSEC.
@@ -52,7 +54,8 @@ def validate(v):
                  "desec_managed": None}
     elif isinstance(v, dict) and set(v) == set(empty()) - {"desec_managed"}:
         v = {**v, "desec_managed": None}
-    if not isinstance(v,dict) or set(v)!=set(empty()) or type(v["version"]) is not int or v["version"]!=1:
+    if (not isinstance(v,dict) or set(v)!=set(empty()) or type(v["version"]) is not int or v["version"]!=1
+            or v["source_owner"] not in (d.SOURCE, n.LEGACY_MANAGED_SOURCE)):
         raise n.NotificationError("Invalid IPv4 checkpoint")
     if v["control"] not in ("open","closed","unknown") or not isinstance(v["providers"],dict) or set(v["providers"])!={"cloudflare","desec"}:
         raise n.NotificationError("Invalid IPv4 checkpoint")
@@ -77,6 +80,8 @@ def validate(v):
         raise n.NotificationError("Invalid IPv4 alert checkpoint")
     if not isinstance(v["pending"],list) or len(v["pending"])>8 or any(not isinstance(x,str) or not 1<=len(x)<=8000 for x in v["pending"]):
         raise n.NotificationError("Invalid IPv4 notification queue")
+    if v["source_owner"] != d.SOURCE:
+        v = {**v, "source_owner": d.SOURCE, "source": None}
     return v
 
 class Store(m.Store):
@@ -436,7 +441,7 @@ def notification_result(result):
               "A_STATE_INVALIDATION_FAILED": "DUAL_STATE_HOLD"}.get(result["reason"], result["reason"])
     verified = result["status"] in {"ACTIVE", "STOPPED", "AUTO_WITHDRAWN"}
     return {"domain": c.DOMAIN, "rrtype": "A", "subname": "", "dual_provider": True,
-            "mode": result["mode"], "maintenance": {"state": result["control"]},
+            "mode": result["mode"], "source_query": result["source_query"], "maintenance": {"state": result["control"]},
             "target_ttl": TTL, "destinations_verified": verified, "providers": providers,
             "notification_reason": reason, "bootstrap_diagnostics": result.get("bootstrap_diagnostics", {}),
             "decision": {"action": result["action"], "reason": reason, "records": result["backup_addresses"]}}

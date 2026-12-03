@@ -184,13 +184,25 @@ class Tests(unittest.TestCase):
 
     def test_legacy_checkpoint_migrates(self):
         state=a.empty()
-        for key in ("baseline","known_desec","publication_verified","desec_managed"):
+        for key in ("source_owner","baseline","known_desec","publication_verified","desec_managed"):
             del state[key]
+        state["source"] = list(IPS)
         state["providers"]["desec"]=list(IPS)
         migrated=a.validate(state)
+        self.assertEqual(migrated["source_owner"], "www." + c.DOMAIN)
+        self.assertIsNone(migrated["source"])
         self.assertEqual(migrated["providers"]["desec"],sorted([*BASE,*IPS]))
         self.assertIsNone(migrated["baseline"])
         self.assertEqual(migrated["desec_managed"],list(IPS))
+
+    def test_previous_source_keeps_verified_ipv4_destinations(self):
+        _, state, *_ = self.run_case()
+        state.pop("source_owner")
+        state["source"] = list(IPS)
+        migrated = a.validate(state)
+        self.assertIsNone(migrated["source"])
+        self.assertEqual(migrated["providers"], state["providers"])
+        self.assertEqual(migrated["desec_managed"], state["desec_managed"])
 
     def test_delete_netlify_with_managed_backups_and_without_alert(self):
         live, saved, *_ = self.run_case()

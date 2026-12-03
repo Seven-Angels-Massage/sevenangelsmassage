@@ -21,6 +21,9 @@ from zoneinfo import ZoneInfo
 
 REPOSITORY = "Seven-Angels-Massage/sevenangelsmassage"
 DOMAIN = "sevenangelsmassage.com"
+MANAGED_SOURCE = "www." + DOMAIN
+LEGACY_MANAGED_SOURCE = "cloudflare." + DOMAIN
+MANAGED_SOURCE_TARGET = "sevenangelsmassage.pages.dev"
 WORKFLOW_ID = 433965164
 WORKFLOW_PATH = ".github/workflows/apex-aaaa.yml"
 ARTIFACT_NAME = "apex-aaaa-chat-state-v1"
@@ -77,7 +80,7 @@ REASONS["DESEC_API_HTTP_429"] = "deSEC API rate-limited (HTTP 429); no retry in 
 DUAL_REASONS = {
     "DUAL_SYNC": "Desired apex AAAA set obtained exclusively from Cloudflare cloudflare subdomain; see destination verification",
     "DUAL_STOP": "STOP requested; managed apex AAAA withdrawal",
-    "DUAL_SOURCE_NODATA": "Both authorities for cloudflare.sevenangelsmassage.com returned NODATA throughout the confirmation window",
+    "DUAL_SOURCE_NODATA": "Both authorities for {source} returned NODATA throughout the confirmation window",
     "DUAL_DNS_DOWN": "Cloudflare source AAAA and zone SOA unreachable throughout confirmation; independent authoritative root SOA control passed",
     "DUAL_STATE_HOLD": "Persistent reconciliation state unavailable or could not be safely invalidated; no DNS writes authorized",
     "DUAL_STATE_SAVE_FAILED": "DNS operation result shown; reconciliation checkpoint upload failed; next run will reinitialize safely",
@@ -97,7 +100,7 @@ PROVIDER_REASONS = {
     "CF_VERIFIED": "Destination state verified",
     "CF_RETAINED": "Retained; no write authorized",
     "CF_RETAINED_DNS_DOWN": "Existing Cloudflare configuration retained during authoritative DNS outage",
-    "CF_CONFIG_GUARD": "Check the apex DNS-only and TTL settings and the proxied public.r2.dev source CNAME",
+    "CF_CONFIG_GUARD": "Check the apex DNS-only and TTL settings and the proxied {target} source CNAME",
     "CF_CONCURRENT_CHANGE": "Apex records changed during sampling; held",
     "CF_PUBLICATION_PENDING": "API state verified, but authoritative apex AAAA/TTL publication not yet confirmed",
     "CF_API_MISSING": "Cloudflare token unavailable",
@@ -502,6 +505,8 @@ def display_metadata(result, state):
     meta = {"changed": bool(verified_change), "duration_ms": duration,
             "dry_run": isinstance(result, dict) and result.get("mode") == "observe"}
     if "providers" in state:
+        if result.get("source_query") == MANAGED_SOURCE:
+            meta["source_name"] = MANAGED_SOURCE
         providers = result["providers"]
         changes = {name: item["action"] for name, item in providers.items()
                    if item["changed"] and item["verified"] and item["action"] in {"sync", "withdraw"}}
@@ -542,12 +547,15 @@ def render_message(event):
     duration = "Unknown" if meta["duration_ms"] is None else str(meta["duration_ms"]) + " ms"
     lines = [heading, "Time: " + when, "Zone: " + DOMAIN]
     if "providers" in state:
+        # Saved messages from before the switch must still render identically.
+        source = meta.get("source_name", LEGACY_MANAGED_SOURCE)
+        target = MANAGED_SOURCE_TARGET if source == MANAGED_SOURCE else "public.r2.dev"
         changes = meta["provider_changes"]
         lines += ["Changes: " + str(len(changes)), "Created/updated: " + str(sum(a == "sync" for a in changes.values())),
                   "Deleted: " + str(sum(a == "withdraw" for a in changes.values())),
                   "Dry-run: " + str(meta["dry_run"]).lower(), "Duration: " + duration]
         for name, label in (("cloudflare", "Cloudflare"), ("desec", "deSEC")):
-            lines.append(label + ": " + address_message(PROVIDER_REASONS[state["providers"][name]]))
+            lines.append(label + ": " + address_message(PROVIDER_REASONS[state["providers"][name]].format(target=target)))
             if "provider_verification" in meta:
                 evidence = {"NONE": "Not verified", "DNS": "Authoritative DNS (no API call)",
                             "API": "API confirmed", "API_AND_DNS": "API and authoritative DNS confirmed",
@@ -556,11 +564,11 @@ def render_message(event):
             if name in changes:
                 lines.append(label + " API change: " + (rrtype + (" updated" if changes[name] == "sync" else " withdrawn")))
         if "source_records" in meta:
-            lines.append("cloudflare.sevenangelsmassage.com source: CONFIRMED (" + str(len(meta["source_records"])) + " " + address_family + " addresses)")
+            lines.append(source + " source: CONFIRMED (" + str(len(meta["source_records"])) + " " + address_family + " addresses)")
             if not state["verified"]:
                 lines.extend(meta["source_records"])
                 lines.append("Desired TTL: 900 seconds")
-        lines.append("Message: " + address_message(REASONS[state["reason"]]))
+        lines.append("Message: " + address_message(REASONS[state["reason"]].format(source=source)))
     elif status == "ERROR":
         lines += ["Duration: " + duration, "Message: " + address_message(REASONS[state["reason"]])]
     else:
@@ -667,8 +675,10 @@ def _validate_saved(saved):
         validate_state_item(event["state"])
         display = event["display"]
         display_keys = {"changed", "duration_ms", "dry_run"} | ({"provider_changes"} if "providers" in event["state"] else set())
-        if not isinstance(display, dict) or not (display_keys <= set(display) <= display_keys | {"resolver_checks", "resolver_transition", "provider_verification", "source_records"}) or type(display["changed"]) is not bool or type(display["dry_run"]) is not bool or (display["duration_ms"] is not None and not integer(display["duration_ms"], 0, 3600000)):
+        if not isinstance(display, dict) or not (display_keys <= set(display) <= display_keys | {"resolver_checks", "resolver_transition", "provider_verification", "source_records", "source_name"}) or type(display["changed"]) is not bool or type(display["dry_run"]) is not bool or (display["duration_ms"] is not None and not integer(display["duration_ms"], 0, 3600000)):
             raise NotificationError("Invalid saved notification display")
+        if "source_name" in display and ("providers" not in event["state"] or display["source_name"] != MANAGED_SOURCE):
+            raise NotificationError("Invalid saved source hostname")
         if "resolver_checks" in display:
             validate_resolver_metadata(display["resolver_checks"])
         if "resolver_transition" in display:

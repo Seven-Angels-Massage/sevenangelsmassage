@@ -36,7 +36,7 @@ class StateTests(unittest.TestCase):
         old["providers"] = {"cloudflare": values[:], "desec": values[:]}
         migrated = m.validate(old)
         self.assertIsNone(migrated["source"])
-        self.assertEqual(migrated["source_owner"], "cloudflare." + c.DOMAIN)
+        self.assertEqual(migrated["source_owner"], "www." + c.DOMAIN)
         self.assertEqual(migrated["providers"], old["providers"])
         self.assertEqual(migrated["desec_managed"], values)
         bad = {**migrated, "source_owner": "untrusted.example"}
