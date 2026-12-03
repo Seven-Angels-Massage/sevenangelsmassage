@@ -1,28 +1,27 @@
-# Optional apex IPv4 backups — activation gates
+# Apex IPv4 reconciliation
 
-This extension reuses the existing one-minute GAS dispatch, GitHub workflow and issue #4 START/STOP. No new scheduler. It is disabled until APEX_A_BACKUP_MODE=enabled. Keep the existing AAAA controller, DNSSEC, www and VM failover unchanged.
+Issue #4 controls the managed apex A and AAAA addresses in both Cloudflare and deSEC. The serialized GitHub Actions workflow uses the existing one-minute Google Apps Script dispatch. IPv4 apply requires `APEX_A_BACKUP_MODE=enabled` and `EXCLUSIVE_APEX_A_OWNER=true`, plus the existing dual-provider AAAA ownership settings.
 
-## Initial route audit
+## Ordinary apex A
 
-The 3 December 2026 authoritative DNS and TLS/HTTP audit returned Cloudflare A addresses 104.21.65.87 and 172.67.189.179. Both return 301 to canonical HTTPS www with valid TLS and preload HSTS. The fixed Netlify A (75.2.60.5) also passed. See https://github.com/Seven-Angels-Massage/sevenangelsmassage/actions/runs/46980336690/job/143819332271.
+- Cloudflare is the source of truth. Add ordinary apex A records in Cloudflare as DNS-only with TTL 900. An empty comment or a personal description is fine. Only the exact Cloudflare record comment `SAM managed apex IPv4 backup` grants the Python controller ownership of a Cloudflare A row.
+- Ordinary A includes any current or future apex host, including Netlify's `75.2.60.5` while configured. A Cloudflare addition, replacement or removal is mirrored to deSEC on the next eligible reconciliation. Removing the last ordinary A is valid. If there are also no managed addresses, the apex A RRset is absent.
+- The IPv4 step reads Cloudflare's apex records once on each healthy, unchanged run and does no deSEC management I/O when the saved destination matches. A new target or pending reconciliation triggers fresh reads before a deSEC write. The sole Python writer submits the complete desired apex A RRset using the dedicated `DESEC_APEX_A_TOKEN`. An unrecognized deSEC-only address holds that write for inspection.
+- A normal ordinary-only update does not trigger a managed IPv4 Google Chat notification. When managed DNS is inconclusive, the ordinary mirror can update deSEC while preserving its last verified managed addresses. If the last placement is unknown, a fresh verified managed decision is needed before writing the combined RRset.
+- Keep `PAUSE_APEX_A_SYNC=true` and `PAUSE_APEX_AAAA_SYNC=true` on `cf-to-desec-sync`. The Worker mirrors ordinary records at other hostnames. The Python IPv4 step mirrors the apex A set because deSEC stores all apex A values as one RRset.
 
-## Activation prerequisites — all required
+## Managed A and AAAA
 
-1. Keep issue #4 open. Verify tests and preview first.
-2. Create a distinct deSEC token with default-deny RRset policies, only sevenangelsmassage.com, subname empty, type A, perm_write true; no domain creation/deletion or token management. Store as GitHub Actions secret DESEC_APEX_A_TOKEN. Existing DESEC_APEX_AAAA_TOKEN remains restricted to AAAA. Never share token values. Cloudflare's existing zone DNS edit token covers A and AAAA; local code restricts writes.
-3. The `cf-to-desec-sync` Worker guard `PAUSE_APEX_A_SYNC=true` was verified at 100% of traffic on December 3, 2026 PHT in version 57 (`e580f44a-ea5e-4826-b837-7a1778b05bef`). It excludes the entire apex A RRset from desired/current maps, fingerprints the new ownership policy and guards deletion/upsert. Worker guard tests passed, including checks for normal subdomain A synchronization and guard enforcement in the final write payload. Production cron logs confirmed a successful baseline check with zero changes after the rename. Check it remains enabled before activation. Netlify's fixed A stays in both providers; Python will protect it as an invariant. deSEC cannot independently assign separate A values within one RRset to separate writers.
-4. Verify both apex A RRsets contain only the fixed Netlify A with TTL 900. The controller tags its Cloudflare additions `SAM managed apex IPv4 backup`. Add future ordinary apex A records as DNS-only, with TTL 900, in Cloudflare and leave that tag absent. The controller mirrors those addresses to deSEC. Keep the Python controller as the sole writer for the deSEC apex A RRset. It holds deSEC updates when it finds an address it cannot attribute to Cloudflare or a prior reconciliation.
-5. Set EXCLUSIVE_APEX_A_OWNER=true and APEX_A_BACKUP_MODE=enabled only after all gates. The optional Set-DeSECApexASecret.ps1 helper creates and verifies the restricted secret, sets only the new A-specific variables (mode disabled, owner true) and does not touch existing AAAA variables or trigger DNS changes. Keep AAAA dual ownership and apply settings. Inspect the first run's separate IPv4 result, then verify all four signed authoritative A replies, TLS, HSTS, DNSSEC and paths. No Netlify production deployment required.
+1. Both families query the two Cloudflare authorities for `cloudflare.sevenangelsmassage.com` and check the zone SOA. An unchanged known source uses one observation. New, absent or uncertain data uses four rounds five seconds apart, with the same quorum, fallback and confirmed-outage logic. New IPv4 addresses also pass direct HTTPS and HSTS checks. AAAA verifies Cloudflare IPv6 ranges.
+2. Both use saved destination state and scoped API clients. A and AAAA skip management writes when the destinations match. The A step reuses the one Cloudflare API read used for the ordinary mirror. An unchanged AAAA run uses its checkpoint and makes zero Cloudflare or deSEC management calls. Neither family makes a deSEC management call on its matching checkpoint.
+3. START restores the verified managed A and AAAA addresses on both providers. STOP withdraws managed addresses on both providers. The Cloudflare copy of ordinary apex A is mirrored to deSEC in either state. If an ordinary Cloudflare A also appears in the managed source, the ordinary entry takes precedence.
+4. A confirmed Cloudflare authoritative outage retains Cloudflare's configuration while removing managed addresses from deSEC. Confirmed source NODATA removes the managed addresses from both providers. Inconclusive evidence holds the managed addresses.
+5. Each family keeps a separate checkpoint. When a provider needs work, the controller rechecks the current START/STOP state. An ambiguous deSEC write is checked against the API before any retry. A Rate Limit response ends writes to that provider for the current run.
+6. When publication needs verification, the IPv4 step checks the signed apex A response at all four authoritative nameservers. An empty apex A set is verified with a signed denial of existence for the A type.
 
-## Operation
+## Netlify certificate maintenance
 
-- START: retain Netlify and the ordinary apex A records from Cloudflare, then add the current verified Cloudflare source A addresses DNS-only at TTL 900 on both providers. New or changed source requires four direct rounds, five seconds apart, approved Cloudflare prefixes and pinned HTTPS/HSTS. An unchanged run reads the Cloudflare apex once to discover future ordinary A changes and skips deSEC management requests when the destination checkpoint matches.
-- STOP: remove managed Cloudflare A additions and managed AAAA. Preserve Netlify and the ordinary apex A records. The IPv4 step logs authoritative A and signature checks for all four nameservers on START and STOP. Before a Netlify certificate renewal, separately take any additional ordinary apex A out of Cloudflare's baseline, verify Netlify is the only published apex A and that managed AAAA records are absent, and allow the previous TTL to expire.
-- Confirmed CF DNS outage: retain CF configuration, remove extras from dS. Confirmed source NODATA: remove extras from both. Inconclusive DNS or failed HTTPS check: hold, do not publish from ambiguous evidence. Not global HTTP failover.
-- Separate checkpoint and deduplicated Chat transitions. Invalidate prior state before writes. deSEC updates always include the fixed A, even on STOP. Independent provider errors remain pending. No blind 429 or ambiguous deSEC write retries.
-- The published A addresses are active peers. Netlify warns that additional apex A records can cause certificate renewal failures. DNS caches and client address selection can delay fallback.
-
-The AAAA guard requires valid DNS-only apex A records and protects the fixed Netlify A. The one-minute cadence is the scheduling target. Live A operations require the dedicated credential and exclusive ownership gates.
+While using Netlify for apex HTTPS, verify its currently required DNS configuration before renewal. Additional ordinary A entries follow the Cloudflare source of truth, so remove any that need to be absent for renewal directly in Cloudflare and verify deSEC publication. Issue #4 STOP removes only the managed addresses. Check authoritative publication and allow the previous TTL to expire.
 
 ## Credential setup on Windows
 
