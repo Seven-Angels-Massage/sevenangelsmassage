@@ -445,9 +445,13 @@ def assert_patch_scope(payload):
 
 
 class DeSEC:
+    rrset_url = API_RRSET
+    credential_name = "DESEC_APEX_AAAA_TOKEN"
+    assert_payload = staticmethod(assert_patch_scope)
+
     def __init__(self, token: str, session=None, sleep: Callable[[float], None] = time.sleep, *, read_attempts: int = 2):
         if not token or "\n" in token or "\r" in token:
-            raise ControllerError("A dedicated DESEC_APEX_AAAA_TOKEN is required")
+            raise ControllerError(f"A dedicated {self.credential_name} is required")
         self.session = session or requests.Session()
         self.token = token
         self.sleep = sleep
@@ -457,10 +461,10 @@ class DeSEC:
 
     def request(self, method: str, url: str, payload=None):
         if method == "GET":
-            if url not in (API_DOMAIN, API_RRSET) or payload is not None:
+            if url not in (API_DOMAIN, self.rrset_url) or payload is not None:
                 raise ControllerError("Scope guard rejected API read")
         elif method == "PATCH" and url == API_BULK:
-            assert_patch_scope(payload)
+            self.assert_payload(payload)
         else:
             raise ControllerError("Scope guard rejected API operation")
         attempts = self.read_attempts if method == "GET" else 1
@@ -478,7 +482,7 @@ class DeSEC:
             if status in (502, 503, 504) and attempt + 1 < attempts:
                 self.sleep(1)
                 continue
-            if method == "GET" and url == API_RRSET and status == 404:
+            if method == "GET" and url == self.rrset_url and status == 404:
                 return None
             if status == 429:
                 raise ApiError("deSEC API rate-limited (429); no retry in this run")
