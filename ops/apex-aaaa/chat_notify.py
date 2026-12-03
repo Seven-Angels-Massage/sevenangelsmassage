@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Send sanitized apex AAAA status changes to Google Chat. Never changes DNS."""
+"""Send sanitized apex A or AAAA status changes to Google Chat."""
 from __future__ import annotations
 
 import argparse
@@ -24,6 +24,7 @@ DOMAIN = "sevenangelsmassage.com"
 WORKFLOW_ID = 433965164
 WORKFLOW_PATH = ".github/workflows/apex-aaaa.yml"
 ARTIFACT_NAME = "apex-aaaa-chat-state-v1"
+A_ARTIFACT_NAME = "apex-a-chat-state-v1"
 API = "https://api.github.com/repos/" + REPOSITORY
 MAX_BYTES = 262144
 MAX_PENDING = 16
@@ -87,6 +88,8 @@ DUAL_REASONS = {
     "DUAL_PREFIX_HOLD": "Cloudflare IPv6 prefix validation failed; publication held",
     "DUAL_CONTROL_HOLD": "Maintenance or ownership guard did not permit reconciliation",
     "DUAL_INTERNAL_ERROR": "Controller execution failed; inspect the linked run",
+    "A_HTTPS_HOLD": "Cloudflare IPv4 candidate failed direct HTTPS or redirect verification",
+    "A_CREDENTIALS_MISSING": "Apex A reconciliation credentials unavailable",
 }
 PROVIDER_REASONS = {
     "CF_READY": "API read succeeded; reconciliation not yet verified",
@@ -110,6 +113,11 @@ PROVIDER_REASONS = {
     "DESEC_API_MISSING": "deSEC token unavailable",
     "DESEC_TTL_BLOCKED": "deSEC minimum TTL exceeds 900; publication held",
     "DESEC_UNCONFIRMED": "deSEC state unconfirmed",
+    "DESEC_A_UNMANAGED_ADDRESSES": "deSEC apex A has unexpected addresses; reconciliation held",
+    "DESEC_A_CONFIG_GUARD": "deSEC returned an unexpected apex A record set",
+    "DESEC_A_CONCURRENT_CHANGE": "deSEC apex A changed during verification; held",
+    "DESEC_A_CONTROL_HOLD": "START/STOP or the ordinary A source changed during verification; held",
+    "DESEC_A_WRITE_VERIFY": "deSEC apex A write verification failed; inspect next reconciliation",
 }
 for _http_code in range(100, 600):
     PROVIDER_REASONS[f"CF_API_HTTP_{_http_code}"] = f"Cloudflare API HTTP {_http_code}; reconciliation stopped"
@@ -147,19 +155,20 @@ def integer(value, minimum=0, maximum=10**18):
     return type(value) is int and minimum <= value <= maximum
 
 
-def canonical_records(values):
+def canonical_records(values, rrtype="AAAA"):
     if not isinstance(values, (list, tuple)) or len(values) > 32:
-        raise NotificationError("Invalid notification IPv6 set")
+        raise NotificationError("Invalid notification address set")
     records = set()
+    address_type = ipaddress.IPv4Address if rrtype == "A" else ipaddress.IPv6Address
     for value in values:
         if not isinstance(value, str) or len(value) > 45:
-            raise NotificationError("Invalid notification IPv6 set")
+            raise NotificationError("Invalid notification address set")
         try:
-            address = ipaddress.IPv6Address(value)
+            address = address_type(value)
         except ValueError as exc:
-            raise NotificationError("Invalid notification IPv6 set") from exc
-        if not address.is_global or address.ipv4_mapped is not None:
-            raise NotificationError("Invalid notification IPv6 set")
+            raise NotificationError("Invalid notification address set") from exc
+        if not address.is_global or getattr(address, "ipv4_mapped", None) is not None:
+            raise NotificationError("Invalid notification address set")
         records.add(str(address))
     return sorted(records)
 
@@ -284,29 +293,32 @@ def classify_dual(result, outcome, state, decision):
         confirmed = result.get("destinations_verified", result.get("api_verified")) is True
         if (action == "sync" and cf_ok and ds_ok and confirmed
                 and state["control"] == "open"):
-            records = canonical_records(decision.get("records"))
-            if not records or result.get("target_ttl") != 900:
+            rrtype = state.get("rrtype", "AAAA")
+            records = canonical_records(decision.get("records"), rrtype)
+            if (not records and rrtype == "AAAA") or result.get("target_ttl") != 900:
                 raise NotificationError("Invalid dual-provider verified records")
             state.update(status="ACTIVE", records=records, ttl=900, verified=True)
         elif (action == "withdraw" and ds_ok and confirmed
                 and state["control"] in {"open", "closed"}
                 and (cf_ok or (state["control"] == "open" and codes["cloudflare"] == "CF_RETAINED_DNS_DOWN"))):
             state.update(status="STOPPED" if state["control"] == "closed" else "AUTO_WITHDRAWN", verified=True)
-        elif any(code.startswith(("CF_API_", "DESEC_API_")) for code in codes.values()):
+        elif any(code.startswith(("CF_API_", "DESEC_API_")) or code == "DESEC_A_WRITE_VERIFY" for code in codes.values()):
             state.update(status="ERROR")
     return state
 
 
-def classify(result, outcome):
+def classify(result, outcome, rrtype="AAAA"):
     """Build a small allowlisted state; raw diagnostic strings never leave GitHub."""
     result = result if isinstance(result, dict) else {}
-    if result and (result.get("domain") != DOMAIN or result.get("rrtype") != "AAAA" or result.get("subname") != ""):
-        raise NotificationError("Controller result is outside the expected apex AAAA scope")
+    if result and (result.get("domain") != DOMAIN or result.get("rrtype") != rrtype or result.get("subname") != ""):
+        raise NotificationError("Controller result is outside the expected apex scope")
     control = result.get("maintenance", {}).get("state", "unknown") if isinstance(result.get("maintenance"), dict) else "unknown"
     if control not in {"open", "closed", "unknown"}:
         control = "unknown"
     state = {"status": "UNKNOWN", "control": control, "records": [], "ttl": None,
              "reason": "RESULT_UNAVAILABLE", "verified": False}
+    if rrtype == "A":
+        state["rrtype"] = "A"
     decision = result.get("decision") if isinstance(result.get("decision"), dict) else {}
     if result.get("dual_provider") is True:
         return classify_dual(result, outcome, state, decision)
@@ -493,7 +505,7 @@ def display_metadata(result, state):
         meta.update(changed=bool(changes), provider_changes=changes)
         decision = result.get("decision", {})
         if decision.get("action") == "sync" and decision.get("reason") == "DUAL_SYNC":
-            source = canonical_records(decision.get("records"))
+            source = canonical_records(decision.get("records"), state.get("rrtype", "AAAA"))
             if source:
                 meta["source_records"] = source
         if all(item.get("verification") in ("NONE", "DNS", "API", "API_AND_DNS", "CHECKPOINT") for item in providers.values()):
@@ -505,6 +517,12 @@ def display_metadata(result, state):
 def render_message(event):
     """Plain-text Worker-style template, deliberately isolated from transport/state."""
     state, meta = event["state"], event["display"]
+    rrtype = state.get("rrtype", "AAAA")
+    address_family = "IPv4" if rrtype == "A" else "IPv6"
+
+    def address_message(message):
+        return message.replace("AAAA", rrtype).replace("IPv6", address_family)
+
     status, kind = state["status"], event["kind"]
     headings = {"ACTIVE": "✅ DNS sync completed.", "STOPPED": "⏹️ DNS sync STOP confirmed.",
                 "AUTO_WITHDRAWN": "⚠️ DNS sync automatic withdrawal.", "HOLD": "⚠️ DNS sync on hold.",
@@ -526,22 +544,22 @@ def render_message(event):
                   "Deleted: " + str(sum(a == "withdraw" for a in changes.values())),
                   "Dry-run: " + str(meta["dry_run"]).lower(), "Duration: " + duration]
         for name, label in (("cloudflare", "Cloudflare"), ("desec", "deSEC")):
-            lines.append(label + ": " + PROVIDER_REASONS[state["providers"][name]])
+            lines.append(label + ": " + address_message(PROVIDER_REASONS[state["providers"][name]]))
             if "provider_verification" in meta:
                 evidence = {"NONE": "Not verified", "DNS": "Authoritative DNS (no API call)",
                             "API": "API confirmed", "API_AND_DNS": "API and authoritative DNS confirmed",
                             "CHECKPOINT": "Last successful API operation (no current API call)"}
                 lines.append(label + " verification: " + evidence[meta["provider_verification"][name]])
             if name in changes:
-                lines.append(label + " API change: " + ("AAAA updated" if changes[name] == "sync" else "AAAA withdrawn"))
+                lines.append(label + " API change: " + (rrtype + (" updated" if changes[name] == "sync" else " withdrawn")))
         if "source_records" in meta:
-            lines.append("cloudflare.sevenangelsmassage.com source: CONFIRMED (" + str(len(meta["source_records"])) + " IPv6 addresses)")
+            lines.append("cloudflare.sevenangelsmassage.com source: CONFIRMED (" + str(len(meta["source_records"])) + " " + address_family + " addresses)")
             if not state["verified"]:
                 lines.extend(meta["source_records"])
                 lines.append("Desired TTL: 900 seconds")
-        lines.append("Message: " + REASONS[state["reason"]])
+        lines.append("Message: " + address_message(REASONS[state["reason"]]))
     elif status == "ERROR":
-        lines += ["Duration: " + duration, "Message: " + REASONS[state["reason"]]]
+        lines += ["Duration: " + duration, "Message: " + address_message(REASONS[state["reason"]])]
     else:
         change = int(meta["changed"])
         created = change if status == "ACTIVE" else 0
@@ -553,7 +571,7 @@ def render_message(event):
                   "Duration: " + duration]
     labels = {"ACTIVE": "ACTIVE", "STOPPED": "STOPPED", "AUTO_WITHDRAWN": "AUTOMATIC WITHDRAWAL",
               "HOLD": "ON HOLD", "ERROR": "ERROR", "OBSERVE": "OBSERVATION ONLY", "UNKNOWN": "UNCONFIRMED"}
-    lines += ["Record: @ AAAA", "Status: " + labels[status]]
+    lines += ["Record: @ " + rrtype, "Status: " + labels[status]]
     if kind == "baseline":
         lines.append("Baseline: initial observed status.")
     verification = ("deSEC API confirmed" if state["verified"] else "Unconfirmed")
@@ -563,15 +581,15 @@ def render_message(event):
     if "provider_verification" in meta:
         verification = "See individual provider verification" if state["verified"] else "See individual provider states"
     lines += ["Verification: " + verification,
-              "IPv6 records: " + (str(len(state["records"])) if state["verified"] else "Unconfirmed")]
+              address_family + " records: " + (str(len(state["records"])) if state["verified"] else "Unconfirmed")]
     lines.extend(state["records"])
     if state["ttl"] is not None:
         lines.append("TTL: " + str(state["ttl"]) + " seconds")
     if "providers" not in state and status in {"HOLD", "OBSERVE", "UNKNOWN"}:
-        lines.append("Message: " + REASONS[state["reason"]])
+        lines.append("Message: " + address_message(REASONS[state["reason"]]))
     # Preserve the exact rendering of older persisted v1 notification events.
     if status == "AUTO_WITHDRAWN" and state["reason"] in {"AUTO_WITHDRAWN_NODATA", "AUTO_WITHDRAWN_DNS_DOWN"}:
-        lines.append("Message: " + REASONS[state["reason"]])
+        lines.append("Message: " + address_message(REASONS[state["reason"]]))
     # New events carry a bounded snapshot; older frozen v1 events render unchanged.
     if "resolver_transition" in meta:
         lines.append("Resolver quorum: " + ("FAILED" if meta["resolver_transition"] == "FAIL" else "RECOVERED"))
@@ -585,8 +603,10 @@ def render_message(event):
 
 def validate_state_item(state):
     base_keys = {"status", "control", "records", "ttl", "reason", "verified"}
-    if not isinstance(state, dict) or set(state) not in (base_keys, base_keys | {"providers"}):
+    if not isinstance(state, dict) or not (base_keys <= set(state) <= base_keys | {"providers", "rrtype"}):
         raise NotificationError("Invalid saved notification state")
+    if "rrtype" in state and state["rrtype"] != "A":
+        raise NotificationError("Invalid saved notification address family")
     if "providers" in state:
         providers = state["providers"]
         if (not isinstance(providers, dict) or set(providers) != {"cloudflare", "desec"}
@@ -595,14 +615,15 @@ def validate_state_item(state):
             raise NotificationError("Invalid saved provider state")
     if any(not isinstance(state[key], str) for key in ("status", "control", "reason")) or state["status"] not in STATUSES or state["control"] not in {"open", "closed", "unknown"} or state["reason"] not in REASONS or type(state["verified"]) is not bool:
         raise NotificationError("Invalid saved notification state")
-    if canonical_records(state["records"]) != state["records"]:
+    if canonical_records(state["records"], state.get("rrtype", "AAAA")) != state["records"]:
         raise NotificationError("Invalid saved notification state")
     if state["ttl"] is not None and not integer(state["ttl"], 1, 604800):
         raise NotificationError("Invalid saved notification state")
     verified = state["status"] in {"ACTIVE", "STOPPED", "AUTO_WITHDRAWN"}
     if state["verified"] != verified or (not verified and (state["records"] or state["ttl"] is not None)):
         raise NotificationError("Invalid saved notification state")
-    if state["status"] == "ACTIVE" and (not state["records"] or state["ttl"] is None or state["control"] != "open"):
+    if state["status"] == "ACTIVE" and (
+            (not state["records"] and state.get("rrtype") != "A") or state["ttl"] is None or state["control"] != "open"):
         raise NotificationError("Invalid saved notification state")
     if state["status"] in {"STOPPED", "AUTO_WITHDRAWN"} and (state["records"] or state["ttl"] is not None):
         raise NotificationError("Invalid saved notification state")
@@ -657,8 +678,8 @@ def _validate_saved(saved):
         if "source_records" in display:
             if ("providers" not in event["state"] or event["state"]["reason"] not in ("DUAL_SYNC", "DUAL_STATE_SAVE_FAILED")
                     or not isinstance(display["source_records"], list) or not display["source_records"]
-                    or canonical_records(display["source_records"]) != display["source_records"]):
-                raise NotificationError("Invalid saved IPv6 source records")
+                    or canonical_records(display["source_records"], event["state"].get("rrtype", "AAAA")) != display["source_records"]):
+                raise NotificationError("Invalid saved source records")
         if "provider_verification" in display:
             evidence = display["provider_verification"]
             if ("providers" not in event["state"] or not isinstance(evidence, dict) or set(evidence) != {"cloudflare", "desec"}
@@ -966,7 +987,7 @@ def save_checkpoint(saved, env, now):
     output(True, env)
 
 
-def notify(env, github, http, now=None, sleep=time.sleep):
+def notify(env, github, http, now=None, sleep=time.sleep, *, rrtype="AAAA"):
     now = now or utcnow()
     run_id, attempt_text = env.get("GITHUB_RUN_ID", ""), env.get("GITHUB_RUN_ATTEMPT", "1")
     if not re.fullmatch(r"[0-9]{1,20}", run_id) or not re.fullmatch(r"[1-9][0-9]{0,5}", attempt_text):
@@ -974,7 +995,7 @@ def notify(env, github, http, now=None, sleep=time.sleep):
     saved, checkpoint = github.restore()
     original = json.dumps(saved, sort_keys=True)
     try:
-        result_path = Path(env.get("APEX_AAAA_RESULT_PATH", ""))
+        result_path = Path(env.get("APEX_" + rrtype + "_RESULT_PATH", ""))
         if not result_path.is_file() or result_path.stat().st_size > MAX_BYTES:
             result = None
         else:
@@ -983,7 +1004,7 @@ def notify(env, github, http, now=None, sleep=time.sleep):
         result = None
     if isinstance(result, dict) and result.get("dual_provider") is True and env.get("DNS_STATE_UPLOAD_OUTCOME") == "failure":
         result["notification_reason"] = "DUAL_STATE_SAVE_FAILED"
-    current = classify(result, env.get("CONTROLLER_OUTCOME", "unknown"))
+    current = classify(result, env.get("CONTROLLER_OUTCOME", "unknown"), rrtype)
     old = saved["observed"] if saved else None
     if saved is None:
         saved = {"version": 1, "repository": REPOSITORY, "domain": DOMAIN, "workflow_id": WORKFLOW_ID,
@@ -1089,6 +1110,7 @@ def main(argv=None, environ=None):
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--prune", action="store_true", help="Remove older trusted checkpoints after a successful upload")
     mode.add_argument("--retry-pending", action="store_true", help="Retry queued messages without observing or changing DNS")
+    parser.add_argument("--rrtype", choices=("A", "AAAA"), default="AAAA")
     args = parser.parse_args(argv)
     env = os.environ if environ is None else environ
     try:
@@ -1105,14 +1127,15 @@ def main(argv=None, environ=None):
         if not args.prune:
             webhook_url(env["GOOGLE_CHAT_WEBHOOK_URL"])
         http = Http()
-        github = GitHub(env.get("GITHUB_TOKEN", ""), env.get("GITHUB_REPOSITORY_ID", ""), http)
+        artifact = A_ARTIFACT_NAME if args.rrtype == "A" else ARTIFACT_NAME
+        github = GitHub(env.get("GITHUB_TOKEN", ""), env.get("GITHUB_REPOSITORY_ID", ""), http, artifact_name=artifact)
         if args.prune:
             removed = github.prune()
             note("Notification checkpoint cleanup completed; removed " + str(removed) + " older checkpoint(s).", env)
             return 0
         if args.retry_pending:
             return retry_pending(env, github, http)
-        return notify(env, github, http)
+        return notify(env, github, http, rrtype=args.rrtype)
     except (NotificationError, OSError) as exc:
         safe = str(exc) if isinstance(exc, NotificationError) else "Notification state could not be saved"
         note(safe + ". DNS execution was not repeated or changed.", env, True)
