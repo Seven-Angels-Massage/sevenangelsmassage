@@ -212,11 +212,11 @@ def validate_ipv4_candidate(addresses):
     return None
 
 
-def observe(state, now, sleep=None):
-    result = {}
+def observe(state, now, sleep=None, diagnostics=None):
+    details = {} if diagnostics is None else diagnostics
     action, desired, reason = d.observe_managed_source(
-        state, now, result, rrtype="A", validate_candidate=validate_ipv4_candidate, sleep=sleep)
-    return action, desired, reason, len(result["rounds"])
+        state, now, details, rrtype="A", validate_candidate=validate_ipv4_candidate, sleep=sleep)
+    return action, desired, reason, len(details["rounds"])
 
 
 def run(state,apply=False,*,environ=None,reader=None,cf_api=None,ds_api=None,invalidate=None,now=None,observer=observe):
@@ -231,7 +231,12 @@ def run(state,apply=False,*,environ=None,reader=None,cf_api=None,ds_api=None,inv
     if apply and (env.get("APEX_A_BACKUP_MODE")!="enabled" or env.get("EXCLUSIVE_APEX_A_OWNER")!="true" or env.get("APEX_AAAA_DUAL_MODE")!="enabled" or env.get("EXCLUSIVE_APEX_AAAA_OWNER")!="true"):
         return result,state
     if maintenance.state=="closed":action,desired,reason,rounds="withdraw",(),"DUAL_STOP",0
-    else:action,desired,reason,rounds=observer(state,now)
+    elif observer is observe:
+        details = {}
+        action, desired, reason, rounds = observe(state, now, diagnostics=details)
+        result["bootstrap_diagnostics"] = details["bootstrap_diagnostics"]
+    else:
+        action, desired, reason, rounds = observer(state, now)
     desired=d.cf_ipv4_records(desired)
     result.update(action=action,reason=reason,rounds=rounds,backup_addresses=list(desired))
     if not apply:
@@ -252,7 +257,7 @@ def run(state,apply=False,*,environ=None,reader=None,cf_api=None,ds_api=None,inv
         unavailable = exc.code in {"CF_API_TRANSPORT", "CF_API_HTTP_500", "CF_API_HTTP_502",
                                    "CF_API_HTTP_503", "CF_API_HTTP_504"}
         if not (cf_down and unavailable and state["baseline"] is not None):
-            result.update(reason=exc.code)
+            result["providers"]["cloudflare"] = exc.code
             return result, state
         cf_initial = None
         baseline = tuple(state["baseline"])
@@ -270,6 +275,8 @@ def run(state,apply=False,*,environ=None,reader=None,cf_api=None,ds_api=None,inv
     desired = tuple(address for address in desired if address not in baseline)
     desec_target = d.apex_ipv4_records(sorted({*baseline, *desired}))
     managed_cf = {r.address for r in cf_initial.records} if cf_initial else set()
+    known_managed = {*managed_cf, *(state["desec_managed"] or ())}
+    managed_changes = {}
     known_desec = {*baseline, *previous_baseline, *managed_cf, *desired, *state["known_desec"],
                    *(state["providers"]["desec"] or ())}
     if action != "hold":
@@ -289,7 +296,7 @@ def run(state,apply=False,*,environ=None,reader=None,cf_api=None,ds_api=None,inv
                 if cf_api.snapshot() != cf_initial:
                     raise d.CFError("CF_CONCURRENT_CHANGE")
             except d.CFError as exc:
-                result.update(reason=exc.code)
+                result["providers"]["cloudflare"] = exc.code
                 return result, state
         try:
             invalidate()
@@ -328,6 +335,10 @@ def run(state,apply=False,*,environ=None,reader=None,cf_api=None,ds_api=None,inv
                 lambda: {"api_verified": True, "changed": ds_api.replace(initial, desec_target, desec_guard)},
                 ds_api, initial, desec_target, desec_guard)
             state["known_desec"] = list(desec_target)
+            managed_added = set(desired) - set(current)
+            managed_removed = set(current) & (known_managed - set(desired) - set(baseline))
+            if action != "hold" and outcome["changed"] and (managed_added or managed_removed):
+                managed_changes["desec"] = action
             return "API_CHANGED_VERIFIED" if outcome["changed"] else "API_VERIFIED"
         except c.ControllerError as exc:
             return error_code(exc)
@@ -350,6 +361,9 @@ def run(state,apply=False,*,environ=None,reader=None,cf_api=None,ds_api=None,inv
     ds_result = reconcile_desec()
     cf_result = reconcile_cloudflare()
     result["providers"] = {"cloudflare": cf_result, "desec": ds_result}
+    if cf_result == "API_CHANGED_VERIFIED":
+        managed_changes["cloudflare"] = action
+    result["managed_changes"] = managed_changes
     valid = {"API_CHANGED_VERIFIED", "API_VERIFIED", "CHECKPOINT_VERIFIED"}
     if cf_result in valid:
         state["providers"]["cloudflare"] = list(desired)
@@ -392,20 +406,40 @@ def verify_publication(expected, sleep=time.sleep):
     return False
 
 
-def transition(state,result,run_url):
-    stable={k:result[k] for k in ("status","reason","control","backup_addresses")}
-    stable["providers"]={k:("VERIFIED" if v in ("API_VERIFIED","API_CHANGED_VERIFIED","CHECKPOINT_VERIFIED") else v) for k,v in result["providers"].items()}
-    fp=n.fingerprint(stable)
-    if state["alert"]!=fp:
-        message=("SAM APEX IPv4 Backup — "+result["status"]+"\n"+c.DOMAIN+
-                 "\nDesired Cloudflare backups: "+(", ".join(result["backup_addresses"]) or "none")+
-                 "\nDecision: "+result["reason"]+"\n"+json.dumps(result["providers"],sort_keys=True)+"\n"+run_url)
-        state["pending"]=(state["pending"]+[message])[-8:];state["alert"]=fp
-    return state
+def notification_result(result):
+    """Translate managed A state to the same notification contract as AAAA."""
+    providers = {}
+    changes = result.get("managed_changes", {})
+    for name, tag in (("cloudflare", "CF"), ("desec", "DESEC")):
+        code = result["providers"][name]
+        if code in ("API_VERIFIED", "API_CHANGED_VERIFIED", "CHECKPOINT_VERIFIED"):
+            providers[name] = d.status(tag + "_VERIFIED", verified=True, changed=name in changes,
+                action=changes.get(name), verification="CHECKPOINT" if code == "CHECKPOINT_VERIFIED" else "API")
+        elif code == "RETAINED":
+            providers[name] = d.status(tag + "_RETAINED")
+        elif code == "RETAINED_DNS_DOWN":
+            providers[name] = d.status("CF_RETAINED_DNS_DOWN")
+        else:
+            providers[name] = d.status(code if code in n.PROVIDER_REASONS else tag + "_UNCONFIRMED")
+    if result["reason"] == "A_CREDENTIALS_MISSING":
+        providers = {name: d.status(tag + "_API_MISSING") for name, tag in (
+            ("cloudflare", "CF"), ("desec", "DESEC"))}
+    reason = {"A_CONTROL_HOLD": "DUAL_CONTROL_HOLD", "A_STATE_OR_CONTROL_HOLD": "DUAL_STATE_HOLD",
+              "A_STATE_INVALIDATION_FAILED": "DUAL_STATE_HOLD"}.get(result["reason"], result["reason"])
+    verified = result["status"] in {"ACTIVE", "STOPPED", "AUTO_WITHDRAWN"}
+    return {"domain": c.DOMAIN, "rrtype": "A", "subname": "", "dual_provider": True,
+            "mode": result["mode"], "maintenance": {"state": result["control"]},
+            "target_ttl": TTL, "destinations_verified": verified, "providers": providers,
+            "notification_reason": reason, "bootstrap_diagnostics": result.get("bootstrap_diagnostics", {}),
+            "decision": {"action": result["action"], "reason": reason, "records": result["backup_addresses"]}}
+
+
 
 def main():
     p=argparse.ArgumentParser(description=__doc__);p.add_argument("--apply",action="store_true");p.add_argument("--prune",action="store_true")
+    p.add_argument("--result-file")
     args=p.parse_args()
+    started = time.monotonic()
     trusted=os.getenv("GITHUB_REPOSITORY")==n.REPOSITORY and os.getenv("GITHUB_REF")=="refs/heads/main" and os.getenv("GITHUB_WORKFLOW_REF")==n.REPOSITORY+"/"+n.WORKFLOW_PATH+"@refs/heads/main"
     if (args.apply or args.prune) and not trusted:raise SystemExit("IPv4 writes restricted to the existing main workflow")
     if args.prune:
@@ -430,7 +464,15 @@ def main():
     publication_required = result["status"] in ("ACTIVE", "STOPPED")
     if publication_required and not state["publication_verified"]:
         state["publication_verified"] = verify_publication(tuple(state["providers"]["desec"]))
-    transition(state,result,"https://github.com/"+n.REPOSITORY+"/actions/runs/"+os.environ["GITHUB_RUN_ID"])
+    if args.result_file:
+        report = notification_result(result)
+        report["duration_ms"] = round((time.monotonic() - started) * 1000)
+        report["observed_at"] = n.stamp(datetime.now(timezone.utc))
+        path = Path(args.result_file)
+        temporary = path.with_suffix(".tmp")
+        temporary.write_text(json.dumps(report, sort_keys=True) + "\n", encoding="utf8")
+        temporary.replace(path)
+    # Drain any legacy notifications already queued before the shared rollout.
     sent=0
     for message in state["pending"][:2]:
         try:n.deliver({"message":message},os.getenv("GOOGLE_CHAT_WEBHOOK_URL",""),store.http)
@@ -442,8 +484,10 @@ def main():
         path.parent.mkdir(parents=True,exist_ok=True)
         path.write_text(json.dumps(validate(state),sort_keys=True)+"\n",encoding="utf8")
         with open(os.environ["GITHUB_OUTPUT"],"a",encoding="utf8") as f:f.write("persist_ipv4=true\n")
-    print(f"IPv4 Chat acknowledged={sent}; pending={len(state['pending'])}")
-    return 0 if (result["status"] in ("ACTIVE", "STOPPED", "AUTO_WITHDRAWN")
-                 and (not publication_required or state["publication_verified"]) and not state["pending"]) else 1
+    print(json.dumps({"ipv4_authoritative_verified": state["publication_verified"],
+                      "legacy_chat_delivered": sent, "legacy_chat_pending": len(state["pending"])}))
+    # As in the AAAA step, the shared notifier classifies reported HOLD and
+    # provider errors. A process error still produces a failed step outcome.
+    return 0
 
 if __name__=="__main__":sys.exit(main())
