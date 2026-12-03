@@ -24,6 +24,7 @@ import requests
 
 import controller as c
 import chat_notify as n
+from monthly_event import record_delta
 import reconcile_state as memory
 
 TTL = 900
@@ -499,6 +500,8 @@ def run(apply=False, environ=None, *, maintenance_only=False, maintenance_reader
         "api_verified": False, "changed": False, "rounds": [], "bootstrap_diagnostics": {},
         "providers": {"cloudflare": status("CF_RETAINED"), "desec": status("DESEC_RETAINED")}}
     invalidated = False
+    record_changes = {}
+
     def finish(action, desired, reason, cf, ds, *, save_state=True):
         confirmed = (ds["code"] == "DESEC_VERIFIED" and ds["verified"] and
                      (cf["code"] == "CF_VERIFIED" and cf["verified"] or cf["code"] == "CF_RETAINED_DNS_DOWN"))
@@ -510,6 +513,8 @@ def run(apply=False, environ=None, *, maintenance_only=False, maintenance_reader
                       destinations_verified=bool(confirmed))
         result["result"] = ("changed; provider state verified" if result["changed"] and confirmed else
             "already matches" if confirmed else "held or partial; inspect provider states")
+        if record_changes:
+            result["monthly_record_changes"] = record_changes
         if apply and save_state and not state_error and (invalidated or original != state):
             result["checkpoint"] = memory.validate(state)
         return result
@@ -609,6 +614,8 @@ def run(apply=False, environ=None, *, maintenance_only=False, maintenance_reader
             return provider
         try:
             changed = safe_cf_replace(cf_api, initial, managed, guard)
+            record_changes["Cloudflare"] = record_delta(
+                (row.address for row in initial.records), managed, changed)
             return status("CF_VERIFIED", verified=True, changed=changed, action=action, verification="API")
         except c.ControllerError as exc:
             return cf_error(exc)
@@ -636,8 +643,12 @@ def run(apply=False, environ=None, *, maintenance_only=False, maintenance_reader
                                         maintenance, checked_write_control, target_records=target)
             if not outcome.get("api_verified"):
                 return status("DESEC_RETAINED")
-            managed_changed = (set(managed) - current or current & (known_managed - set(managed) - set(baseline))
-                               or (managed and initial is not None and initial.ttl != TTL))
+            added = set(managed) - current
+            removed = current & (known_managed - set(managed) - set(baseline))
+            ttl_repaired = bool(managed and initial is not None and initial.ttl != TTL)
+            managed_changed = bool(added or removed or ttl_repaired)
+            if action != "hold" and outcome["changed"] and managed_changed:
+                record_changes["deSEC"] = (len(added) if added or removed else 1, len(removed))
             return status("DESEC_VERIFIED", verified=True,
                           changed=bool(outcome["changed"] and managed_changed and action != "hold"),
                           action=action if action != "hold" else None, verification="API")

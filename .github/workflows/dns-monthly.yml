@@ -1,0 +1,64 @@
+name: SAM DNS monthly summary
+
+on:
+  schedule:
+    - cron: "17 0 * * *"
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "Preview reports to the job summary. Automatic saves yesterday's rollup and posts on day 1 UTC."
+        type: choice
+        options: [preview, automatic]
+        default: preview
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: sam-dns-monthly
+  cancel-in-progress: false
+
+jobs:
+  report:
+    if: github.repository == 'Seven-Angels-Massage/sevenangelsmassage' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    env:
+      GITHUB_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+          sparse-checkout: ops/apex-aaaa
+      - name: Save the previous UTC day's rollup
+        id: daily
+        if: github.event_name == 'schedule' || inputs.mode == 'automatic'
+        run: python3 ops/apex-aaaa/monthly_report.py --collect
+      - name: Store the daily rollup
+        if: steps.daily.outputs.daily != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ steps.daily.outputs.daily }}
+          path: ${{ runner.temp }}/sam-dns-monthly-daily.json
+          if-no-files-found: error
+          retention-days: 90
+          overwrite: true
+      - name: Preview the previous month in Actions
+        if: github.event_name == 'workflow_dispatch' && inputs.mode == 'preview'
+        run: python3 ops/apex-aaaa/monthly_report.py
+      - name: Post the completed UTC month to Google Chat
+        id: month
+        if: github.event_name == 'schedule' || inputs.mode == 'automatic'
+        env:
+          GOOGLE_CHAT_WEBHOOK_URL: ${{ secrets.GOOGLE_CHAT_APEX_AAAA_WEBHOOK }}
+        run: python3 ops/apex-aaaa/monthly_report.py --send
+      - name: Save the delivery receipt
+        if: steps.month.outputs.receipt != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ steps.month.outputs.receipt }}
+          path: ${{ runner.temp }}/sam-dns-monthly-receipt.txt
+          if-no-files-found: error
+          retention-days: 90
+          overwrite: true

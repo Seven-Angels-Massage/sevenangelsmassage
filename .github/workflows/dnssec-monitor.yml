@@ -10,7 +10,7 @@ on:
       - "ops/dnssec-monitor/**"
       - ".github/workflows/dnssec-monitor.yml"
   schedule:
-    - cron: "3-58/5 * * * *"
+    - cron: "3,8,13,18,23,28,33,38,43,48,53,58 * * * *"
   workflow_dispatch:
 permissions:
   contents: read
@@ -100,4 +100,25 @@ jobs:
             echo "HetrixTools DNSSEC key monitor heartbeat accepted."
           else
             echo "::warning::HetrixTools did not accept the DNSSEC key monitor heartbeat."
+          fi
+      - name: Retain DNSSEC incident counts
+        if: ${{ always() && !cancelled() && steps.check.outputs.monthly_event != '' }}
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ steps.check.outputs.monthly_event }}
+          path: ${{ runner.temp }}/sam-dns-monthly-event.json
+          if-no-files-found: error
+          retention-days: 45
+          overwrite: true
+      - name: Dispatch the daily reporting job through the live scheduler
+        if: ${{ always() && !cancelled() && github.event_name == 'workflow_dispatch' && steps.check.outputs.check_completed == 'true' }}
+        continue-on-error: true
+        timeout-minutes: 1
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          if [[ "$(python3 ops/apex-aaaa/monthly_event.py due)" == "true" ]]; then
+            gh workflow run dns-monthly.yml --ref main -f mode=automatic
           fi
