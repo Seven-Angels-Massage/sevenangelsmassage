@@ -438,7 +438,7 @@ class CloudflareApiTests(unittest.TestCase):
 
     def test_snapshot_checks_dedicated_source_not_www(self):
         api = d.Cloudflare("fake", session=Mock())
-        apex = [{"name": c.DOMAIN, "type": "A", "content": d.APEX_A, "ttl": 900, "proxied": False}]
+        apex = []  # AAAA ownership is independent of any ordinary apex A value.
         source = [{"name": d.SOURCE, "type": "CNAME", "content": "public.r2.dev", "proxied": True}]
         with patch.object(api, "list_name", side_effect=[apex, source]) as read:
             self.assertTrue(api.snapshot().ready)
