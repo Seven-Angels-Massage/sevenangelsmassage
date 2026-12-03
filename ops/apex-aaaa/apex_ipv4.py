@@ -336,12 +336,15 @@ def run(state,apply=False,*,environ=None,reader=None,cf_api=None,ds_api=None,inv
             outcome = d.retry_desec_change(
                 lambda: {"api_verified": True, "changed": ds_api.replace(initial, desec_target, desec_guard)},
                 ds_api, initial, desec_target, desec_guard)
-            record_changes["deSEC"] = record_delta(current, desec_target, outcome["changed"])
             state["known_desec"] = list(desec_target)
             managed_added = set(desired) - set(current)
             managed_removed = set(current) & (known_managed - set(desired) - set(baseline))
-            if action != "hold" and outcome["changed"] and (managed_added or managed_removed):
-                managed_changes["desec"] = action
+            if action != "hold" and outcome["changed"]:
+                if managed_added or managed_removed:
+                    record_changes["deSEC"] = (len(managed_added), len(managed_removed))
+                    managed_changes["desec"] = action
+                elif desired and initial is not None and initial.ttl != TTL:
+                    record_changes["deSEC"] = (1, 0)
             return "API_CHANGED_VERIFIED" if outcome["changed"] else "API_VERIFIED"
         except c.ControllerError as exc:
             return error_code(exc)

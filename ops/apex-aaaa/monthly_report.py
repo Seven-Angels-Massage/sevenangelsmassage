@@ -249,7 +249,7 @@ def format_report(now, start, end, daily):
         f"Zone: {chat.DOMAIN}",
         f"Reporting coverage: {len(daily)} of {(end - start).days} UTC days",
         "",
-        *section("🌐 Python apex A + AAAA", apex),
+        *section("🌐 Python managed apex A + AAAA", apex),
         f"Total changes: {additions + deletions}",
         f"Created/updated: {additions}",
         f"Deleted: {deletions}",
@@ -262,7 +262,7 @@ def format_report(now, start, end, daily):
         f"Degraded observations: {statuses['DEGRADED']} | Unstable: {statuses['UNSTABLE']} | Recoveries: {statuses['RECOVERED']}",
         "DNSSEC writes: 0 (read-only monitor)",
         "",
-        "Run totals reflect the available daily GitHub Actions rollups. Change and incident lines count recorded telemetry. A provider write is counted separately at Cloudflare and deSEC.",
+        "Run totals reflect the available daily GitHub Actions rollups. Managed record changes and DNSSEC incidents count recorded telemetry. A provider write is counted separately at Cloudflare and deSEC.",
     ])
 
 

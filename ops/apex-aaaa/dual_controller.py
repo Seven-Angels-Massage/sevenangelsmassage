@@ -643,9 +643,12 @@ def run(apply=False, environ=None, *, maintenance_only=False, maintenance_reader
                                         maintenance, checked_write_control, target_records=target)
             if not outcome.get("api_verified"):
                 return status("DESEC_RETAINED")
-            record_changes["deSEC"] = record_delta(current, target, outcome["changed"])
-            managed_changed = (set(managed) - current or current & (known_managed - set(managed) - set(baseline))
-                               or (managed and initial is not None and initial.ttl != TTL))
+            added = set(managed) - current
+            removed = current & (known_managed - set(managed) - set(baseline))
+            ttl_repaired = bool(managed and initial is not None and initial.ttl != TTL)
+            managed_changed = bool(added or removed or ttl_repaired)
+            if action != "hold" and outcome["changed"] and managed_changed:
+                record_changes["deSEC"] = (len(added) if added or removed else 1, len(removed))
             return status("DESEC_VERIFIED", verified=True,
                           changed=bool(outcome["changed"] and managed_changed and action != "hold"),
                           action=action if action != "hold" else None, verification="API")
