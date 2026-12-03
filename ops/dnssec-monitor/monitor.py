@@ -353,6 +353,7 @@ def main():
     print(f"Google Chat: acknowledged={sent}; pending={len(state['pending'])}; checkpoint={'save' if save or failed else 'unchanged'}")
     with open(os.environ["GITHUB_STEP_SUMMARY"],"a") as f:
         f.write("## SAM DNSSEC monitor\n\n"+message(result,url).replace("\n","\n\n")+"\n")
+    with open(os.environ["GITHUB_OUTPUT"],"a") as f:f.write("check_completed=true\n")
     return 0 if result["status"]=="HEALTHY" and not failed else 1
 
 if __name__=="__main__":sys.exit(main())
