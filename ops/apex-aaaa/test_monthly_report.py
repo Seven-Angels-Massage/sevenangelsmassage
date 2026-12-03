@@ -31,6 +31,17 @@ class MonthlyReportTests(unittest.TestCase):
                          "10000.0 ms"):
             self.assertIn(expected, report)
 
+    def test_month_to_date_report_marks_the_partial_day_and_exact_cutoff(self):
+        now = datetime(2026, 12, 3, 14, 26, tzinfo=timezone.utc)
+        day = {"apex": run_stats({1: {"conclusion": "success"}}),
+               "dnssec": run_stats({2: {"conclusion": "success"}}),
+               "changes": {"A": [0, 0], "AAAA": [0, 0]}, "changed_runs": 0, "statuses": {}}
+        report = format_report(now, date(2026, 12, 1), date(2026, 12, 4), [day], partial=True)
+        self.assertIn("MANUAL TEST — MONTH TO DATE", report)
+        self.assertIn("2026-12-01 00:00 UTC → 2026-12-03 14:26 UTC", report)
+        self.assertIn("1 of 3 UTC days (includes today's partial day)", report)
+        self.assertEqual(report.count("Logged runs: 1"), 2)
+
     def test_apex_events_are_scoped_to_trusted_runs_and_deduplicated(self):
         class Source:
             def artifacts(self, name):

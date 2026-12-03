@@ -6,9 +6,9 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: "Preview reports to the job summary. Automatic saves yesterday's rollup and posts on day 1 UTC."
+        description: "Preview stays in Actions, month_to_date_test posts a labeled Chat test, and automatic handles normal reporting."
         type: choice
-        options: [preview, automatic]
+        options: [preview, month_to_date_test, automatic]
         default: preview
 
 permissions:
@@ -47,6 +47,11 @@ jobs:
       - name: Preview the previous month in Actions
         if: github.event_name == 'workflow_dispatch' && inputs.mode == 'preview'
         run: python3 ops/apex-aaaa/monthly_report.py
+      - name: Post a labeled month-to-date test to Google Chat
+        if: github.event_name == 'workflow_dispatch' && inputs.mode == 'month_to_date_test'
+        env:
+          GOOGLE_CHAT_WEBHOOK_URL: ${{ secrets.GOOGLE_CHAT_APEX_AAAA_WEBHOOK }}
+        run: python3 ops/apex-aaaa/monthly_report.py --send-test
       - name: Post the completed UTC month to Google Chat
         id: month
         if: github.event_name == 'schedule' || inputs.mode == 'automatic'

@@ -228,7 +228,7 @@ def observations(github, runs, month):
     return counts
 
 
-def format_report(now, start, end, daily):
+def format_report(now, start, end, daily, *, partial=False):
     apex = merge_run_stats(day["apex"] for day in daily)
     dnssec = merge_run_stats(day["dnssec"] for day in daily)
     totals = {"A": [0, 0], "AAAA": [0, 0]}
@@ -242,12 +242,19 @@ def format_report(now, start, end, daily):
                 totals[family][index] += count
     additions = sum(delta[0] for delta in totals.values())
     deletions = sum(delta[1] for delta in totals.values())
+    deadline = (f"{now:%Y-%m-%d %H:%M UTC}" if partial else f"{end.isoformat()} (UTC)")
+    coverage_note = " (includes today's partial day)" if partial else ""
+    run_sources = "available daily rollups and today's live GitHub Actions history" if partial else "available daily GitHub Actions rollups"
+    heading = f"📊 DNS monthly summary ({start:%B %Y})"
+    if partial:
+        heading = f"🧪 MANUAL TEST — MONTH TO DATE\n{heading}"
     return "\n".join([
-        f"📊 DNS monthly summary ({start:%B %Y})",
+        heading,
         f"Time: {now:%Y-%m-%d %H:%M UTC}",
-        f"Period: {start.isoformat()} → {end.isoformat()} (UTC)",
+        f"Period: {start.isoformat()} 00:00 UTC → {deadline}" if partial
+        else f"Period: {start.isoformat()} → {deadline}",
         f"Zone: {chat.DOMAIN}",
-        f"Reporting coverage: {len(daily)} of {(end - start).days} UTC days",
+        f"Reporting coverage: {len(daily)} of {(end - start).days} UTC days{coverage_note}",
         "",
         *section("🌐 Python managed apex A + AAAA", apex),
         f"Total changes: {additions + deletions}",
@@ -262,14 +269,18 @@ def format_report(now, start, end, daily):
         f"Degraded observations: {statuses['DEGRADED']} | Unstable: {statuses['UNSTABLE']} | Recoveries: {statuses['RECOVERED']}",
         "DNSSEC writes: 0 (read-only monitor)",
         "",
-        "Run totals reflect the available daily GitHub Actions rollups. Managed record changes and DNSSEC incidents count recorded telemetry. A provider write is counted separately at Cloudflare and deSEC.",
+        f"Run totals reflect the {run_sources}. Managed record changes and DNSSEC incidents count recorded telemetry. A provider write is counted separately at Cloudflare and deSEC.",
     ])
 
 
-def collect(github, day):
+def collect(github, day, *, cutoff=None):
     end = day + timedelta(days=1)
-    apex = {run["id"]: run for run in github.runs(APEX_WORKFLOW, day, end)}
-    dnssec = {run["id"]: run for run in github.runs(DNSSEC_WORKFLOW, day, end)}
+    def history(workflow):
+        return {run["id"]: run for run in github.runs(workflow, day, end)
+                if cutoff is None or utc(run["created_at"]) <= cutoff}
+
+    apex = history(APEX_WORKFLOW)
+    dnssec = history(DNSSEC_WORKFLOW)
     changes, changed_runs = verified_changes(github, apex, day.isoformat())
     statuses = observations(github, dnssec, day.isoformat())
     return {"schema": 1, "day": day.isoformat(), "apex": run_stats(apex),
@@ -301,11 +312,14 @@ def main():
     mode = args.add_mutually_exclusive_group()
     mode.add_argument("--collect", action="store_true")
     mode.add_argument("--send", action="store_true")
+    mode.add_argument("--send-test", action="store_true")
     parsed = args.parse_args()
     if (os.environ.get("GITHUB_REPOSITORY") != chat.REPOSITORY
             or os.environ.get("GITHUB_REF") != "refs/heads/main"
             or os.environ.get("GITHUB_WORKFLOW_REF") != f"{chat.REPOSITORY}/{REPORT_WORKFLOW}@refs/heads/main"):
         raise SystemExit("Monthly reporting is restricted to the trusted main workflow.")
+    if parsed.send_test and os.environ.get("GITHUB_EVENT_NAME") != "workflow_dispatch":
+        raise SystemExit("Month-to-date tests require a manual workflow dispatch.")
     now = datetime.now(timezone.utc)
     start, end = period(now)
     month = start.strftime("%Y-%m")
@@ -325,11 +339,22 @@ def main():
         print(f"Google Chat summary already acknowledged for {month}.")
         return
 
-    message = format_report(now, start, end, read_month(github, start, end))
+    if parsed.send_test:
+        today = now.date()
+        start = today.replace(day=1)
+        rollups = read_month(github, start, today)
+        rollups.append(collect(github, today, cutoff=now))
+        message = format_report(now, start, today + timedelta(days=1), rollups, partial=True)
+    else:
+        message = format_report(now, start, end, read_month(github, start, end))
     with Path(os.environ["GITHUB_STEP_SUMMARY"]).open("a", encoding="utf-8") as summary:
         summary.write(message.replace("\n", "\n\n") + "\n")
-    if parsed.send:
+    if parsed.send or parsed.send_test:
         chat.deliver({"message": message}, os.environ["GOOGLE_CHAT_WEBHOOK_URL"], github.http)
+    if parsed.send_test:
+        print(message)
+        print("Google Chat acknowledged the manual month-to-date test.")
+    elif parsed.send:
         path = Path(os.environ["RUNNER_TEMP"]) / "sam-dns-monthly-receipt.txt"
         path.write_text(f"{month}\n", encoding="utf-8")
         output("receipt", receipt)
