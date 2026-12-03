@@ -194,6 +194,27 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: python ops/apex-aaaa/apex_ipv4.py --prune
+      - name: Send scheduled apex controller heartbeat
+        if: >-
+          ${{ github.ref == 'refs/heads/main' &&
+              github.event_name == 'workflow_dispatch' && inputs.external_scheduler &&
+              steps.dns.outcome == 'success' && steps.ipv4.outcome == 'success' &&
+              (steps.dns.outputs.persist_dns_state != 'true' || steps.dns_state.outcome == 'success') &&
+              (steps.ipv4.outputs.persist_ipv4 != 'true' || steps.ipv4_state.outcome == 'success') }}
+        continue-on-error: true
+        timeout-minutes: 1
+        env:
+          HEARTBEAT_URL: ${{ secrets.HETRIX_APEX_CONTROLLER_URL }}
+        shell: bash
+        run: |
+          if [[ "$HEARTBEAT_URL" != https://sm.hetrixtools.net/* ]]; then
+            echo "::warning::HetrixTools apex heartbeat URL is missing or invalid."
+          elif status=$(curl --silent --fail --proto '=https' --connect-timeout 2 --max-time 5 \
+              --output /dev/null --write-out '%{http_code}' -- "$HEARTBEAT_URL") && [[ "$status" == 2[0-9][0-9] ]]; then
+            echo "HetrixTools apex controller heartbeat accepted."
+          else
+            echo "::warning::HetrixTools did not accept the apex controller heartbeat."
+          fi
       - name: Notify Google Chat of managed apex A status changes
         id: ipv4_chat
         if: >-
