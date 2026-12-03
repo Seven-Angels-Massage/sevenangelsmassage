@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Opt-in IPv4 backups in the existing serialized apex workflow.
-Fixed Netlify A is never deleted; no DNSSEC or www writes.
+Mirror ordinary Cloudflare apex A values alongside managed IPv4 backups.
 """
 from __future__ import annotations
 import argparse
@@ -20,40 +20,46 @@ import controller as c
 import dual_controller as d
 import chat_notify as n
 import reconcile_state as m
-import requests
 
 ARTIFACT = "apex-ipv4-backup-state-v1"
 A_URL = c.API_DOMAIN + "rrsets/@/A/"
 TTL = d.TTL
-FIXED = d.APEX_A
 COMMENT = d.MANAGED_A_COMMENT
 
 def empty():
     return {"version":1,"source":None,"providers":{"cloudflare":None,"desec":None},
             "control":"unknown","endpoints":None,"endpoints_verified_at":None,
             "alert":None,"pending":[],"saved_at":None,
-            "baseline":None,"known_desec":[],"publication_verified":False}
+            "baseline":None,"known_desec":[],"publication_verified":False,
+            "desec_managed":None}
 
 def validate(v):
-    new_fields = {"baseline", "known_desec", "publication_verified"}
-    if isinstance(v, dict) and set(v) == set(empty()) - new_fields:
+    legacy_fields = {"baseline", "known_desec", "publication_verified", "desec_managed"}
+    if isinstance(v, dict) and set(v) == set(empty()) - legacy_fields:
         # The first controller stored only the managed addresses for deSEC.
         providers = v.get("providers")
         if isinstance(providers, dict) and isinstance(providers.get("desec"), list):
-            values = sorted([FIXED, *d.cf_ipv4_records(providers["desec"])])
+            # This older format implicitly included the former Netlify A.
+            # Import it as previously mirrored history for safe cleanup.
+            managed = list(d.cf_ipv4_records(providers["desec"]))
+            values = sorted(["75.2.60.5", *managed])
             v = {**v, "providers": {**providers, "desec": values},
-                 "baseline": [FIXED], "known_desec": values, "publication_verified": False}
+                 "baseline": None, "known_desec": values, "publication_verified": False,
+                 "desec_managed": managed}
         else:
-            v = {**v, "baseline": None, "known_desec": [], "publication_verified": False}
+            v = {**v, "baseline": None, "known_desec": [], "publication_verified": False,
+                 "desec_managed": None}
+    elif isinstance(v, dict) and set(v) == set(empty()) - {"desec_managed"}:
+        v = {**v, "desec_managed": None}
     if not isinstance(v,dict) or set(v)!=set(empty()) or type(v["version"]) is not int or v["version"]!=1:
         raise n.NotificationError("Invalid IPv4 checkpoint")
     if v["control"] not in ("open","closed","unknown") or not isinstance(v["providers"],dict) or set(v["providers"])!={"cloudflare","desec"}:
         raise n.NotificationError("Invalid IPv4 checkpoint")
-    for values in (v["source"], v["providers"]["cloudflare"]):
+    for values in (v["source"], v["providers"]["cloudflare"], v["desec_managed"]):
         if values is not None and (not isinstance(values, list) or list(d.cf_ipv4_records(values)) != values):
             raise n.NotificationError("Invalid managed IPv4 checkpoint addresses")
     for values in (v["baseline"], v["providers"]["desec"]):
-        if values is not None and (not isinstance(values, list) or FIXED not in values
+        if values is not None and (not isinstance(values, list)
                                   or list(d.apex_ipv4_records(values)) != values):
             raise n.NotificationError("Invalid apex IPv4 checkpoint addresses")
     if (not isinstance(v["known_desec"], list)
@@ -78,10 +84,9 @@ class Store(m.Store):
 
 @dataclass(frozen=True)
 class CFIPv4State:
-    fixed_id: str
-    records: tuple
+    records: tuple[d.CFRecord, ...]
     ready: bool
-    baseline: tuple = (FIXED,)
+    baseline: tuple[str, ...]
 
     def matches(self,desired):
         return self.ready and tuple(sorted(r.address for r in self.records))==desired
@@ -94,11 +99,10 @@ class CloudflareA(d.Cloudflare):
         if (any(not isinstance(r.get("id"), str) or not re.fullmatch(r"[0-9a-f]{32}", r["id"]) for r in apex)
                 or len({r["id"] for r in apex}) != len(apex)):
             raise d.CFError("CF_API_RESPONSE")
-        fixed = next(r["id"] for r in apex if r["content"] == FIXED)
         baseline = tuple(sorted(r["content"] for r in apex if r.get("comment") != COMMENT))
         backups = tuple(sorted((d.CFRecord(r["id"], r["content"], TTL, False)
                                 for r in apex if r.get("comment") == COMMENT), key=lambda r: r.id))
-        return CFIPv4State(fixed, backups, True, baseline)
+        return CFIPv4State(backups, True, baseline)
 
     def snapshot(self):
         cn = [r for r in self.list_name(d.SOURCE) if r.get("type") in {"A", "AAAA", "CNAME"}]
@@ -116,65 +120,77 @@ class CloudflareA(d.Cloudflare):
         deletes=[{"id":r.id} for ip,r in existing.items() if ip not in desired]
         posts=[{"type":"A","name":c.DOMAIN,"content":ip,"ttl":TTL,"proxied":False,"comment":COMMENT}
                for ip in desired if ip not in existing]
-        if any(x["id"]==current.fixed_id for x in deletes):raise d.CFError("CF_SCOPE_GUARD")
         if guard is None or not guard():raise d.CFError("CF_CONCURRENT_CHANGE")
         self.request("POST",payload={"deletes":deletes,"patches":[],"posts":posts})
         try:after=self.snapshot()
         except c.ControllerError as exc:raise d.CFError("CF_API_WRITE_VERIFY",uncertain=True) from exc
-        if after.fixed_id != current.fixed_id or after.baseline != current.baseline or not after.matches(desired):
+        if after.baseline != current.baseline or not after.matches(desired):
             raise d.CFError("CF_API_WRITE_VERIFY", uncertain=True)
         return True
 
-class DeSECA:
-    """Exact apex A RRset, always containing the Netlify address."""
-    def __init__(self,token,session=None):
-        if not token or "\n" in token or "\r" in token:raise c.ControllerError("DESEC_A_TOKEN_MISSING")
-        self.token=token;self.session=session or requests.Session()
-    def request(self,method,records=None):
-        if method=="GET" and records is None:url,payload=A_URL,None
-        elif method=="PATCH" and records is not None:
-            addresses = d.apex_ipv4_records(records)
-            if FIXED not in addresses:
-                raise c.ControllerError("DESEC_A_SCOPE_GUARD")
-            url = c.API_BULK
-            payload = [{"subname": "", "type": "A", "ttl": TTL, "records": list(addresses)}]
-        else:raise c.ControllerError("DESEC_A_SCOPE_GUARD")
-        try:
-            r=self.session.request(method,url,json=payload,headers={"Authorization":"Token "+self.token,"Accept":"application/json"},timeout=(3,5),verify=True,allow_redirects=False)
-        except requests.RequestException as e:raise c.ApiError("DESEC_A_TRANSPORT",uncertain=method=="PATCH") from e
-        if r.status_code not in (200,201,204):
-            raise c.ApiError("DESEC_A_HTTP_"+str(r.status_code),uncertain=method=="PATCH" and r.status_code>=500)
-        if method=="PATCH":return None
-        try:return r.json()
-        except ValueError as e:raise c.ApiError("DESEC_A_RESPONSE") from e
+class DeSECA(c.DeSEC):
+    """Use the shared deSEC API client, scoped to the apex A RRset."""
+
+    rrset_url = A_URL
+    credential_name = "DESEC_APEX_A_TOKEN"
+
+    def __init__(self, token, session=None, sleep=None):
+        super().__init__(token, session, sleep=sleep or time.sleep, read_attempts=4)
+
+    @staticmethod
+    def assert_payload(payload):
+        if not isinstance(payload, list) or len(payload) != 1 or not isinstance(payload[0], dict):
+            raise c.ControllerError("DESEC_A_SCOPE_GUARD")
+        item = payload[0]
+        if (set(item) - {"subname", "type", "ttl", "records"} or item.get("subname") != ""
+                or item.get("type") != "A" or item.get("ttl", TTL) != TTL):
+            raise c.ControllerError("DESEC_A_SCOPE_GUARD")
+        records = d.apex_ipv4_records(item.get("records"))
+        if records and item.get("ttl") != TTL:
+            raise c.ControllerError("DESEC_A_SCOPE_GUARD")
+
     def snapshot(self):
-        r=self.request("GET")
-        if (not isinstance(r,dict) or r.get("domain",c.DOMAIN)!=c.DOMAIN or r.get("subname")!="" or r.get("type")!="A" or r.get("ttl")!=TTL or not isinstance(r.get("records"),list) or r["records"].count(FIXED)!=1):
+        rrset = self.request("GET", self.rrset_url)
+        if rrset is None:
+            return None
+        if (not isinstance(rrset, dict) or rrset.get("domain", c.DOMAIN) != c.DOMAIN
+                or rrset.get("subname") != "" or rrset.get("type") != "A"):
             raise c.ControllerError("DESEC_A_CONFIG_GUARD")
         try:
-            records = d.apex_ipv4_records(r["records"])
+            records = d.apex_ipv4_records(rrset.get("records"))
         except c.ControllerError as exc:
             raise c.ControllerError("DESEC_A_CONFIG_GUARD") from exc
-        touched=r.get("touched")
-        if touched is not None and not isinstance(touched,str):raise c.ControllerError("DESEC_A_RESPONSE")
-        return c.Snapshot(records,TTL,touched)
-    def replace(self,initial,desired,guard):
+        ttl, touched = rrset.get("ttl"), rrset.get("touched")
+        if type(ttl) is not int or not 1 <= ttl <= 86400 or (
+                touched is not None and not isinstance(touched, str)):
+            raise c.ControllerError("DESEC_A_RESPONSE")
+        return c.Snapshot(records, ttl, touched)
+
+    def replace(self, initial, desired, guard):
         desired = d.apex_ipv4_records(desired)
-        if FIXED not in desired:
-            raise c.ControllerError("DESEC_A_SCOPE_GUARD")
-        current=self.snapshot()
-        if current!=initial:raise c.ControllerError("DESEC_A_CONCURRENT_CHANGE")
-        if current.records==desired:return False
-        if not guard():raise c.ControllerError("DESEC_A_CONTROL_HOLD")
-        self.request("PATCH",desired)
-        after=self.snapshot()
-        if after.records!=desired:raise c.ApiError("DESEC_A_WRITE_VERIFY",uncertain=True)
+        current = self.snapshot()
+        if current != initial:
+            raise c.ControllerError("DESEC_A_CONCURRENT_CHANGE")
+        if c.matches(current, desired, TTL):
+            return False
+        if not guard():
+            raise c.ControllerError("DESEC_A_CONTROL_HOLD")
+        item = {"subname": "", "type": "A", "records": list(desired)}
+        if desired:
+            item["ttl"] = TTL
+        self.request("PATCH", c.API_BULK, [item])
+        try:
+            after = self.snapshot()
+        except c.ControllerError as exc:
+            raise c.ApiError("DESEC_A_WRITE_VERIFY", uncertain=True) from exc
+        if not c.matches(after, desired, TTL):
+            raise c.ApiError("DESEC_A_WRITE_VERIFY", uncertain=True)
         return True
+
 
 def https_ok(ip):
     try:
-        if ip != FIXED:
-            d.cf_ipv4_records([ip])
+        d.cf_ipv4_records([ip])
         r=subprocess.run(["curl","--noproxy","*","--silent","--show-error","--head","--max-time","5","--connect-timeout","3",
             "--resolve",c.DOMAIN+":443:"+ip,"--dump-header","-","--output","/dev/null","https://"+c.DOMAIN+"/"],
             capture_output=True,text=True,timeout=6)
@@ -189,45 +205,26 @@ def https_ok(ip):
                 and int(ma.group(1))>=31536000 and "includesubdomains" in sts and "preload" in sts)
     except (OSError,subprocess.SubprocessError,c.ControllerError,ValueError):return False
 
-def observe(state,now,sleep=time.sleep):
-    diag={};samples=[];endpoints={};trusted=False;previous=m.recent_endpoints(state,now);candidate=None
-    for i in range(c.ROUNDS):
-        if i:sleep(c.ROUND_INTERVAL)
-        endpoints,trusted=c.discover(diag,include_desec=False)
-        if trusted:break
-        if previous:
-            next_candidate=d.fallback_candidates(previous,diag)
-            if next_candidate is None:samples=[];candidate=None
-            else:
-                if next_candidate!=candidate:samples=[];candidate=next_candidate
-                samples.append(d.sample(candidate,suspected=bool(samples and samples[-1].all_cf_down),rrtype="A"))
-                previous=candidate
-    if not trusted:
-        action,desired,reason=d.decide(samples,False,len(samples)==c.ROUNDS)
-    else:
-        samples=[d.sample(endpoints,rrtype="A")]
-        source=d.common_records(samples)
-        if source and samples[0].cf_soa_ok and state["source"]==list(source):
-            action,desired,reason="sync",source,"DUAL_SYNC"
-        else:
-            for _ in range(c.ROUNDS-1):
-                sleep(c.ROUND_INTERVAL)
-                samples.append(d.sample(endpoints,suspected=samples[-1].all_cf_down,rrtype="A"))
-            action,desired,reason=d.decide(samples,True)
-    if action=="sync":
-        with ThreadPoolExecutor(max_workers=min(8,len(desired))) as pool:
-            tls=list(pool.map(https_ok,desired))
-        if not all(tls):return "hold",(),"A_HTTPS_HOLD",len(samples)
-    if trusted and (action=="sync" or reason=="DUAL_SOURCE_NODATA"):
-        m.remember_endpoints(state,endpoints,now);state["source"]=list(desired)
-    return action,desired,reason,len(samples)
+def validate_ipv4_candidate(addresses):
+    with ThreadPoolExecutor(max_workers=min(8, len(addresses))) as pool:
+        if not all(pool.map(https_ok, addresses)):
+            return "A_HTTPS_HOLD"
+    return None
+
+
+def observe(state, now, sleep=None):
+    result = {}
+    action, desired, reason = d.observe_managed_source(
+        state, now, result, rrtype="A", validate_candidate=validate_ipv4_candidate, sleep=sleep)
+    return action, desired, reason, len(result["rounds"])
+
 
 def run(state,apply=False,*,environ=None,reader=None,cf_api=None,ds_api=None,invalidate=None,now=None,observer=observe):
     env=os.environ if environ is None else environ
     now=now or datetime.now(timezone.utc);state=deepcopy(validate(state))
     reader=reader or (lambda:c.read_maintenance_state(env.get("GITHUB_TOKEN","")))
     maintenance=c.checked_maintenance(reader)
-    result={"rrtype":"A","source_query":d.SOURCE,"fixed_netlify":FIXED,"ttl":TTL,"mode":"apply" if apply else "observe",
+    result={"rrtype":"A","source_query":d.SOURCE,"ttl":TTL,"mode":"apply" if apply else "observe",
             "control":maintenance.state,"status":"HOLD","action":"hold","reason":"A_CONTROL_HOLD","rounds":0,
             "backup_addresses":[],"providers":{"cloudflare":"RETAINED","desec":"RETAINED"}}
     if maintenance.state not in ("open","closed"):return result,state
@@ -237,9 +234,10 @@ def run(state,apply=False,*,environ=None,reader=None,cf_api=None,ds_api=None,inv
     else:action,desired,reason,rounds=observer(state,now)
     desired=d.cf_ipv4_records(desired)
     result.update(action=action,reason=reason,rounds=rounds,backup_addresses=list(desired))
-    if action=="hold":return result,state
     if not apply:
-        result["status"]="OBSERVE";return result,state
+        if action != "hold":
+            result["status"] = "OBSERVE"
+        return result, state
     if (cf_api is None and not env.get("CLOUDFLARE_APEX_AAAA_TOKEN")) or (ds_api is None and not env.get("DESEC_APEX_A_TOKEN")):
         result.update(status="HOLD",reason="A_CREDENTIALS_MISSING");return result,state
     cf_api=cf_api or CloudflareA(env["CLOUDFLARE_APEX_AAAA_TOKEN"])
@@ -253,30 +251,40 @@ def run(state,apply=False,*,environ=None,reader=None,cf_api=None,ds_api=None,inv
     except d.CFError as exc:
         unavailable = exc.code in {"CF_API_TRANSPORT", "CF_API_HTTP_500", "CF_API_HTTP_502",
                                    "CF_API_HTTP_503", "CF_API_HTTP_504"}
-        if not (cf_down and unavailable and state["baseline"]):
+        if not (cf_down and unavailable and state["baseline"] is not None):
             result.update(reason=exc.code)
             return result, state
         cf_initial = None
         baseline = tuple(state["baseline"])
 
-    # Untagged values are Cloudflare's ordinary apex A records. When one also
-    # appears in the discovered source, its ordinary ownership wins.
+    previous_baseline = state["baseline"] or []
+    result["ordinary_addresses"] = list(baseline)
+    state["baseline"] = list(baseline)
+    if action == "hold":
+        # Leave the managed addresses in place while ordinary reconciliation
+        # uses the fresh baseline. Wait if their last placement is unverified.
+        if state["desec_managed"] is None or state["providers"]["desec"] is None:
+            return result, state
+        desired = tuple(state["desec_managed"])
+    # An ordinary address takes precedence over the discovered source.
     desired = tuple(address for address in desired if address not in baseline)
     desec_target = d.apex_ipv4_records(sorted({*baseline, *desired}))
     managed_cf = {r.address for r in cf_initial.records} if cf_initial else set()
-    known_desec = {*baseline, *managed_cf, *desired, *state["known_desec"],
+    known_desec = {*baseline, *previous_baseline, *managed_cf, *desired, *state["known_desec"],
                    *(state["providers"]["desec"] or ())}
-    result.update(backup_addresses=list(desired), ordinary_addresses=list(baseline))
-    state["baseline"] = list(baseline)
+    if action != "hold":
+        result["backup_addresses"] = list(desired)
     state["control"] = maintenance.state
-    need_cf = not cf_down and not cf_initial.matches(desired)
+    need_cf = action != "hold" and not cf_down and not cf_initial.matches(desired)
     need_ds = force_stop or state["providers"]["desec"] != list(desec_target)
     guard = lambda: c.checked_maintenance(reader).state == maintenance.state
     if need_cf or need_ds:
         if invalidate is None or not guard():
             result.update(reason="A_STATE_OR_CONTROL_HOLD")
             return result, state
-        if cf_initial is not None:
+        managed_change = action != "hold" and (
+            need_cf or state["desec_managed"] != list(desired))
+        if cf_initial is not None and managed_change:
             try:
                 if cf_api.snapshot() != cf_initial:
                     raise d.CFError("CF_CONCURRENT_CHANGE")
@@ -296,31 +304,39 @@ def run(state,apply=False,*,environ=None,reader=None,cf_api=None,ds_api=None,inv
 
     def error_code(exc):
         code = str(exc)
-        return code if re.fullmatch(r"(?:CF|DESEC_A)_[A-Z0-9_]{1,80}", code) else "API_UNCONFIRMED"
+        if re.fullmatch(r"(?:CF|DESEC_A)_[A-Z0-9_]{1,80}", code):
+            return code
+        if isinstance(exc, c.ApiError):
+            return d.ds_error(exc)["code"]
+        return "API_UNCONFIRMED"
 
     def reconcile_desec():
         if not need_ds:
             return "CHECKPOINT_VERIFIED"
         try:
             initial = ds_api.snapshot()
-            if not set(initial.records) <= known_desec:
+            current = initial.records if initial else ()
+            if not set(current) <= known_desec:
                 return "DESEC_A_UNMANAGED_ADDRESSES"
-            # Remember only values actually read or attempted so a retry can
-            # recognize our previous writes and preserve everything else.
-            state["known_desec"] = sorted({*initial.records, *desec_target})
+            # Keep previous and proposed values recognizable after a retry.
+            state["known_desec"] = sorted({*current, *desec_target})
 
             def desec_guard():
                 return guard() and (cf_initial is None or cf_api.apex_snapshot().baseline == baseline)
 
-            changed = ds_api.replace(initial, desec_target, desec_guard)
+            outcome = d.retry_desec_change(
+                lambda: {"api_verified": True, "changed": ds_api.replace(initial, desec_target, desec_guard)},
+                ds_api, initial, desec_target, desec_guard)
             state["known_desec"] = list(desec_target)
-            return "API_CHANGED_VERIFIED" if changed else "API_VERIFIED"
+            return "API_CHANGED_VERIFIED" if outcome["changed"] else "API_VERIFIED"
         except c.ControllerError as exc:
             return error_code(exc)
 
     def reconcile_cloudflare():
         if cf_down:
             return "RETAINED_DNS_DOWN"
+        if action == "hold":
+            return "RETAINED"
         if not need_cf:
             return "API_VERIFIED"
         try:
@@ -339,9 +355,13 @@ def run(state,apply=False,*,environ=None,reader=None,cf_api=None,ds_api=None,inv
         state["providers"]["cloudflare"] = list(desired)
     if ds_result in valid:
         state["providers"]["desec"] = list(desec_target)
+        state["desec_managed"] = list(desired)
     complete = ds_result in valid and (cf_result in valid or cf_down)
-    result["status"] = ("STOPPED" if maintenance.state == "closed" else
-                        "ACTIVE" if action == "sync" else "AUTO_WITHDRAWN") if complete else "PARTIAL"
+    if action == "hold":
+        result["status"] = "HOLD"
+    else:
+        result["status"] = ("STOPPED" if maintenance.state == "closed" else
+                            "ACTIVE" if action == "sync" else "AUTO_WITHDRAWN") if complete else "PARTIAL"
     return result,state
 
 def verify_publication(expected, sleep=time.sleep):
@@ -355,10 +375,11 @@ def verify_publication(expected, sleep=time.sleep):
 
     def probe(target):
         name, ip = target
-        answer, signed_at_ttl = d.probe(ip, c.OWNER, rrtype="A")
+        answer, signed = d.probe(ip, c.OWNER, rrtype="A")
+        expected_state = "healthy" if expected else "nodata"
         return {"nameserver": name, "endpoint": ip, "addresses": list(answer.records),
-                "signed_at_ttl": signed_at_ttl,
-                "verified": signed_at_ttl and answer.state == "healthy" and answer.records == expected}
+                "answer_state": answer.state, "signed": signed,
+                "verified": signed and answer.state == expected_state and answer.records == expected}
 
     for attempt in range(3):
         if attempt:
@@ -367,9 +388,7 @@ def verify_publication(expected, sleep=time.sleep):
             rows = list(pool.map(probe, targets))
         print(json.dumps({"ipv4_authoritative_audit": rows}, sort_keys=True), flush=True)
         if all(row["verified"] for row in rows):
-            netlify_ok = https_ok(FIXED)
-            print(json.dumps({"netlify_pinned_https_verified": netlify_ok}), flush=True)
-            return netlify_ok
+            return True
     return False
 
 
@@ -378,7 +397,7 @@ def transition(state,result,run_url):
     stable["providers"]={k:("VERIFIED" if v in ("API_VERIFIED","API_CHANGED_VERIFIED","CHECKPOINT_VERIFIED") else v) for k,v in result["providers"].items()}
     fp=n.fingerprint(stable)
     if state["alert"]!=fp:
-        message=("SAM APEX IPv4 Backup — "+result["status"]+"\n"+c.DOMAIN+"\nFixed Netlify A protected: "+FIXED+
+        message=("SAM APEX IPv4 Backup — "+result["status"]+"\n"+c.DOMAIN+
                  "\nDesired Cloudflare backups: "+(", ".join(result["backup_addresses"]) or "none")+
                  "\nDecision: "+result["reason"]+"\n"+json.dumps(result["providers"],sort_keys=True)+"\n"+run_url)
         state["pending"]=(state["pending"]+[message])[-8:];state["alert"]=fp
@@ -407,9 +426,7 @@ def main():
     result,state=run(before,args.apply,invalidate=invalidate if store else None)
     print(json.dumps(result,sort_keys=True),flush=True)
     if not args.apply:
-        netlify_ok = https_ok(FIXED)
-        print(json.dumps({"netlify_pinned_https_verified": netlify_ok}), flush=True)
-        return 0 if result["status"] == "OBSERVE" and netlify_ok else 1
+        return 0 if result["status"] == "OBSERVE" else 1
     publication_required = result["status"] in ("ACTIVE", "STOPPED")
     if publication_required and not state["publication_verified"]:
         state["publication_verified"] = verify_publication(tuple(state["providers"]["desec"]))
