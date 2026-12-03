@@ -25,6 +25,7 @@ import dns.rrset
 # No modification to the apex AAAA controller or its state.
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "apex-aaaa"))
 import chat_notify as notify
+from monthly_event import capture_dnssec
 
 ROOT = Path(__file__).resolve().parent
 ZONE = dns.name.from_text("sevenangelsmassage.com.")
@@ -354,6 +355,12 @@ def main():
     with open(os.environ["GITHUB_STEP_SUMMARY"],"a") as f:
         f.write("## SAM DNSSEC monitor\n\n"+message(result,url).replace("\n","\n\n")+"\n")
     with open(os.environ["GITHUB_OUTPUT"],"a") as f:f.write("check_completed=true\n")
+    if os.getenv("GITHUB_EVENT_NAME") in {"schedule", "workflow_dispatch"}:
+        try:
+            recovered = previous is not None and previous["observed"] != fingerprint(result)
+            capture_dnssec(result["status"], recovered)
+        except (KeyError, OSError):
+            print("::warning::Could not record DNSSEC monthly summary telemetry.")
     return 0 if result["status"]=="HEALTHY" and not failed else 1
 
 if __name__=="__main__":sys.exit(main())

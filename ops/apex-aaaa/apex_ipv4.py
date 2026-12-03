@@ -19,6 +19,7 @@ import time
 import controller as c
 import dual_controller as d
 import chat_notify as n
+from monthly_event import record_delta
 import reconcile_state as m
 
 ARTIFACT = "apex-ipv4-backup-state-v1"
@@ -277,6 +278,7 @@ def run(state,apply=False,*,environ=None,reader=None,cf_api=None,ds_api=None,inv
     managed_cf = {r.address for r in cf_initial.records} if cf_initial else set()
     known_managed = {*managed_cf, *(state["desec_managed"] or ())}
     managed_changes = {}
+    record_changes = {}
     known_desec = {*baseline, *previous_baseline, *managed_cf, *desired, *state["known_desec"],
                    *(state["providers"]["desec"] or ())}
     if action != "hold":
@@ -334,6 +336,7 @@ def run(state,apply=False,*,environ=None,reader=None,cf_api=None,ds_api=None,inv
             outcome = d.retry_desec_change(
                 lambda: {"api_verified": True, "changed": ds_api.replace(initial, desec_target, desec_guard)},
                 ds_api, initial, desec_target, desec_guard)
+            record_changes["deSEC"] = record_delta(current, desec_target, outcome["changed"])
             state["known_desec"] = list(desec_target)
             managed_added = set(desired) - set(current)
             managed_removed = set(current) & (known_managed - set(desired) - set(baseline))
@@ -352,6 +355,7 @@ def run(state,apply=False,*,environ=None,reader=None,cf_api=None,ds_api=None,inv
             return "API_VERIFIED"
         try:
             changed = d.safe_cf_replace(cf_api, cf_initial, desired, guard)
+            record_changes["Cloudflare"] = record_delta(managed_cf, desired, changed)
             return "API_CHANGED_VERIFIED" if changed else "API_VERIFIED"
         except c.ControllerError as exc:
             return error_code(exc)
@@ -364,6 +368,7 @@ def run(state,apply=False,*,environ=None,reader=None,cf_api=None,ds_api=None,inv
     if cf_result == "API_CHANGED_VERIFIED":
         managed_changes["cloudflare"] = action
     result["managed_changes"] = managed_changes
+    result["monthly_record_changes"] = record_changes
     valid = {"API_CHANGED_VERIFIED", "API_VERIFIED", "CHECKPOINT_VERIFIED"}
     if cf_result in valid:
         state["providers"]["cloudflare"] = list(desired)
@@ -466,6 +471,7 @@ def main():
         state["publication_verified"] = verify_publication(tuple(state["providers"]["desec"]))
     if args.result_file:
         report = notification_result(result)
+        report["monthly_record_changes"] = result.get("monthly_record_changes", {})
         report["duration_ms"] = round((time.monotonic() - started) * 1000)
         report["observed_at"] = n.stamp(datetime.now(timezone.utc))
         path = Path(args.result_file)

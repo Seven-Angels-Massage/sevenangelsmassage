@@ -10,10 +10,14 @@ Issue #4 controls the managed apex A and AAAA addresses in both Cloudflare and d
 - A normal ordinary-only update does not trigger a managed IPv4 Google Chat notification. When managed DNS is inconclusive, the ordinary mirror can update deSEC while preserving its last verified managed addresses. If the last placement is unknown, a fresh verified managed decision is needed before writing the combined RRset.
 - Keep `PAUSE_APEX_A_SYNC=true` and `PAUSE_APEX_AAAA_SYNC=true` on `cf-to-desec-sync`. The Worker mirrors ordinary records at other hostnames. The Python IPv4 step mirrors the apex A set because deSEC stores all apex A values as one RRset.
 
+## Ordinary apex AAAA
+
+Use a DNS-only apex AAAA record with TTL 900. Only the exact comment `SAM managed apex IPv6 backup` marks a managed row. Python mirrors ordinary AAAA to deSEC while START or STOP is active. The Worker confirms ordinary changes through deSEC and reports them through its usual Telegram notifications and monthly summary.
+
 ## Managed A and AAAA
 
 1. Both families query the two Cloudflare authorities for `cloudflare.sevenangelsmassage.com` and check the zone SOA. An unchanged known source uses one observation. New, absent or uncertain data uses four rounds five seconds apart, with the same quorum, fallback and confirmed-outage logic. New IPv4 addresses also pass direct HTTPS and HSTS checks. AAAA verifies Cloudflare IPv6 ranges.
-2. Both use saved destination state and scoped API clients. A and AAAA skip management writes when the destinations match. The A step reuses the one Cloudflare API read used for the ordinary mirror. An unchanged AAAA run uses its checkpoint and makes zero Cloudflare or deSEC management calls. Neither family makes a deSEC management call on its matching checkpoint.
+2. Both use saved destination state and scoped API clients. A and AAAA skip management writes when the destinations match. The A step reuses the one Cloudflare API read used for the ordinary mirror. Each family reads the Cloudflare apex through the management API to see the ordinary records. On an unchanged run, each reuses its verified checkpoint and skips the deSEC management API and DNS writes.
 3. START restores the verified managed A and AAAA addresses on both providers. STOP withdraws managed addresses on both providers. The Cloudflare copy of ordinary apex A is mirrored to deSEC in either state. If an ordinary Cloudflare A also appears in the managed source, the ordinary entry takes precedence.
 4. A confirmed Cloudflare authoritative outage retains Cloudflare's configuration while removing managed addresses from deSEC. Confirmed source NODATA removes the managed addresses from both providers. Inconclusive evidence holds the managed addresses.
 5. Each family keeps a separate checkpoint. When a provider needs work, the controller rechecks the current START/STOP state. An ambiguous deSEC write is checked against the API before any retry. A Rate Limit response ends writes to that provider for the current run.
