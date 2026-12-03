@@ -105,11 +105,46 @@ class Tests(unittest.TestCase):
     def test_hold_no_writes(self):
         r,s,cf,ds,inv=self.run_case(observer=lambda *_:("hold",(),"A_HTTPS_HOLD",1))
         self.assertEqual(r["status"],"HOLD");cf.apex_snapshot.assert_called_once();ds.snapshot.assert_not_called()
-    def test_alert_dedup(self):
-        r,s,*_=self.run_case();a.transition(s,r,"https://github.com/example")
-        self.assertEqual(len(s["pending"]),1);s["pending"].clear()
-        r["providers"]={"cloudflare":"CHECKPOINT_VERIFIED","desec":"CHECKPOINT_VERIFIED"}
-        a.transition(s,r,"https://github.com/example/2");self.assertEqual(s["pending"],[])
+    def test_managed_a_uses_shared_chat_classification_and_rendering(self):
+        result, _, *_ = self.run_case()
+        report = a.notification_result(result)
+        active = a.n.classify(report, "success", "A")
+        event = a.n.build_event(active, None, report, "100", 1, NOW, 0)
+        self.assertEqual(active["status"], "ACTIVE")
+        self.assertIn("Record: @ A", event["message"])
+        self.assertIn("IPv4 records: 2", event["message"])
+        self.assertIn("deSEC API change: A updated", event["message"])
+        self.assertEqual(a.n.display_metadata(report, active)["provider_changes"],
+                         {"cloudflare": "sync", "desec": "sync"})
+        a.n.validate_state_item(active)
+        with self.assertRaises(a.n.NotificationError):
+            a.n.classify(report, "success")
+
+        unchanged = {**result, "managed_changes": {},
+                     "providers": {"cloudflare": "API_VERIFIED", "desec": "CHECKPOINT_VERIFIED"}}
+        verified = a.notification_result(unchanged)
+        self.assertEqual(a.n.notification_fingerprint(a.n.classify(verified, "success", "A")),
+                         a.n.notification_fingerprint(active))
+        self.assertFalse(a.n.display_metadata(verified, active)["changed"])
+
+    def test_shared_managed_a_stop_hold_error_and_recovery(self):
+        healthy, _, *_ = self.run_case()
+        stopped, _, *_ = self.run_case(reader=lambda: CLOSED)
+        held, _, *_ = self.run_case(observer=lambda *_: ("hold", (), "DUAL_DNS_INCONCLUSIVE", 4))
+        failed = {**healthy, "providers": {**healthy["providers"], "desec": "DESEC_API_HTTP_429"},
+                  "status": "PARTIAL", "managed_changes": {}}
+        for raw, status, label in ((stopped, "STOPPED", "STOP confirmed"), (held, "HOLD", "on hold"),
+                                   (failed, "ERROR", "sync ERROR")):
+            report = a.notification_result(raw)
+            classified = a.n.classify(report, "success", "A")
+            self.assertEqual(classified["status"], status)
+            event = a.n.build_event(classified, None, report, "100", 1, NOW, 0)
+            self.assertIn(label, event["message"])
+        report = a.notification_result(healthy)
+        active = a.n.classify(report, "success", "A")
+        event = a.n.build_event(active, classified, report, "101", 1, NOW, 0)
+        self.assertIn("sync recovered", event["message"])
+
     def test_bad_state_rejected(self):
         s=a.empty();s["providers"]["desec"]=("8.8.8.8",)
         with self.assertRaises(a.n.NotificationError):a.validate(s)
@@ -159,16 +194,17 @@ class Tests(unittest.TestCase):
 
     def test_delete_netlify_with_managed_backups_and_without_alert(self):
         live, saved, *_ = self.run_case()
-        a.transition(saved, live, "https://github.com/example")
-        saved["pending"].clear()
+        old = a.n.classify(a.notification_result(live), "success", "A")
 
         result, state, cf, ds, _ = self.run_case(
             saved, baseline=(), managed=IPS, ds_addresses=tuple(sorted([*BASE, *IPS])))
         self.assertEqual(result["status"], "ACTIVE")
         self.assertEqual(ds.replace.call_args.args[1], IPS)
         cf.replace.assert_not_called()
-        a.transition(state, result, "https://github.com/example/2")
-        self.assertEqual(state["pending"], [])
+        report = a.notification_result(result)
+        current = a.n.classify(report, "success", "A")
+        self.assertEqual(a.n.notification_fingerprint(current), a.n.notification_fingerprint(old))
+        self.assertFalse(a.n.display_metadata(report, current)["changed"])
 
     def test_stop_and_delete_last_ordinary_a(self):
         r, saved, *_ = self.run_case(
