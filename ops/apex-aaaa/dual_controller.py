@@ -34,7 +34,7 @@ ZONE_ID = "71c82fe983658e4aea213fc38acfe425"
 CF_URL = f"https://api.cloudflare.com/client/v4/zones/{ZONE_ID}/dns_records"
 MANAGED_A_COMMENT = "SAM managed apex IPv4 backup"
 MANAGED_AAAA_COMMENT = "SAM managed apex IPv6 backup"
-SOURCE_CNAME = "public.r2.dev"
+SOURCE_CNAME = n.MANAGED_SOURCE_TARGET
 CF_ATTEMPTS = 4
 ROOTS = ("198.41.0.4", "192.33.4.12")
 

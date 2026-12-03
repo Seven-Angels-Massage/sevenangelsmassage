@@ -12,7 +12,7 @@ import chat_notify as n
 
 ARTIFACT_NAME = "apex-aaaa-reconcile-state-v1"
 TTL = 900
-SOURCE_NAME = "cloudflare." + c.DOMAIN
+SOURCE_NAME = n.MANAGED_SOURCE
 FALLBACK_MAX_AGE = timedelta(minutes=15)
 REFRESH_AFTER = timedelta(minutes=5)
 
@@ -46,20 +46,17 @@ def normalize_endpoints(values):
 
 def validate(saved):
     template = empty()
-    # Existing v1 checkpoints have no owner field: they came from the old www source.
-    # Validate their original fields, retain verified destinations and endpoint discovery,
-    # but clear the source so the new owner requires all four direct observations.
+    # Older checkpoints without an owner also require fresh observations.
     ordinary_fields = {"baseline", "desec_managed", "known_desec"}
-    legacy = isinstance(saved, dict) and "source_owner" not in saved
-    if legacy:
-        saved = {**saved, "source_owner": SOURCE_NAME, "source": None}
+    if isinstance(saved, dict) and "source_owner" not in saved:
+        saved = {**saved, "source_owner": n.LEGACY_MANAGED_SOURCE}
     if isinstance(saved, dict) and set(saved) == set(template) - ordinary_fields:
         managed = saved.get("providers")
         managed = managed.get("desec") if isinstance(managed, dict) else None
         saved = {**saved, "baseline": None, "desec_managed": managed, "known_desec": []}
     if (not isinstance(saved, dict) or set(saved) != set(template)
             or any(saved[k] != template[k] for k in ("version", "repository", "domain", "workflow_id", "ttl"))
-            or saved["source_owner"] != SOURCE_NAME
+            or saved["source_owner"] not in (SOURCE_NAME, n.LEGACY_MANAGED_SOURCE)
             or type(saved["version"]) is not int or type(saved["ttl"]) is not int
             or saved["control"] not in ("open", "closed", "unknown")
             or not isinstance(saved["providers"], dict) or set(saved["providers"]) != {"cloudflare", "desec"}):
@@ -82,6 +79,9 @@ def validate(saved):
         if normalize_endpoints(saved["endpoints"]) != saved["endpoints"]:
             raise n.NotificationError("Invalid reconciliation endpoint set")
         n.parsed_time(saved["endpoints_verified_at"])
+    if saved["source_owner"] != SOURCE_NAME:
+        # Preserve destination and nameserver evidence, but confirm www from scratch.
+        saved = {**saved, "source_owner": SOURCE_NAME, "source": None}
     return saved
 
 
