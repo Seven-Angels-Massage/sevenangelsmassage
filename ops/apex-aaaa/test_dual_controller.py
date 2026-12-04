@@ -291,9 +291,10 @@ class PolicyTests(unittest.TestCase):
     def test_stop_forces_first_withdrawal_and_stays_silent_until_start(self):
         self.reader.return_value = CLOSED
         self.setup_withdraw()
+        self.cf.snapshot.side_effect = AssertionError("STOP must not depend on the www source configuration")
         result, rounds, _ = self.run_case(saved=checkpoint(), maintenance_only=True)
         self.assertEqual(rounds, 0)
-        self.cf.replace.assert_called_once_with(cfstate(), (), guard=ANY)
+        self.cf.replace.assert_called_once_with(cfstate(), (), guard=ANY, stop=True)
         self.ds.replace.assert_called_once_with((), 900)
         self.assertEqual(n.classify(result, "success")["status"], "STOPPED")
         self.cf.reset_mock()
@@ -330,7 +331,7 @@ class PolicyTests(unittest.TestCase):
         self.ds.snapshot.side_effect = [combined, combined, c.Snapshot((ORDINARY,), 900)]
         result, rounds, _ = self.run_case(saved=checkpoint(), maintenance_only=True)
         self.assertEqual(rounds, 0)
-        self.cf.replace.assert_called_once_with(cfstate(baseline=(ORDINARY,)), (), guard=ANY)
+        self.cf.replace.assert_called_once_with(cfstate(baseline=(ORDINARY,)), (), guard=ANY, stop=True)
         self.ds.replace.assert_called_once_with((ORDINARY,), 900)
         self.assertEqual(n.classify(result, "success")["status"], "STOPPED")
         self.assertEqual(result["checkpoint"]["desec_managed"], [])
@@ -534,3 +535,16 @@ class CloudflareApiTests(unittest.TestCase):
             {"type": "AAAA", "name": c.DOMAIN, "content": value, "ttl": 900, "proxied": False,
              "comment": d.MANAGED_AAAA_COMMENT}
             for value in V6])
+
+    def test_stop_delete_batch_does_not_read_www_and_cannot_publish(self):
+        api = d.Cloudflare("fake", session=Mock())
+        before = cfstate(baseline=(ORDINARY,))
+        after = cfstate((), baseline=(ORDINARY,))
+        with patch.object(api, "apex_snapshot", side_effect=[before, after]), \
+             patch.object(api, "snapshot", side_effect=AssertionError("STOP must not read www")), \
+             patch.object(api, "request") as req:
+            with self.assertRaisesRegex(d.CFError, "CF_SCOPE_GUARD"):
+                api.replace(before, V6, guard=lambda: True, stop=True)
+            self.assertTrue(api.replace(before, (), guard=lambda: True, stop=True))
+        req.assert_called_once_with("POST", payload={"deletes": [{"id": r.id} for r in before.records],
+                                                    "patches": [], "posts": []})

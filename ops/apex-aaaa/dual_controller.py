@@ -198,10 +198,13 @@ class Cloudflare:
                  and cn[0].get("content") == SOURCE_CNAME and cn[0].get("proxied") is True)
         return CFState(apex.records, ready, apex.baseline)
 
-    def replace(self, initial, desired, *, guard=None):
+    def replace(self, initial, desired, *, guard=None, stop=False):
         """Read again before the batch; never use arbitrary IDs or modify A/www/source."""
         desired = c.ipv6_records(desired)
-        current = self.snapshot()
+        if stop and (desired or guard is None):
+            raise CFError("CF_SCOPE_GUARD")
+        snapshot = self.apex_snapshot if stop else self.snapshot
+        current = snapshot()
         if current != initial:
             raise CFError("CF_CONCURRENT_CHANGE")
         if not current.ready:
@@ -228,7 +231,7 @@ class Cloudflare:
             raise CFError("CF_CONCURRENT_CHANGE")
         self.request("POST", payload={"deletes": deletes, "patches": patches, "posts": posts})
         try:
-            after = self.snapshot()
+            after = snapshot()
         except c.ControllerError as exc:
             raise CFError("CF_API_WRITE_VERIFY", uncertain=True) from exc
         if after.baseline != current.baseline or not after.matches(desired):
@@ -405,11 +408,11 @@ def cf_error(exc):
     return status("CF_API_RESPONSE")
 
 
-def read_cf(api):
+def read_cf(api, *, stop=False):
     if api is None:
         return None, status("CF_API_MISSING")
     try:
-        state = api.snapshot()
+        state = api.apex_snapshot() if stop else api.snapshot()
         return state, status("CF_READY" if state.ready else "CF_CONFIG_GUARD")
     except c.ControllerError as exc:
         return None, cf_error(exc)
@@ -609,11 +612,11 @@ def run(apply=False, environ=None, *, maintenance_only=False, maintenance_reader
             return retained[0]
         if not need_cf:
             return status("CF_VERIFIED", verified=True, verification="CHECKPOINT")
-        initial, provider = read_cf(cf_api)
+        initial, provider = read_cf(cf_api, stop=closed)
         if provider["code"] != "CF_READY":
             return provider
         try:
-            changed = safe_cf_replace(cf_api, initial, managed, guard)
+            changed = safe_cf_replace(cf_api, initial, managed, guard, stop=closed)
             record_changes["Cloudflare"] = record_delta(
                 (row.address for row in initial.records), managed, changed)
             return status("CF_VERIFIED", verified=True, changed=changed, action=action, verification="API")
@@ -668,12 +671,14 @@ def run(apply=False, environ=None, *, maintenance_only=False, maintenance_reader
     return finish(action, managed if action == "sync" else desired, reason, cf, ds)
 
 
-def safe_cf_replace(api, initial, desired, guard, sleep=time.sleep):
+def safe_cf_replace(api, initial, desired, guard, sleep=time.sleep, *, stop=False):
+    write_options = {"guard": guard, "stop": True} if stop else {"guard": guard}
+    snapshot = api.apex_snapshot if stop else api.snapshot
     for attempt in range(CF_ATTEMPTS):
         if not guard():
             raise CFError("CF_CONCURRENT_CHANGE")
         try:
-            return api.replace(initial, desired, guard=guard)
+            return api.replace(initial, desired, **write_options)
         except CFError as exc:
             if not exc.uncertain:
                 raise
@@ -681,7 +686,7 @@ def safe_cf_replace(api, initial, desired, guard, sleep=time.sleep):
             # A successful matching read proves completion; a changed baseline
             # is not safe to overwrite automatically.
             try:
-                current = api.snapshot()
+                current = snapshot()
             except c.ControllerError:
                 raise exc
             if current.matches(desired):

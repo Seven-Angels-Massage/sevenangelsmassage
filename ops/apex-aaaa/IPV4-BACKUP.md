@@ -2,6 +2,8 @@
 
 Issue #4 controls the managed apex A and AAAA addresses in both Cloudflare and deSEC. The serialized GitHub Actions workflow uses the existing one-minute Google Apps Script dispatch. IPv4 apply requires `APEX_A_BACKUP_MODE=enabled` and `EXCLUSIVE_APEX_A_OWNER=true`, plus the existing dual-provider AAAA ownership settings.
 
+STOP can withdraw tagged managed apex records while www is DNS-only and points to Netlify for renewal. Restore the normal proxied Pages target before START.
+
 ## Ordinary apex A
 
 - Cloudflare is the source of truth. Add ordinary apex A records in Cloudflare as DNS-only with TTL 900. An empty comment or a personal description is fine. Only the exact Cloudflare record comment `SAM managed apex IPv4 backup` grants the Python controller ownership of a Cloudflare A row.
