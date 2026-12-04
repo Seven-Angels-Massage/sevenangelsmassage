@@ -88,6 +88,8 @@ is read-only and does not send Chat messages. Never enable live dual mode before
   Before enabling, verify both authorities' actual TTL/RRSIG, HTTPS/HSTS and
   DNSSEC; independent API writes can temporarily produce differing RRsets.
 - STOP: the first explicit issue close withdraws managed AAAA at both providers.
+  Cloudflare STOP reads only the apex, so it works while www points to Netlify
+  for certificate renewal. The normal www source guard still applies to START.
   Ordinary AAAA continues to mirror on later closed runs. Python deletes the
   deSEC AAAA RRset only when the combined list is empty.
 - During a managed HOLD, ordinary AAAA can still sync when the last managed

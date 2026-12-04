@@ -99,6 +99,20 @@ class Tests(unittest.TestCase):
     def test_stop_shared_issue_both_withdraw_extras(self):
         r,s,cf,ds,inv=self.run_case(reader=lambda:CLOSED,observer=lambda *_:self.fail("STOP must not depend on DNS"))
         self.assertEqual(r["status"],"STOPPED");self.assertEqual(cf.replace.call_args.args[1],());self.assertEqual(ds.replace.call_args.args[1],BASE)
+        self.assertTrue(cf.replace.call_args.kwargs["stop"])
+        cf.snapshot.assert_not_called()
+
+    def test_stop_cloudflare_batch_uses_apex_only(self):
+        api = a.CloudflareA("fake", session=Mock())
+        before = a.CFIPv4State((d.CFRecord("1" * 32, IPS[0], 900, False),), True, BASE)
+        after = a.CFIPv4State((), True, BASE)
+        with patch.object(api, "apex_snapshot", side_effect=[before, after]), \
+             patch.object(api, "snapshot", side_effect=AssertionError("STOP must not read www")), \
+             patch.object(api, "request") as req:
+            with self.assertRaisesRegex(d.CFError, "CF_SCOPE_GUARD"):
+                api.replace(before, IPS, guard=lambda: True, stop=True)
+            self.assertTrue(api.replace(before, (), guard=lambda: True, stop=True))
+        req.assert_called_once_with("POST", payload={"deletes": [{"id": "1" * 32}], "patches": [], "posts": []})
     def test_cf_dns_down_retains_cf_withdraws_ds_extras(self):
         r,s,cf,ds,inv=self.run_case(observer=lambda *_:("withdraw",(),"DUAL_DNS_DOWN",4))
         self.assertEqual(r["status"],"AUTO_WITHDRAWN");cf.replace.assert_not_called();self.assertEqual(ds.replace.call_args.args[1],BASE)

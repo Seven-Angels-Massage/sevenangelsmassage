@@ -116,9 +116,12 @@ class CloudflareA(d.Cloudflare):
                 or cn[0].get("content") != d.SOURCE_CNAME or cn[0].get("proxied") is not True):
             raise d.CFError("CF_CONFIG_GUARD")
         return self.apex_snapshot()
-    def replace(self,initial,desired,*,guard=None):
+    def replace(self,initial,desired,*,guard=None,stop=False):
         desired=d.cf_ipv4_records(desired)
-        current=self.snapshot()
+        if stop and (desired or guard is None):
+            raise d.CFError("CF_SCOPE_GUARD")
+        snapshot = self.apex_snapshot if stop else self.snapshot
+        current=snapshot()
         if current!=initial:raise d.CFError("CF_CONCURRENT_CHANGE")
         if set(desired) & set(current.baseline):raise d.CFError("CF_SCOPE_GUARD")
         if current.matches(desired):return False
@@ -128,7 +131,7 @@ class CloudflareA(d.Cloudflare):
                for ip in desired if ip not in existing]
         if guard is None or not guard():raise d.CFError("CF_CONCURRENT_CHANGE")
         self.request("POST",payload={"deletes":deletes,"patches":[],"posts":posts})
-        try:after=self.snapshot()
+        try:after=snapshot()
         except c.ControllerError as exc:raise d.CFError("CF_API_WRITE_VERIFY",uncertain=True) from exc
         if after.baseline != current.baseline or not after.matches(desired):
             raise d.CFError("CF_API_WRITE_VERIFY", uncertain=True)
@@ -300,7 +303,8 @@ def run(state,apply=False,*,environ=None,reader=None,cf_api=None,ds_api=None,inv
             need_cf or state["desec_managed"] != list(desired))
         if cf_initial is not None and managed_change:
             try:
-                if cf_api.snapshot() != cf_initial:
+                current_cf = cf_api.apex_snapshot() if maintenance.state == "closed" else cf_api.snapshot()
+                if current_cf != cf_initial:
                     raise d.CFError("CF_CONCURRENT_CHANGE")
             except d.CFError as exc:
                 result["providers"]["cloudflare"] = exc.code
@@ -362,7 +366,7 @@ def run(state,apply=False,*,environ=None,reader=None,cf_api=None,ds_api=None,inv
         if not need_cf:
             return "API_VERIFIED"
         try:
-            changed = d.safe_cf_replace(cf_api, cf_initial, desired, guard)
+            changed = d.safe_cf_replace(cf_api, cf_initial, desired, guard, stop=maintenance.state == "closed")
             record_changes["Cloudflare"] = record_delta(managed_cf, desired, changed)
             return "API_CHANGED_VERIFIED" if changed else "API_VERIFIED"
         except c.ControllerError as exc:
