@@ -1,20 +1,19 @@
+# fly.toml app configuration file generated for sevenangelsmassage on 2026-12-05T10:02:44Z
+#
+# See https://docs.fly.io/reference/configuration for information about how to use this file.
+#
+
 app = "sevenangelsmassage"
-primary_region = "iad"
+primary_region = 'iad'
 
 [http_service]
   internal_port = 8080
   force_https = true
-  auto_stop_machines = "stop"
+  auto_stop_machines = 'stop'
   auto_start_machines = true
-  min_machines_running = 0
-
-  [[http_service.checks]]
-    method = "GET"
-    path = "/healthz"
-    interval = "30s"
-    timeout = "2s"
-    grace_period = "10s"
+  min_machines_running = 1
+  checks = [{ grace_period = '10s', interval = '30s', method = 'GET', path = '/healthz', timeout = '2s' }]
 
 [[vm]]
-  size = "shared-cpu-1x"
-  memory = "256mb"
+  size = 'shared-cpu-1x'
+  memory = '256mb'
