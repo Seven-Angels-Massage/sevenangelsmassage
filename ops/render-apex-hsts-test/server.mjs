@@ -3,7 +3,7 @@ import { createServer } from "node:http";
 const headers = {
   "Strict-Transport-Security": "max-age=31536000; includeSubDomains; preload",
   "Cache-Control": "no-store",
-  "X-SAM-Redirect-Service": "render-apex-hsts-test",
+  "X-SAM-Redirect-Service": "render-apex-redirect",
 };
 
 const server = createServer((request, response) => {
