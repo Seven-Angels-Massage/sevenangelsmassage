@@ -1,0 +1,7 @@
+{
+  "name": "sevenangelsmassage-apex-redirect",
+  "private": true,
+  "engines": {
+    "node": "22.x"
+  }
+}
