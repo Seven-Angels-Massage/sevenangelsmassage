@@ -1,10 +1,14 @@
-"$schema" = "https://open-api.netlify.com/netlify.schema.json"
-
 [build]
-  command = "node netlify/prepare-standby.mjs"
-  publish = "public"
-  functions = "netlify/functions"
-  ignore = "bash ./ops/netlify/ignore-controller-only.sh"
+  publish = "ops/render-apex-hsts-test/netlify"
 
-[functions."sam-http"]
-  included_files = ["public/chat/fallback.html"]
+[[headers]]
+  for = "/*"
+  [headers.values]
+    X-Robots-Tag = "noindex, nofollow"
+    X-SAM-Art-Pilot = "netlify"
+    Strict-Transport-Security = "max-age=31536000; includeSubDomains; preload"
+
+[[redirects]]
+  from = "/*"
+  to = "/index.html"
+  status = 200
