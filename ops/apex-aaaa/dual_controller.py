@@ -28,6 +28,14 @@ from monthly_event import record_delta
 import reconcile_state as memory
 
 TTL = 900
+# Run 47932522886 verified these four ordinary apex records at deSEC before
+# Bunny rotated them out. Recover this specific lost checkpoint during rollout.
+RETIRED_BUNNY_AAAA_RECOVERY = frozenset({
+    "2400:52e0:1500::1093:1", "2400:52e0:1500::1095:1",
+    "2400:52e0:1500::1096:1", "2400:52e0:1500::715:1",
+})
+RECOVERY_START = datetime(2026, 12, 7, 22, 18, tzinfo=timezone.utc)
+RECOVERY_END = datetime(2026, 12, 9, tzinfo=timezone.utc)
 SOURCE = memory.SOURCE_NAME
 SOURCE_OWNER = dns.name.from_text(SOURCE)
 ZONE_ID = "71c82fe983658e4aea213fc38acfe425"
@@ -490,7 +498,8 @@ def observe_managed_source(state, now, result, *, rrtype="AAAA",
 
 
 def run(apply=False, environ=None, *, maintenance_only=False, maintenance_reader=None,
-        cf_api=None, ds_api=None, saved=None, invalidate=None, now=None, state_error=False):
+        cf_api=None, ds_api=None, saved=None, invalidate=None, now=None, state_error=False,
+        restore_ownership=None):
     env = os.environ if environ is None else environ
     now = now or datetime.now(timezone.utc)
     state = deepcopy(memory.validate(saved)) if saved is not None else memory.empty()
@@ -631,8 +640,18 @@ def run(apply=False, environ=None, *, maintenance_only=False, maintenance_reader
             return provider
         try:
             current = set(initial.records) if initial else set()
-            if not current <= known_desec:
-                return status("DESEC_AAAA_UNMANAGED_ADDRESSES")
+            unknown = current - known_desec
+            if unknown:
+                trusted = set(RETIRED_BUNNY_AAAA_RECOVERY) if RECOVERY_START <= now < RECOVERY_END else set()
+                if unknown - trusted and restore_ownership is not None:
+                    try:
+                        trusted.update(restore_ownership())
+                    except n.NotificationError:
+                        pass
+                if unknown - trusted:
+                    result["unrecognized_desec_addresses"] = sorted(unknown - trusted)
+                    return status("DESEC_AAAA_UNMANAGED_ADDRESSES")
+                result["recovered_desec_ownership"] = sorted(unknown)
             state["known_desec"] = sorted(current | set(target))
             def checked_write_control():
                 latest = c.checked_maintenance(reader)
@@ -737,27 +756,33 @@ def main(argv=None):
         if args.prune_state:
             if (os.environ.get("GITHUB_REF") != "refs/heads/main" or os.environ.get("GITHUB_REPOSITORY") != n.REPOSITORY):
                 return 1
-            store = memory.Store(os.environ.get("GITHUB_TOKEN", ""), os.environ.get("GITHUB_REPOSITORY_ID", ""))
-            store.prune()
+            credentials = (os.environ.get("GITHUB_TOKEN", ""), os.environ.get("GITHUB_REPOSITORY_ID", ""))
+            memory.Store(*credentials).prune()
+            memory.OwnershipStore(*credentials).prune()
             return 0
-        saved, store, state_error = None, None, False
+        saved, store, ownership_store, state_error = None, None, None, False
         if args.apply:
             if (os.environ.get("GITHUB_REF") != "refs/heads/main" or os.environ.get("GITHUB_REPOSITORY") != n.REPOSITORY
                     or not os.environ.get("DNS_STATE_PATH")):
                 raise c.ControllerError("Live reconciliation checkpoint configuration unavailable")
             try:
-                store = memory.Store(os.environ.get("GITHUB_TOKEN", ""), os.environ.get("GITHUB_REPOSITORY_ID", ""))
+                credentials = (os.environ.get("GITHUB_TOKEN", ""), os.environ.get("GITHUB_REPOSITORY_ID", ""))
+                store = memory.Store(*credentials)
+                ownership_store = memory.OwnershipStore(*credentials)
                 saved, _ = store.restore()
             except n.NotificationError:
                 state_error = True
         result = run(args.apply, maintenance_only=args.maintenance_only, saved=saved,
-                     invalidate=store.invalidate if store else None, state_error=state_error)
+                     invalidate=store.invalidate if store else None, state_error=state_error,
+                     restore_ownership=ownership_store.restore_records if ownership_store else None)
         checkpoint = result.pop("checkpoint", None)
         if checkpoint is not None:
             memory.save(checkpoint, os.environ["DNS_STATE_PATH"])
             if os.environ.get("GITHUB_OUTPUT"):
                 with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as stream:
                     stream.write("persist_dns_state=true\n")
+                    if result["providers"]["desec"]["verified"]:
+                        stream.write("persist_dns_ownership=true\n")
     except (c.ControllerError, n.NotificationError, requests.RequestException, OSError, ValueError):
         result = {"domain": c.DOMAIN, "rrtype": "AAAA", "subname": "", "dual_provider": True,
                   "mode": "apply" if args.apply else "observe", "decision": {"action": "hold", "reason": "DUAL_INTERNAL_ERROR"},
