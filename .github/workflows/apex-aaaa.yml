@@ -121,6 +121,16 @@ jobs:
           if-no-files-found: error
           retention-days: 90
           overwrite: true
+      - name: Preserve verified deSEC AAAA ownership
+        if: ${{ always() && github.ref == 'refs/heads/main' && steps.dns.outputs.persist_dns_ownership == 'true' }}
+        timeout-minutes: 1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: apex-aaaa-reconcile-ownership-v1
+          path: ${{ runner.temp }}/apex-aaaa-reconcile/state.json
+          if-no-files-found: error
+          retention-days: 90
+          overwrite: true
       - name: Retain only the latest DNS reconciliation checkpoints
         if: ${{ always() && steps.dns_state.outcome == 'success' && steps.dns_state.outputs.artifact-id != '' }}
         continue-on-error: true
