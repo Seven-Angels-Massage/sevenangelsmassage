@@ -23,6 +23,7 @@ from monthly_event import record_delta
 import reconcile_state as m
 
 ARTIFACT = "apex-ipv4-backup-state-v1"
+OWNERSHIP_ARTIFACT = "apex-ipv4-backup-ownership-v1"
 A_URL = c.API_DOMAIN + "rrsets/@/A/"
 TTL = d.TTL
 COMMENT = d.MANAGED_A_COMMENT
@@ -87,6 +88,12 @@ def validate(v):
 class Store(m.Store):
     def __init__(self,token,repository_id,http=None):
         n.GitHub.__init__(self,token,repository_id,http,artifact_name=ARTIFACT,validator=validate)
+
+
+class OwnershipStore(m.OwnershipStore):
+    def __init__(self, token, repository_id, http=None):
+        super().__init__(token, repository_id, http, artifact_name=OWNERSHIP_ARTIFACT, validator=validate)
+
 
 @dataclass(frozen=True)
 class CFIPv4State:
@@ -228,7 +235,8 @@ def observe(state, now, sleep=None, diagnostics=None):
     return action, desired, reason, len(details["rounds"])
 
 
-def run(state,apply=False,*,environ=None,reader=None,cf_api=None,ds_api=None,invalidate=None,now=None,observer=observe):
+def run(state,apply=False,*,environ=None,reader=None,cf_api=None,ds_api=None,invalidate=None,now=None,observer=observe,
+        restore_ownership=None):
     env=os.environ if environ is None else environ
     now=now or datetime.now(timezone.utc);state=deepcopy(validate(state))
     reader=reader or (lambda:c.read_maintenance_state(env.get("GITHUB_TOKEN","")))
@@ -334,8 +342,13 @@ def run(state,apply=False,*,environ=None,reader=None,cf_api=None,ds_api=None,inv
         try:
             initial = ds_api.snapshot()
             current = initial.records if initial else ()
-            if not set(current) <= known_desec:
+            unknown = set(current) - known_desec
+            unresolved = m.unrecognized(unknown, restore_ownership)
+            if unresolved:
+                result["unrecognized_desec_addresses"] = sorted(unresolved)
                 return "DESEC_A_UNMANAGED_ADDRESSES"
+            if unknown:
+                result["recovered_desec_ownership"] = sorted(unknown)
             # Keep previous and proposed values recognizable after a retry.
             state["known_desec"] = sorted({*current, *desec_target})
 
@@ -395,18 +408,18 @@ def run(state,apply=False,*,environ=None,reader=None,cf_api=None,ds_api=None,inv
                             "ACTIVE" if action == "sync" else "AUTO_WITHDRAWN") if complete else "PARTIAL"
     return result,state
 
-def verify_publication(expected, sleep=time.sleep):
-    """Read the signed apex A RRset directly from every published nameserver."""
+def verify_publication(expected, sleep=time.sleep, *, rrtype="A"):
+    """Read the signed apex RRset directly from every published nameserver."""
     names = (*c.CF_NS, *c.DESEC_NS)
     endpoints, trusted = c.discover()
     if not trusted or any(not endpoints.get(name) for name in names):
-        print("IPv4 publication audit: authoritative nameserver discovery uncertain", flush=True)
+        print(f"Apex {rrtype} publication audit: authoritative nameserver discovery uncertain", flush=True)
         return False
     targets = [(name, ip) for name in names for ip in endpoints[name]]
 
     def probe(target):
         name, ip = target
-        answer, signed = d.probe(ip, c.OWNER, rrtype="A")
+        answer, signed = d.probe(ip, c.OWNER, rrtype=rrtype)
         expected_state = "healthy" if expected else "nodata"
         return {"nameserver": name, "endpoint": ip, "addresses": list(answer.records),
                 "answer_state": answer.state, "signed": signed,
@@ -417,7 +430,8 @@ def verify_publication(expected, sleep=time.sleep):
             sleep(5)
         with ThreadPoolExecutor(max_workers=min(12, len(targets))) as pool:
             rows = list(pool.map(probe, targets))
-        print(json.dumps({"ipv4_authoritative_audit": rows}, sort_keys=True), flush=True)
+        audit_key = "ipv4_authoritative_audit" if rrtype == "A" else "ipv6_authoritative_audit"
+        print(json.dumps({audit_key: rows}, sort_keys=True), flush=True)
         if all(row["verified"] for row in rows):
             return True
     return False
@@ -460,11 +474,16 @@ def main():
     trusted=os.getenv("GITHUB_REPOSITORY")==n.REPOSITORY and os.getenv("GITHUB_REF")=="refs/heads/main" and os.getenv("GITHUB_WORKFLOW_REF")==n.REPOSITORY+"/"+n.WORKFLOW_PATH+"@refs/heads/main"
     if (args.apply or args.prune) and not trusted:raise SystemExit("IPv4 writes restricted to the existing main workflow")
     if args.prune:
-        Store(os.environ["GITHUB_TOKEN"],os.environ["GITHUB_REPOSITORY_ID"]).prune();return 0
-    store=None
+        credentials = (os.environ["GITHUB_TOKEN"], os.environ["GITHUB_REPOSITORY_ID"])
+        Store(*credentials).prune()
+        OwnershipStore(*credentials).prune()
+        return 0
+    store = owner_store = None
     if args.apply:
         try:
-            store=Store(os.environ["GITHUB_TOKEN"],os.environ["GITHUB_REPOSITORY_ID"])
+            credentials = (os.environ["GITHUB_TOKEN"], os.environ["GITHUB_REPOSITORY_ID"])
+            store = Store(*credentials)
+            owner_store = OwnershipStore(*credentials)
             saved,_=store.restore()
         except (n.NotificationError,c.ControllerError,ValueError,OSError):
             print("IPv4 checkpoint unavailable; no DNS writes authorized");return 1
@@ -474,7 +493,8 @@ def main():
     def invalidate():
         nonlocal invalidated
         store.invalidate();invalidated=True
-    result,state=run(before,args.apply,invalidate=invalidate if store else None)
+    result,state=run(before,args.apply,invalidate=invalidate if store else None,
+                     restore_ownership=owner_store.restore_records if owner_store else None)
     print(json.dumps(result,sort_keys=True),flush=True)
     if not args.apply:
         return 0 if result["status"] == "OBSERVE" else 1
@@ -501,7 +521,10 @@ def main():
         path=Path(os.environ["IPV4_STATE_PATH"])
         path.parent.mkdir(parents=True,exist_ok=True)
         path.write_text(json.dumps(validate(state),sort_keys=True)+"\n",encoding="utf8")
-        with open(os.environ["GITHUB_OUTPUT"],"a",encoding="utf8") as f:f.write("persist_ipv4=true\n")
+        with open(os.environ["GITHUB_OUTPUT"],"a",encoding="utf8") as f:
+            f.write("persist_ipv4=true\n")
+            if result["providers"]["desec"] in {"API_VERIFIED", "API_CHANGED_VERIFIED", "CHECKPOINT_VERIFIED"}:
+                f.write("persist_ipv4_ownership=true\n")
     print(json.dumps({"ipv4_authoritative_verified": state["publication_verified"],
                       "legacy_chat_delivered": sent, "legacy_chat_pending": len(state["pending"])}))
     # As in the AAAA step, the shared notifier classifies reported HOLD and

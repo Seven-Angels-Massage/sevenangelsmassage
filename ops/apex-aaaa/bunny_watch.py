@@ -5,22 +5,28 @@ from __future__ import annotations
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
+from functools import cache
 import ipaddress
+from itertools import cycle
 import json
 import os
 from pathlib import Path
 import re
+from threading import Lock
 import time
 from urllib.parse import urlencode
 
 import chat_notify as chat
+from dual_controller import confirmation_rounds
 
 
 SOURCE = "sam-apex-redirect.b-cdn.net"
+SOURCE_ZONE = "b-cdn.net."
 APEX = chat.DOMAIN
 DESTINATION = "https://www." + APEX + "/"
 PUBLISHED_SEED = {"169.150.207.217", "2400:52e0:1500::1094:1"}
 REGIONS = ("Manila", "Singapore", "Europe", "North America")
+BUNNY_AUTHORITIES = ("ns1.bunnydns.com", "ns2.bunnydns.com", "ns3.bunnydns.com")
 GLOBALPING = "https://api.globalping.io/v1/measurements"
 ARTIFACT = "bunny-apex-watch-state-v1"
 MAX_CANDIDATES = 256
@@ -29,6 +35,7 @@ PROBE_STATUSES = {"pass", "fail", "unknown"}
 FAMILIES = {"A": 4, "AAAA": 6}
 SURVEY_INTERVAL = timedelta(minutes=10)
 VERIFICATION_MAX_AGE = timedelta(minutes=5)
+PROBE_HOURLY_LIMIT = 250
 
 
 def read_json(http, url, payload=None, headers=None):
@@ -76,13 +83,33 @@ def public_ip(value, version=None):
     return None
 
 
-def discover(http, rrtype, regions=REGIONS):
-    results = measure(http, "dns", SOURCE, {"query": {"type": rrtype}}, regions)
-    records = [row for result in results if result.get("status") == "finished"
-               for row in result.get("answers", [])
-               if isinstance(row, dict) and row.get("name") == SOURCE + "." and row.get("type") == rrtype]
-    version = 4 if rrtype == "A" else 6
-    return {ip for row in records if (ip := public_ip(row.get("value"), version))}
+def discover(http, rrtype, regions=REGIONS, resolver=BUNNY_AUTHORITIES[0], *, evidence=False):
+    results = measure(http, "dns", SOURCE, {"query": {"type": rrtype}, "resolver": resolver}, regions)
+    observations = [source_answer(result, rrtype) for result in results]
+    if evidence:
+        return observations[0] if len(observations) == 1 else None
+    return {ip for records in observations if records for ip in records}
+
+
+def authoritative_reply(result):
+    raw = result.get("rawOutput")
+    flags = re.search(r"(?m)^;; flags: ([^;\r\n]+);", raw) if isinstance(raw, str) else None
+    return flags is not None and "aa" in flags[1].split() and "tc" not in flags[1].split()
+
+
+def source_answer(result, rrtype):
+    if result.get("status") != "finished" or result.get("statusCode") != 0 or not authoritative_reply(result):
+        return None
+    rows = result.get("answers")
+    if not isinstance(rows, list) or len(rows) > 32:
+        return None
+    if not rows:
+        soa = rf"(?m)^{re.escape(SOURCE_ZONE)}\s+\d+\s+IN\s+SOA\s+"
+        return set() if re.search(soa, result["rawOutput"]) else None
+    if any(not isinstance(row, dict) or row.get("name") != SOURCE + "." or row.get("type") != rrtype for row in rows):
+        return None
+    records = {public_ip(row.get("value"), FAMILIES[rrtype]) for row in rows}
+    return records if None not in records else None
 
 
 def apex_records(http, rrtype):
@@ -133,12 +160,16 @@ def probe(http, ip):
 
 def empty():
     return {"candidates": {}, "published": {}, "pending": [], "manila": {},
-            "checked_at": None, "surveyed_at": None}
+            "checked_at": None, "surveyed_at": None, "confirmed": {}, "probe_minutes": {},
+            "reported_publication": {}}
 
 
 def validate(state):
-    if isinstance(state, dict) and set(state) == set(empty()) - {"surveyed_at"}:
-        state = {**state, "surveyed_at": None}
+    if isinstance(state, dict):
+        defaults = {"surveyed_at": None, "confirmed": {}, "probe_minutes": {}, "reported_publication": {}}
+        missing = set(empty()) - set(state)
+        if missing <= defaults.keys():
+            state = {**state, **{key: defaults[key] for key in missing}}
     if not isinstance(state, dict) or set(state) != set(empty()):
         raise chat.NotificationError("Invalid Bunny checkpoint")
     candidates, published, pending = (state[k] for k in ("candidates", "published", "pending"))
@@ -147,13 +178,21 @@ def validate(state):
             or not isinstance(pending, list) or len(pending) > 8
             or any(not isinstance(item, str) or not 0 < len(item) <= 3000 for item in pending)):
         raise chat.NotificationError("Invalid Bunny checkpoint")
-    manila = state["manila"]
-    if not isinstance(manila, dict) or set(manila) - set(FAMILIES):
-        raise chat.NotificationError("Invalid Bunny DNS checkpoint")
-    for rrtype, addresses in manila.items():
-        if (not isinstance(addresses, list) or len(addresses) > 32
-                or any(public_ip(ip, FAMILIES[rrtype]) != ip for ip in addresses)):
+    for field in ("manila", "confirmed", "reported_publication"):
+        samples = state[field]
+        if not isinstance(samples, dict) or set(samples) - set(FAMILIES):
             raise chat.NotificationError("Invalid Bunny DNS checkpoint")
+        for rrtype, addresses in samples.items():
+            if (not isinstance(addresses, list) or len(addresses) > 32
+                    or any(public_ip(ip, FAMILIES[rrtype]) != ip for ip in addresses)
+                    or addresses != sorted(set(addresses))):
+                raise chat.NotificationError("Invalid Bunny DNS checkpoint")
+    minutes = state["probe_minutes"]
+    if (not isinstance(minutes, dict) or len(minutes) > 61 or
+            any(not isinstance(key, str) or not re.fullmatch(r"[0-9]{1,10}", key) or
+                type(count) is not int or not 1 <= count <= PROBE_HOURLY_LIMIT for key, count in minutes.items()) or
+            sum(minutes.values()) > PROBE_HOURLY_LIMIT):
+        raise chat.NotificationError("Invalid Bunny probe budget checkpoint")
     for field in ("checked_at", "surveyed_at"):
         if state[field] is not None:
             chat.parsed_time(state[field])
@@ -174,30 +213,75 @@ def validate(state):
     return state
 
 
-def observe(state, now):
+class ProbeBudget:
+    def __init__(self, minutes, now):
+        minute = int(now.timestamp() // 60)
+        self.minute = str(minute)
+        self.minutes = {key: count for key, count in minutes.items() if minute - 60 <= int(key) <= minute}
+        self.used = sum(self.minutes.values())
+        self.lock = Lock()
+
+    def reserve(self, count):
+        with self.lock:
+            if self.used + count > PROBE_HOURLY_LIMIT:
+                return False
+            self.used += count
+            self.minutes[self.minute] = self.minutes.get(self.minute, 0) + count
+            return True
+
+
+def confirm_manila(first, previous, observe_again, sleep=None):
+    if first is None:
+        return None
+    if first and first == previous:
+        return first
+    if all(sample == first for sample in confirmation_rounds(first, observe_again, sleep)):
+        return first
+    return None
+
+
+def observe(state, now, *, published=None, sleep=None):
     surveyed = state["surveyed_at"]
     survey_due = surveyed is None or now - chat.parsed_time(surveyed) >= SURVEY_INTERVAL
+    budget = ProbeBudget(state["probe_minutes"], now)
+    def lookup(rrtype, regions, resolver=BUNNY_AUTHORITIES[0], *, evidence=False):
+        if not budget.reserve(len(regions)):
+            return None if evidence else set()
+        return discover(chat.Http(timeout=16), rrtype, regions, resolver, evidence=evidence)
+
+    def sample(rrtype):
+        authorities = cycle(BUNNY_AUTHORITIES)
+        def read(_):
+            records = lookup(rrtype, ("Manila",), next(authorities), evidence=True)
+            return sorted(records) if records is not None else None
+        first = read(None)
+        return first, confirm_manila(first, state["confirmed"].get(rrtype), read, sleep)
+
+    def check(ip):
+        return probe(chat.Http(timeout=16), ip) if budget.reserve(2) else "unknown"
+
     with ThreadPoolExecutor(max_workers=PROBES_PER_RUN) as pool:
-        surveys = {rrtype: pool.submit(discover, chat.Http(timeout=16), rrtype) for rrtype in FAMILIES} if survey_due else {}
-        queries = {rrtype: (pool.submit(discover, chat.Http(timeout=16), rrtype, ("Manila",)),
-                            pool.submit(apex_records, chat.Http(), rrtype)) for rrtype in FAMILIES}
+        queries = {rrtype: pool.submit(sample, rrtype) for rrtype in FAMILIES}
+        preview = published is None
+        apex_queries = {rrtype: pool.submit(apex_records, chat.Http(), rrtype) for rrtype in FAMILIES} if preview else {}
         candidates = state["candidates"]
         timestamp = chat.stamp(now)
-        prior_time = state["checked_at"]
-        timely = (prior_time is not None and timedelta(seconds=45) <=
-                  now - chat.parsed_time(prior_time) <= timedelta(minutes=20))
         existing = state["published"]
-        published = set()
+        published = set(published or ())
         observed = set()
         manila = {}
         stable = {}
-        for rrtype, (manila_query, apex_query) in queries.items():
-            manila[rrtype] = sorted(manila_query.result())
+        for rrtype, query in queries.items():
+            first, confirmed = query.result()
+            manila[rrtype] = first or []
             observed.update(manila[rrtype])
-            if rrtype in surveys:
-                observed.update(surveys[rrtype].result())
-            if timely and manila[rrtype] and manila[rrtype] == state["manila"].get(rrtype):
-                stable[rrtype] = manila[rrtype]
+            if confirmed is not None:
+                stable[rrtype] = confirmed
+        if survey_due:
+            surveys = [pool.submit(lookup, rrtype, REGIONS) for rrtype in FAMILIES]
+            for survey in surveys:
+                observed.update(survey.result() or ())
+        for rrtype, apex_query in apex_queries.items():
             apex = apex_query.result()
             if apex is not None:
                 published.update(apex & (PUBLISHED_SEED | set(candidates) | observed))
@@ -221,9 +305,12 @@ def observe(state, now):
                              or now - chat.parsed_time(record["checked_at"]) >=
                              (timedelta(minutes=10) if record["https"] == "unknown" else timedelta(hours=6)))),
                        key=lambda ip: (candidates[ip]["checked_at"] or "", ip))
-        changes = {rrtype: addresses for rrtype, addresses in stable.items()
-                   if set(addresses) != {ip for ip in published if ipaddress.ip_address(ip).version == FAMILIES[rrtype]}}
-        changing_ips = {ip for addresses in changes.values() for ip in addresses}
+        current = {rrtype: {ip for ip in published if ipaddress.ip_address(ip).version == version}
+                   for rrtype, version in FAMILIES.items()}
+        changes = {rrtype: addresses for rrtype, addresses in stable.items() if set(addresses) != current[rrtype]}
+        changing_ips = {ip for rrtype, addresses in stable.items()
+                        if rrtype in changes or addresses != state["confirmed"].get(rrtype)
+                        for ip in addresses}
         priority = {ip for ip in changing_ips if ip in candidates and
                     (candidates[ip]["checked_at"] is None or
                      now - chat.parsed_time(candidates[ip]["checked_at"]) >= VERIFICATION_MAX_AGE)}
@@ -231,8 +318,9 @@ def observe(state, now):
         if survey_due:
             targets += sorted(published - priority)
             targets += [ip for ip in ready if ip not in priority][:2]
-        probes = {ip: pool.submit(probe, chat.Http(timeout=16), ip) for ip in targets}
+        probes = {ip: pool.submit(check, ip) for ip in targets}
         checks = {ip: future.result() for ip, future in probes.items()}
+    state["probe_minutes"] = budget.minutes
     for ip, status in checks.items():
         if ip in candidates:
             candidates[ip].update(checked_at=timestamp, https=status)
@@ -253,17 +341,77 @@ def observe(state, now):
     verified = {ip for ip, record in candidates.items() if record["https"] == "pass"
                 and record["checked_at"] is not None
                 and now - chat.parsed_time(record["checked_at"]) <= VERIFICATION_MAX_AGE}
+    for rrtype, addresses in stable.items():
+        if set(addresses) <= verified:
+            state["confirmed"][rrtype] = addresses
     desired = {rrtype: addresses for rrtype, addresses in changes.items() if set(addresses) <= verified}
     return checks, transitions, desired
 
 
 def summary(state, checks):
     lines = ["## Bunny apex watcher", "", f"DNS source `{SOURCE}`", ""]
+    for rrtype in FAMILIES:
+        confirmed = state["confirmed"].get(rrtype, [])
+        lines.append(f"- {rrtype} confirmed source · " + (", ".join(confirmed) or "none yet"))
     lines.extend(f"- Published `{ip}` · {checks.get(ip, 'next health survey pending')}" for ip in sorted(state["published"]))
     lines.extend(["", "| Observed address | Last seen (UTC) | HTTPS |", "| --- | --- | --- |"])
     lines.extend(f"| `{ip}` | {record['last_seen']} | {record['https']} |"
                  for ip, record in state["candidates"].items())
     return "\n".join(lines) + "\n"
+
+
+def publication_transitions(state, snapshot, verify):
+    """Report managed changes only after both providers publish the full apex set."""
+    transitions = []
+    reported = state["reported_publication"]
+    for rrtype in FAMILIES:
+        full = {ip for ip, (kind, _, _) in snapshot.rows.items() if kind == rrtype}
+        owned = full & snapshot.owned
+        if rrtype not in reported:
+            # Bootstrap from the provider's tags so rollout does not replay old changes.
+            reported[rrtype] = sorted(owned)
+            continue
+        previous = set(reported[rrtype])
+        if previous == owned or not verify(tuple(sorted(full)), rrtype=rrtype):
+            continue
+        added = ", ".join(sorted(owned - previous)) or "none"
+        removed = ", ".join(sorted(previous - owned)) or "none"
+        transitions.append(f"Apex {rrtype} verified on Cloudflare and deSEC\nAdded · {added}\nRemoved · {removed}")
+        reported[rrtype] = sorted(owned)
+    return transitions
+
+
+def production_cycle(state, now, api, read_state, *, verify=None):
+    from bunny_cloudflare import BunnyCloudflare, reconcile, verify_publication
+    from dual_controller import CFError
+
+    control = read_state()
+    if control not in {"open", "closed"}:
+        raise CFError("BUNNY_CONTROL_UNCONFIRMED")
+    provider = BunnyCloudflare(api)
+    initial = provider.snapshot()
+    audit = cache(verify if verify is not None else verify_publication)
+    if control == "open":
+        checks, transitions, desired = observe(state, now, published=initial.owned)
+        transitions = publication_transitions(state, initial, audit) + transitions
+    else:
+        # As for managed Cloudflare records, STOP does not require source DNS.
+        checks, transitions, desired = {}, [], {}
+        state.update(manila={}, confirmed={}, checked_at=None)
+        if initial.owned:
+            for rrtype in FAMILIES:
+                owned = [ip for ip in initial.owned if initial.rows[ip][0] == rrtype]
+                state["reported_publication"].setdefault(rrtype, sorted(owned))
+        else:
+            transitions = publication_transitions(state, initial, audit)
+    try:
+        changes = reconcile(api, desired, control, read_state, initial=initial, verify_mirror=audit)
+        live = provider.snapshot() if changes else initial
+        state["published"] = {ip: state["published"].get(ip, {"failures": 0, "incident": False})
+                              for ip in sorted(live.owned)}
+    except CFError as exc:
+        return checks, transitions, [], control, exc.code
+    return checks, transitions, changes, control, None
 
 
 def main():
@@ -280,21 +428,28 @@ def main():
             github.prune()
             return
         state = github.restore()[0] or state
-    checks, transitions, desired = observe(state, chat.utcnow())
-    report = summary(state, checks)
+    checks, transitions = {}, []
+    changes, control = [], None
     apply_error = None
-    if not args.preview:
-        from bunny_cloudflare import update
-        from dual_controller import CFError
+    if args.preview:
+        checks, transitions, _ = observe(state, chat.utcnow())
+    else:
+        from bunny_cloudflare import read_control
+        from dual_controller import CFError, Cloudflare
+
+        def read_state():
+            return read_control(chat.Http(), os.environ["GITHUB_TOKEN"])
+
         try:
-            changes, control = update(desired, os.environ["CLOUDFLARE_APEX_AAAA_TOKEN"], os.environ["GITHUB_TOKEN"])
-            if control == "closed":
-                state.update(manila={}, checked_at=None)
-            report += "\nBunny control · " + ("START" if control == "open" else "STOP") + "\n"
-            report += "\nCloudflare publication · " + (", ".join(changes) or "consistent or awaiting verification") + "\n"
+            api = Cloudflare(os.environ["CLOUDFLARE_APEX_AAAA_TOKEN"])
+            checks, transitions, changes, control, apply_error = production_cycle(state, chat.utcnow(), api, read_state)
         except CFError as exc:
             apply_error = exc.code
-            report += "\nCloudflare publication · " + apply_error + "\n"
+    report = summary(state, checks)
+    if control is not None:
+        report += "\nBunny control · " + ("START" if control == "open" else "STOP") + "\n"
+    if not args.preview:
+        report += "\nCloudflare publication · " + (apply_error or ", ".join(changes) or "consistent or awaiting verification") + "\n"
     if output := os.environ.get("GITHUB_STEP_SUMMARY"):
         with Path(output).open("a", encoding="utf-8") as stream:
             stream.write(report)
@@ -304,7 +459,7 @@ def main():
         return
     if transitions:
         state["pending"] = (state["pending"] + [
-            "Bunny apex watcher\n" + "\n".join(transitions)
+            "Bunny managed apex DNS\n" + "\n".join(transitions)
             + f"\nhttps://github.com/{chat.REPOSITORY}/actions/runs/{os.environ['GITHUB_RUN_ID']}"
         ])[-8:]
     delivery_failed = False
