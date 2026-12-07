@@ -27,6 +27,8 @@ MAX_CANDIDATES = 256
 PROBES_PER_RUN = 8
 PROBE_STATUSES = {"pass", "fail", "unknown"}
 FAMILIES = {"A": 4, "AAAA": 6}
+SURVEY_INTERVAL = timedelta(minutes=10)
+VERIFICATION_MAX_AGE = timedelta(minutes=5)
 
 
 def read_json(http, url, payload=None, headers=None):
@@ -130,10 +132,13 @@ def probe(http, ip):
 
 
 def empty():
-    return {"candidates": {}, "published": {}, "pending": [], "manila": {}, "checked_at": None}
+    return {"candidates": {}, "published": {}, "pending": [], "manila": {},
+            "checked_at": None, "surveyed_at": None}
 
 
 def validate(state):
+    if isinstance(state, dict) and set(state) == set(empty()) - {"surveyed_at"}:
+        state = {**state, "surveyed_at": None}
     if not isinstance(state, dict) or set(state) != set(empty()):
         raise chat.NotificationError("Invalid Bunny checkpoint")
     candidates, published, pending = (state[k] for k in ("candidates", "published", "pending"))
@@ -149,8 +154,9 @@ def validate(state):
         if (not isinstance(addresses, list) or len(addresses) > 32
                 or any(public_ip(ip, FAMILIES[rrtype]) != ip for ip in addresses)):
             raise chat.NotificationError("Invalid Bunny DNS checkpoint")
-    if state["checked_at"] is not None:
-        chat.parsed_time(state["checked_at"])
+    for field in ("checked_at", "surveyed_at"):
+        if state[field] is not None:
+            chat.parsed_time(state[field])
     for ip, record in candidates.items():
         if (public_ip(ip) != ip or not isinstance(record, dict)
                 or set(record) != {"first_seen", "last_seen", "checked_at", "https"}
@@ -169,23 +175,27 @@ def validate(state):
 
 
 def observe(state, now):
+    surveyed = state["surveyed_at"]
+    survey_due = surveyed is None or now - chat.parsed_time(surveyed) >= SURVEY_INTERVAL
     with ThreadPoolExecutor(max_workers=PROBES_PER_RUN) as pool:
-        queries = {rrtype: (pool.submit(discover, chat.Http(timeout=16), rrtype),
-                            pool.submit(discover, chat.Http(timeout=16), rrtype, ("Manila",)),
+        surveys = {rrtype: pool.submit(discover, chat.Http(timeout=16), rrtype) for rrtype in FAMILIES} if survey_due else {}
+        queries = {rrtype: (pool.submit(discover, chat.Http(timeout=16), rrtype, ("Manila",)),
                             pool.submit(apex_records, chat.Http(), rrtype)) for rrtype in FAMILIES}
         candidates = state["candidates"]
         timestamp = chat.stamp(now)
         prior_time = state["checked_at"]
-        timely = (prior_time is not None and timedelta(minutes=1) <=
+        timely = (prior_time is not None and timedelta(seconds=45) <=
                   now - chat.parsed_time(prior_time) <= timedelta(minutes=20))
         existing = state["published"]
         published = set()
         observed = set()
         manila = {}
         stable = {}
-        for rrtype, (dns_query, manila_query, apex_query) in queries.items():
+        for rrtype, (manila_query, apex_query) in queries.items():
             manila[rrtype] = sorted(manila_query.result())
-            observed.update(dns_query.result(), manila[rrtype])
+            observed.update(manila[rrtype])
+            if rrtype in surveys:
+                observed.update(surveys[rrtype].result())
             if timely and manila[rrtype] and manila[rrtype] == state["manila"].get(rrtype):
                 stable[rrtype] = manila[rrtype]
             apex = apex_query.result()
@@ -196,6 +206,8 @@ def observe(state, now):
                 published.update(ip for ip in set(existing) | PUBLISHED_SEED
                                  if ipaddress.ip_address(ip).version == version)
         state.update(manila=manila, checked_at=timestamp)
+        if survey_due:
+            state["surveyed_at"] = timestamp
         for ip in observed:
             record = candidates.setdefault(ip, {"first_seen": timestamp, "checked_at": None, "https": "unknown"})
             record["last_seen"] = timestamp
@@ -209,8 +221,16 @@ def observe(state, now):
                              or now - chat.parsed_time(record["checked_at"]) >=
                              (timedelta(minutes=10) if record["https"] == "unknown" else timedelta(hours=6)))),
                        key=lambda ip: (candidates[ip]["checked_at"] or "", ip))
-        priority = published | {ip for ips in manila.values() for ip in ips}
-        targets = sorted(priority) + [ip for ip in ready if ip not in priority][:max(0, PROBES_PER_RUN - len(priority))]
+        changes = {rrtype: addresses for rrtype, addresses in stable.items()
+                   if set(addresses) != {ip for ip in published if ipaddress.ip_address(ip).version == FAMILIES[rrtype]}}
+        changing_ips = {ip for addresses in changes.values() for ip in addresses}
+        priority = {ip for ip in changing_ips if ip in candidates and
+                    (candidates[ip]["checked_at"] is None or
+                     now - chat.parsed_time(candidates[ip]["checked_at"]) >= VERIFICATION_MAX_AGE)}
+        targets = sorted(priority)
+        if survey_due:
+            targets += sorted(published - priority)
+            targets += [ip for ip in ready if ip not in priority][:2]
         probes = {ip: pool.submit(probe, chat.Http(timeout=16), ip) for ip in targets}
         checks = {ip: future.result() for ip, future in probes.items()}
     for ip, status in checks.items():
@@ -219,22 +239,27 @@ def observe(state, now):
     state["published"] = {}
     transitions = []
     for ip in sorted(published):
-        status = checks[ip]
         record = existing.get(ip, {"failures": 0, "incident": False})
+        if not survey_due:
+            state["published"][ip] = record
+            continue
+        status = checks[ip]
         failures = min(2, record["failures"] + 1) if status == "fail" else 0
         incident = failures == 2 or (record["incident"] and status != "pass")
         if incident != record["incident"]:
             label = "failing HTTPS redirect checks" if incident else "HTTPS redirect recovered"
             transitions.append(f"{ip} · {label}")
         state["published"][ip] = {"failures": failures, "incident": incident}
-    desired = {rrtype: addresses for rrtype, addresses in stable.items()
-               if all(checks.get(ip) == "pass" for ip in addresses)}
+    verified = {ip for ip, record in candidates.items() if record["https"] == "pass"
+                and record["checked_at"] is not None
+                and now - chat.parsed_time(record["checked_at"]) <= VERIFICATION_MAX_AGE}
+    desired = {rrtype: addresses for rrtype, addresses in changes.items() if set(addresses) <= verified}
     return checks, transitions, desired
 
 
 def summary(state, checks):
     lines = ["## Bunny apex watcher", "", f"DNS source `{SOURCE}`", ""]
-    lines.extend(f"- Published `{ip}` · {checks[ip]}" for ip in sorted(state["published"]))
+    lines.extend(f"- Published `{ip}` · {checks.get(ip, 'next health survey pending')}" for ip in sorted(state["published"]))
     lines.extend(["", "| Observed address | Last seen (UTC) | HTTPS |", "| --- | --- | --- |"])
     lines.extend(f"| `{ip}` | {record['last_seen']} | {record['https']} |"
                  for ip, record in state["candidates"].items())
