@@ -6,8 +6,6 @@
  * Run testConnection, then installScheduler. Do not deploy a web app.
  */
 const CONFIG = Object.freeze({
-  // One-minute trial: review daily Apps Script runtime and runner utilization;
-  // revert to 5 if quotas, queueing, or resource usage become a concern.
   intervalMinutes: 1,
   repo: 'Seven-Angels-Massage/sevenangelsmassage',
   workflowId: 433965164,
@@ -17,6 +15,9 @@ const CONFIG = Object.freeze({
 
 function apiRequest_(path, method, payload) {
   const p = PropertiesService.getScriptProperties();
+  if (Number(p.getProperty('BACKOFF_UNTIL_MS') || '0') > Date.now()) {
+    throw new Error('GitHub API backoff is active.');
+  }
   const token = p.getProperty('GITHUB_TOKEN');
   if (!token || !token.trim()) throw new Error('Set GITHUB_TOKEN in Script Properties first.');
   const options = {
@@ -42,21 +43,11 @@ function apiRequest_(path, method, payload) {
     throw new Error('GitHub request failed; no immediate retry.');
   }
   const status = response.getResponseCode();
-  const headers = response.getAllHeaders();
-  const lower = {};
-  Object.keys(headers).forEach(k => { lower[k.toLowerCase()] = String(headers[k]); });
+  const body = response.getContentText();
   if (status === 403 || status === 429) {
-    const retry = Number(lower['retry-after']);
-    const reset = Number(lower['x-ratelimit-reset']);
-    const now = Date.now();
-    let until = now + 15 * 60 * 1000;
-    if (Number.isFinite(retry) && retry > 0) until = Math.max(until, now + retry * 1000);
-    if (lower['x-ratelimit-remaining'] === '0' && Number.isFinite(reset)) {
-      until = Math.max(until, reset * 1000 + 5000);
-    }
-    p.setProperty('BACKOFF_UNTIL_MS', String(until));
+    applySchedulerRateLimit_(p, status, response.getAllHeaders(), body);
   }
-  return { status: status, body: response.getContentText() };
+  return { status: status, body: body };
 }
 
 function workflowPath_() {
@@ -111,9 +102,12 @@ function dispatch_(automatic) {
       console.log('Skipped: recent dispatch attempt.'); return;
     }
     const runs = recentRuns_();
-    if (runs.some(r => r.status !== 'completed')) {
-      console.log('Skipped: an existing controller workflow is not completed.'); return;
+    const blockingRun = recoverQueue_(runs, now, automatic);
+    if (blockingRun) {
+      reportBlockedApexQueue_(p, blockingRun, now, automatic);
+      return;
     }
+    if (p.getProperty('APEX_QUEUE_ALERT_RUN_ID')) p.deleteProperty('APEX_QUEUE_ALERT_RUN_ID');
     // Avoid creating a second automatic run immediately after a native cron,
     // issue event, or manual dispatch. Ignore code-push delivery-only runs.
     const recentWindowMs = Math.min(CONFIG.intervalMinutes * 60 * 1000 / 2, 150000);
@@ -174,4 +168,93 @@ function stopScheduler() {
   } finally {
     lock.releaseLock();
   }
+}
+
+function reportBlockedApexQueue_(properties, run, now, automatic) {
+  const id = String(run.id || '');
+  const number = String(run.run_number || '');
+  const age = now - Date.parse(run.created_at);
+  const label = /^\d+$/.test(number) ? '#' + number : '(unknown number)';
+  console.log('Skipped: GitHub controller run ' + label + ' is ' + run.status + '.');
+  // Fail a single automatic tick so Apps Script sends its native trigger email.
+  if (automatic && /^\d+$/.test(id) && Number.isFinite(age) && age >= 5 * 60 * 1000 &&
+      properties.getProperty('APEX_QUEUE_ALERT_RUN_ID') !== id) {
+    properties.setProperty('APEX_QUEUE_ALERT_RUN_ID', id);
+    throw new Error('SAM Apex DNS scheduled dispatch is blocked by GitHub run ' + label +
+      ' for at least five minutes. Run: https://github.com/' + CONFIG.repo + '/actions/runs/' + id);
+  }
+}
+
+/**
+ * A GitHub run can remain queued forever without a job. Check its job list and
+ * fresh run status before letting a scheduled tick pass it. Workflow concurrency
+ * stays in force, which serializes jobs if GitHub later starts the old run.
+ */
+function recoverQueue_(runs, now, automatic) {
+  return runs.find(run => {
+    if (run.status === 'completed') return false;
+    const age = now - Date.parse(run.created_at);
+    const eligible = automatic && run.workflow_id === CONFIG.workflowId &&
+      run.head_branch === CONFIG.ref &&
+      (run.event === 'workflow_dispatch' || run.event === 'schedule') &&
+      ['queued', 'pending', 'requested'].includes(run.status) &&
+      /^\d+$/.test(String(run.id)) &&
+      Number.isFinite(age) && age >= 3 * 60 * 1000;
+    if (!eligible) return true;
+
+    try {
+      if (!stillEmptyQueuedRun_(run)) return true;
+      console.warn('Bypassing an unstarted GitHub run #' + run.run_number +
+        ' after confirmed stale queue age; allowing a replacement dispatch.');
+      return false;
+    } catch (_) {
+      console.warn('Could not verify the state of a queued GitHub run. Will check again.');
+      return true;
+    }
+  });
+}
+
+function stillEmptyQueuedRun_(run) {
+  const path = '/actions/runs/' + run.id;
+  const jobsResponse = apiRequest_(path + '/jobs?per_page=1&filter=all', 'get');
+  if (jobsResponse.status !== 200) return false;
+  const jobs = JSON.parse(jobsResponse.body);
+  if (jobs.total_count !== 0 || !Array.isArray(jobs.jobs) || jobs.jobs.length !== 0) return false;
+  const response = apiRequest_(path, 'get');
+  if (response.status !== 200) return false;
+  const current = JSON.parse(response.body);
+  return current.id === run.id && current.run_number === run.run_number &&
+    current.workflow_id === run.workflow_id && current.head_branch === run.head_branch &&
+    current.event === run.event && current.created_at === run.created_at &&
+    current.status === run.status;
+}
+
+/** Honor GitHub's retry guidance without treating a permissions error as throttling. */
+function applySchedulerRateLimit_(properties, status, headers, body) {
+  if (status !== 403 && status !== 429) return;
+  const lower = {};
+  Object.keys(headers).forEach(key => { lower[key.toLowerCase()] = String(headers[key]); });
+  const retryAfter = lower['retry-after'];
+  const exhausted = lower['x-ratelimit-remaining'] === '0';
+  if (status !== 429 && !retryAfter && !exhausted && !/rate limit/i.test(body)) return;
+
+  const now = Date.now();
+  const last = Number(properties.getProperty('LAST_RATE_LIMIT_MS') || '0');
+  const previous = now - last < 15 * 60000
+    ? Number(properties.getProperty('RATE_LIMIT_STREAK') || '0') : 0;
+  const streak = Math.min((Number.isFinite(previous) && previous > 0 ? previous : 0) + 1, 3);
+  let until = now + 60000 * 2 ** (streak - 1);
+  if (retryAfter) {
+    const seconds = Number(retryAfter);
+    const retryTime = Number.isFinite(seconds) && seconds >= 0
+      ? now + seconds * 1000 : Date.parse(retryAfter);
+    if (Number.isFinite(retryTime)) until = Math.max(until, retryTime);
+  }
+  const reset = Number(lower['x-ratelimit-reset']);
+  if (exhausted && Number.isFinite(reset)) until = Math.max(until, reset * 1000 + 5000);
+  properties.setProperties({
+    LAST_RATE_LIMIT_MS: String(now),
+    RATE_LIMIT_STREAK: String(streak),
+    BACKOFF_UNTIL_MS: String(until)
+  });
 }
