@@ -11,6 +11,7 @@ import controller as c
 import chat_notify as n
 
 ARTIFACT_NAME = "apex-aaaa-reconcile-state-v1"
+OWNERSHIP_ARTIFACT_NAME = "apex-aaaa-reconcile-ownership-v1"
 TTL = 900
 SOURCE_NAME = n.MANAGED_SOURCE
 FALLBACK_MAX_AGE = timedelta(minutes=15)
@@ -123,6 +124,17 @@ class Store(n.GitHub):
         remaining = self.artifacts()
         if self.listing_truncated or len(remaining) > 20 or any(self.trusted(a) for a in remaining):
             raise n.NotificationError("Reconciliation checkpoint invalidation unconfirmed")
+
+
+class OwnershipStore(n.GitHub):
+    """Keep verified deSEC ownership independently of reconciliation validity."""
+
+    def __init__(self, token, repository_id, http=None):
+        super().__init__(token, repository_id, http, artifact_name=OWNERSHIP_ARTIFACT_NAME, validator=validate)
+
+    def restore_records(self):
+        saved, _ = self.restore()
+        return tuple(saved["providers"]["desec"] or ()) if saved is not None else ()
 
 
 def save(saved, path):
