@@ -279,7 +279,7 @@ def probe(address, owner, rrtype="AAAA"):
         soa = [rr for rr in response.authority if rr.name == c.OWNER and rr.rdtype == dns.rdatatype.SOA]
         if not rrsets and not response.answer and len(soa) == 1 and len(soa[0]) == 1:
             signed_denial = False
-            if rrtype == "A" and owner == c.OWNER:
+            if owner == c.OWNER:
                 proofs = {(rr.name, rr.rdtype) for rr in response.authority
                           if rr.rdtype in (dns.rdatatype.NSEC, dns.rdatatype.NSEC3)}
                 signed_denial = any(
@@ -445,6 +445,16 @@ def validate_aaaa_candidate(addresses):
     return None
 
 
+def confirmation_rounds(first, observe_next, sleep=None):
+    """Sample a changed source with the common managed DNS confirmation cadence."""
+    sleep = sleep or time.sleep
+    samples = [first]
+    for _ in range(c.ROUNDS - 1):
+        sleep(c.ROUND_INTERVAL)
+        samples.append(observe_next(samples[-1]))
+    return samples
+
+
 def observe_managed_source(state, now, result, *, rrtype="AAAA",
                            validate_candidate=validate_aaaa_candidate, sleep=None):
     """Use the same quorum, fast path and outage evidence for both families."""
@@ -482,9 +492,8 @@ def observe_managed_source(state, now, result, *, rrtype="AAAA",
         if fast:
             action, desired, reason = "sync", source, "DUAL_SYNC"
         else:
-            for _ in range(c.ROUNDS - 1):
-                sleep(c.ROUND_INTERVAL)
-                samples.append(sample(endpoints, rrtype=rrtype, suspected=samples[-1].all_cf_down))
+            samples = confirmation_rounds(samples[0], lambda last: sample(
+                endpoints, rrtype=rrtype, suspected=last.all_cf_down), sleep=sleep)
             action, desired, reason = decide(samples, True)
             if action == "sync":
                 validation_error = validate_candidate(desired)
@@ -643,13 +652,9 @@ def run(apply=False, environ=None, *, maintenance_only=False, maintenance_reader
             unknown = current - known_desec
             if unknown:
                 trusted = set(RETIRED_BUNNY_AAAA_RECOVERY) if RECOVERY_START <= now < RECOVERY_END else set()
-                if unknown - trusted and restore_ownership is not None:
-                    try:
-                        trusted.update(restore_ownership())
-                    except n.NotificationError:
-                        pass
-                if unknown - trusted:
-                    result["unrecognized_desec_addresses"] = sorted(unknown - trusted)
+                unresolved = memory.unrecognized(unknown - trusted, restore_ownership)
+                if unresolved:
+                    result["unrecognized_desec_addresses"] = sorted(unresolved)
                     return status("DESEC_AAAA_UNMANAGED_ADDRESSES")
                 result["recovered_desec_ownership"] = sorted(unknown)
             state["known_desec"] = sorted(current | set(target))

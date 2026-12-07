@@ -129,12 +129,21 @@ class Store(n.GitHub):
 class OwnershipStore(n.GitHub):
     """Keep verified deSEC ownership independently of reconciliation validity."""
 
-    def __init__(self, token, repository_id, http=None):
-        super().__init__(token, repository_id, http, artifact_name=OWNERSHIP_ARTIFACT_NAME, validator=validate)
+    def __init__(self, token, repository_id, http=None, *, artifact_name=OWNERSHIP_ARTIFACT_NAME, validator=validate):
+        super().__init__(token, repository_id, http, artifact_name=artifact_name, validator=validator)
 
     def restore_records(self):
         saved, _ = self.restore()
         return tuple(saved["providers"]["desec"] or ()) if saved is not None else ()
+
+
+def unrecognized(addresses, restore_ownership):
+    if addresses and restore_ownership is not None:
+        try:
+            return addresses - set(restore_ownership())
+        except n.NotificationError:
+            pass
+    return addresses
 
 
 def save(saved, path):

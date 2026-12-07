@@ -1,0 +1,27 @@
+--- a/worker.js
++++ b/worker.js
+@@ -191,6 +191,8 @@
+ const SYNC_CHECKPOINT_VERSION = 1;
+ const MANAGED_APEX_A_COMMENT = "SAM managed apex IPv4 backup";
+ const MANAGED_APEX_AAAA_COMMENT = "SAM managed apex IPv6 backup";
++const MANAGED_BUNNY_A_COMMENT = "IPv4 apex redirect via Bunny";
++const MANAGED_BUNNY_AAAA_COMMENT = "IPv6 apex redirect via Bunny";
+ const ORDINARY_APEX_A_GRACE_MS = 3 * 60000;
+ 
+ function excludeExternallyManaged(env, records, zoneApex) {
+@@ -347,9 +349,12 @@
+   if (rows.some(row => row.proxied !== false || row.ttl !== 900 || row.content === null)) {
+     throw ordinaryApexError(type, "Cloudflare apex " + type + " must be DNS-only with TTL 900");
+   }
+-  const desired = rows.filter(row => row.comment !== comment).map(row => row.content).sort();
+-  const managed = new Set(rows.filter(row => row.comment === comment).map(row => row.content));
+-  const key = "checkpoint:ordinary-apex-" + type.toLowerCase() + ":v1:" + normalizeFqdn(env.DESEC_DOMAIN);
++  const bunnyComment = type === "A" ? MANAGED_BUNNY_A_COMMENT : MANAGED_BUNNY_AAAA_COMMENT;
++  const isManaged = row => row.comment === comment || row.comment === bunnyComment;
++  const desired = rows.filter(row => !isManaged(row)).map(row => row.content).sort();
++  const managed = new Set(rows.filter(isManaged).map(row => row.content));
++  // Seed the ordinary-only checkpoint so the managed handoff emits no false deletions.
++  const key = "checkpoint:ordinary-apex-" + type.toLowerCase() + ":v2:" + normalizeFqdn(env.DESEC_DOMAIN);
+   const raw = await env.SYNC_STATS.get(key);
+   const previous = raw ? JSON.parse(raw) : { verified: null, pending: null };
+   if ((previous.verified !== null && (!Array.isArray(previous.verified) || previous.verified.some(ip => normalizeApexAddress(ip, type) !== ip)))

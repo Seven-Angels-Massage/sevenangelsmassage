@@ -203,6 +203,16 @@ jobs:
           if-no-files-found: error
           retention-days: 90
           overwrite: true
+      - name: Preserve verified deSEC A ownership
+        if: ${{ always() && github.ref == 'refs/heads/main' && steps.ipv4.outputs.persist_ipv4_ownership == 'true' }}
+        timeout-minutes: 1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: apex-ipv4-backup-ownership-v1
+          path: ${{ runner.temp }}/apex-ipv4-backup/state.json
+          if-no-files-found: error
+          retention-days: 90
+          overwrite: true
       - name: Retain only two IPv4 backup checkpoints
         if: ${{ always() && steps.ipv4_state.outcome == 'success' }}
         continue-on-error: true

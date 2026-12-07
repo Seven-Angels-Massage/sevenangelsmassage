@@ -78,13 +78,15 @@ class Tests(unittest.TestCase):
         cf=Mock()
         r,s=a.run(a.empty(),True,environ=ENV,reader=lambda:OPEN,cf_api=cf,observer=observed,now=NOW)
         self.assertEqual(r["reason"],"A_CREDENTIALS_MISSING");cf.snapshot.assert_not_called()
-    def run_case(self,state=None,reader=lambda:OPEN,observer=observed,baseline=BASE,managed=OLD,ds_addresses=BASE):
+    def run_case(self,state=None,reader=lambda:OPEN,observer=observed,baseline=BASE,managed=OLD,ds_addresses=BASE,
+                 restore_ownership=None):
         cf,ds,inv=Mock(),Mock(),Mock();cf.replace.return_value=True;ds.replace.return_value=True
         backups=tuple(d.CFRecord(str(i)*32,ip,900,False) for i,ip in enumerate(managed,2))
         current=a.CFIPv4State(backups, True, baseline)
         cf.apex_snapshot.return_value=cf.snapshot.return_value=current
         ds.snapshot.return_value=c.Snapshot(ds_addresses, 900) if ds_addresses else None
-        r,s=a.run(state or a.empty(),True,environ=ENV,reader=reader,cf_api=cf,ds_api=ds,invalidate=inv,observer=observer,now=NOW)
+        r,s=a.run(state or a.empty(),True,environ=ENV,reader=reader,cf_api=cf,ds_api=ds,invalidate=inv,observer=observer,now=NOW,
+                  restore_ownership=restore_ownership)
         return r,s,cf,ds,inv
     def test_start_both(self):
         r,s,cf,ds,inv=self.run_case()
@@ -186,6 +188,17 @@ class Tests(unittest.TestCase):
         r,s,cf,ds,_=self.run_case(ds_addresses=BASE_WITH_MANUAL)
         self.assertEqual(r["providers"]["desec"],"DESEC_A_UNMANAGED_ADDRESSES")
         ds.replace.assert_not_called()
+
+    def test_separate_ownership_recovers_an_old_bunny_ipv4_address(self):
+        retired = "169.150.207.217"
+        restore = Mock(return_value=(retired,))
+        old = tuple(sorted((*BASE, retired)))
+        result, state, _, ds, _ = self.run_case(ds_addresses=old, restore_ownership=restore)
+        restore.assert_called_once_with()
+        self.assertEqual(result["recovered_desec_ownership"], [retired])
+        self.assertEqual(result["status"], "ACTIVE")
+        self.assertEqual(state["providers"]["desec"], sorted((*BASE,*IPS)))
+        self.assertEqual(ds.replace.call_args.args[1], tuple(sorted((*BASE,*IPS))))
 
     def test_ordinary_source_overlap_survives_stop(self):
         ordinary=tuple(sorted([NETLIFY_EXAMPLE,IPS[0]]))

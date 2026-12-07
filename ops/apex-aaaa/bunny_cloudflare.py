@@ -2,9 +2,12 @@
 from __future__ import annotations
 
 import re
+from dataclasses import dataclass
 
+from apex_ipv4 import verify_publication
 import bunny_watch as watcher
-from dual_controller import CFError, Cloudflare, TTL
+from controller import ControllerError
+from dual_controller import CFError, TTL, safe_cf_replace
 
 
 COMMENTS = {"A": "IPv4 apex redirect via Bunny", "AAAA": "IPv6 apex redirect via Bunny"}
@@ -38,53 +41,85 @@ def snapshot(api):
     return records
 
 
-def reconcile(api, desired, control, read_state):
+@dataclass(frozen=True)
+class Publication:
+    owned: frozenset
+    baseline: dict
+
+
+@dataclass(frozen=True)
+class ApexSnapshot:
+    rows: dict
+
+    @property
+    def owned(self):
+        return frozenset(ip for ip, (_, _, owned) in self.rows.items() if owned)
+
+    @property
+    def baseline(self):
+        return {ip: row for ip, row in self.rows.items() if not row[2]}
+
+    def matches(self, desired):
+        return self.owned == desired.owned and self.baseline == desired.baseline
+
+
+class BunnyCloudflare:
+    def __init__(self, api):
+        self.api = api
+
+    def snapshot(self):
+        return ApexSnapshot(snapshot(self.api))
+
+    def replace(self, initial, desired, *, guard):
+        if self.snapshot() != initial or not guard():
+            raise CFError("BUNNY_CF_CONCURRENT_CHANGE")
+        posts, deletes = [], []
+        for ip in sorted(desired.owned - initial.owned):
+            rrtype = "A" if ":" not in ip else "AAAA"
+            posts.append({"name": watcher.APEX, "type": rrtype, "content": ip,
+                          "ttl": TTL, "proxied": False, "comment": COMMENTS[rrtype]})
+        for ip in sorted(initial.owned - desired.owned):
+            deletes.append({"id": initial.rows[ip][1]})
+        self.api.request("POST", payload={"posts": posts, "deletes": deletes})
+        try:
+            verified = self.snapshot().matches(desired)
+        except ControllerError as exc:
+            raise CFError("BUNNY_CF_PUBLICATION_UNCONFIRMED", uncertain=True) from exc
+        if not verified:
+            raise CFError("BUNNY_CF_PUBLICATION_UNCONFIRMED", uncertain=True)
+        return True
+
+
+def reconcile(api, desired, control, read_state, *, verify_mirror=verify_publication, initial=None):
     if control not in {"open", "closed"}:
         raise CFError("BUNNY_CONTROL_UNCONFIRMED")
     if control == "closed":
         desired = {rrtype: [] for rrtype in COMMENTS}
     if not desired:
         return []
-    initial = snapshot(api)
-    posts, deletes, added, removed = [], [], [], []
+    provider = BunnyCloudflare(api)
+    initial = provider.snapshot() if initial is None else initial
+    pending = set(initial.owned)
     for rrtype, values in desired.items():
-        if rrtype not in COMMENTS or (control == "open" and not values):
+        if rrtype not in COMMENTS:
             raise CFError("BUNNY_CF_SCOPE_GUARD")
         wanted = set(values)
         if any(watcher.public_ip(ip, watcher.FAMILIES[rrtype]) != ip for ip in wanted):
             raise CFError("BUNNY_CF_SCOPE_GUARD")
-        current = {ip for ip, (kind, _, owned) in initial.items() if kind == rrtype and owned}
-        if any(ip in initial and ip not in current for ip in wanted):
+        full = {ip for ip, (kind, _, _) in initial.rows.items() if kind == rrtype}
+        current = full & initial.owned
+        if wanted & initial.baseline.keys():
             raise CFError("BUNNY_CF_ADDRESS_OWNED_ELSEWHERE")
         if missing := wanted - current:
-            # Publish and confirm replacements before removing old records on a later run.
-            if sum(kind == rrtype for kind, _, _ in initial.values()) + len(missing) > 32:
+            if len(full) + len(missing) > 32:
                 raise CFError("BUNNY_CF_RRSET_LIMIT")
-            for ip in sorted(missing):
-                posts.append({"name": watcher.APEX, "type": rrtype, "content": ip,
-                              "ttl": TTL, "proxied": False, "comment": COMMENTS[rrtype]})
-                added.append(ip)
-        else:
-            for ip in sorted(current - wanted):
-                deletes.append({"id": initial[ip][1]})
-                removed.append(ip)
-    if not (posts or deletes):
+            pending.update(missing)
+        elif current - wanted and (control == "closed" or verify_mirror(tuple(sorted(full)), rrtype=rrtype)):
+            # Require the same complete signed overlap at both DNS providers before retirement.
+            pending.difference_update(current - wanted)
+    if pending == initial.owned:
         return []
-    if snapshot(api) != initial or read_state() != control:
-        raise CFError("BUNNY_CF_CONCURRENT_CHANGE")
-    api.request("POST", payload={"posts": posts, "deletes": deletes})
-    after = snapshot(api)
-    expected = set(initial) | set(added)
-    expected.difference_update(removed)
-    if set(after) != expected or any(not after[ip][2] for ip in added):
-        raise CFError("BUNNY_CF_PUBLICATION_UNCONFIRMED")
-    return [*(f"added {ip}" for ip in added), *(f"removed {ip}" for ip in removed)]
-
-
-def update(desired, cf_token, github_token):
-    def read_state():
-        return read_control(watcher.chat.Http(), github_token)
-
-    state = read_state()
-    api = Cloudflare(cf_token)
-    return reconcile(api, desired, state, read_state), state
+    target = Publication(frozenset(pending), initial.baseline)
+    safe_cf_replace(provider, initial, target, lambda: read_state() == control)
+    return [*(f"added {ip}" for ip in sorted(pending - initial.owned)),
+            *(f"removed {ip}" for ip in sorted(initial.owned - pending))]
