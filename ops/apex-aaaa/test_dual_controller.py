@@ -61,14 +61,15 @@ class PolicyTests(unittest.TestCase):
         self.invalidate = Mock()
 
     def run_case(self, observation=None, *, saved=None, trusted=True, apply=True, env=ENV,
-                 maintenance_only=False, state_error=False):
+                 maintenance_only=False, state_error=False, restore_ownership=None, now=NOW):
         with patch.object(c, "discover", return_value=(ENDPOINTS, trusted)) as discovery, \
              patch.object(c, "fetch_cf_ipv6_ranges", return_value=NETS), \
              patch.object(d, "sample", return_value=observation or sample()) as probe, \
              patch.object(d.time, "sleep") as sleep:
             result = d.run(apply, env, cf_api=self.cf, ds_api=self.ds, maintenance_reader=self.reader,
-                           saved=saved, invalidate=self.invalidate, now=NOW,
-                           maintenance_only=maintenance_only, state_error=state_error)
+                           saved=saved, invalidate=self.invalidate, now=now,
+                           maintenance_only=maintenance_only, state_error=state_error,
+                           restore_ownership=restore_ownership)
             self.assertTrue(all(call.kwargs.get("include_desec") is False for call in discovery.call_args_list))
             return result, probe.call_count, sleep.call_count
 
@@ -350,6 +351,51 @@ class PolicyTests(unittest.TestCase):
         self.ds.snapshot.return_value = c.Snapshot(("2600::123",), 900)
         result, _, _ = self.run_case(saved=checkpoint())
         self.assertEqual(result["providers"]["desec"]["code"], "DESEC_AAAA_UNMANAGED_ADDRESSES")
+        self.ds.replace.assert_not_called()
+
+    def test_independent_ownership_proof_recovers_lost_checkpoint(self):
+        retired = "2400:52e0:1500::500:1"
+        self.cf.apex_snapshot.return_value = cfstate(baseline=(ORDINARY,))
+        before = c.Snapshot(tuple(sorted((*V6, retired))), 900)
+        desired = tuple(sorted((*V6, ORDINARY)))
+        self.ds.snapshot.side_effect = [before, before, c.Snapshot(desired, 900)]
+        restored = Mock(return_value=(retired,))
+        result, _, _ = self.run_case(saved=checkpoint(), restore_ownership=restored)
+        self.assertEqual(result["recovered_desec_ownership"], [retired])
+        self.ds.replace.assert_called_once_with(desired, 900)
+        restored.assert_called_once_with()
+        self.assertTrue(result["providers"]["desec"]["verified"])
+
+    def test_incident_recovery_is_exact_and_time_limited(self):
+        retired = tuple(sorted(d.RETIRED_BUNNY_AAAA_RECOVERY))
+        self.cf.apex_snapshot.return_value = cfstate(baseline=(ORDINARY,))
+        desired = tuple(sorted((*V6, ORDINARY)))
+        before = c.Snapshot(tuple(sorted((*V6, *retired))), 900)
+        self.ds.snapshot.side_effect = [before, before, c.Snapshot(desired, 900)]
+        result, _, _ = self.run_case(saved=checkpoint(), now=d.RECOVERY_START + timedelta(minutes=5))
+        self.assertEqual(result["recovered_desec_ownership"], list(retired))
+        self.ds.replace.assert_called_once_with(desired, 900)
+
+        self.ds.replace.reset_mock()
+        self.ds.snapshot.side_effect = None
+        self.ds.snapshot.return_value = before
+        result, _, _ = self.run_case(saved=checkpoint(), now=d.RECOVERY_END)
+        self.assertEqual(result["providers"]["desec"]["code"], "DESEC_AAAA_UNMANAGED_ADDRESSES")
+        self.ds.replace.assert_not_called()
+
+        stranger = "2400:52e0:1500::999:1"
+        self.ds.snapshot.return_value = c.Snapshot(tuple(sorted((*before.records, stranger))), 900)
+        result, _, _ = self.run_case(saved=checkpoint(), now=d.RECOVERY_START + timedelta(minutes=5))
+        self.assertEqual(result["unrecognized_desec_addresses"], [stranger])
+        self.ds.replace.assert_not_called()
+
+    def test_ownership_lookup_failure_preserves_unknown_desec_addresses(self):
+        stranger = "2400:52e0:1500::999:1"
+        self.cf.apex_snapshot.return_value = cfstate(baseline=(ORDINARY,))
+        self.ds.snapshot.return_value = c.Snapshot((stranger,), 900)
+        unavailable = Mock(side_effect=n.NotificationError("Artifact unavailable"))
+        result, _, _ = self.run_case(saved=checkpoint(), restore_ownership=unavailable)
+        self.assertEqual(result["unrecognized_desec_addresses"], [stranger])
         self.ds.replace.assert_not_called()
 
     def test_ordinary_edit_during_write_is_detected(self):
