@@ -281,6 +281,19 @@ jobs:
           retention-days: 45
           overwrite: true
 
+      - name: Reconcile Bunny on the external scheduler tick
+        if: >-
+          ${{ always() && !cancelled() && github.ref == 'refs/heads/main' &&
+              github.event_name == 'workflow_dispatch' && inputs.external_scheduler &&
+              !inputs.dual_preview && steps.checkout.outcome == 'success' }}
+        continue-on-error: true
+        timeout-minutes: 4
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          CLOUDFLARE_APEX_AAAA_TOKEN: ${{ secrets.CLOUDFLARE_APEX_AAAA_TOKEN }}
+          GOOGLE_CHAT_WEBHOOK_URL: ${{ secrets.GOOGLE_CHAT_APEX_AAAA_WEBHOOK }}
+        uses: ./ops/apex-aaaa/bunny-action
+
   bunny-watch:
     name: Reconcile Bunny apex addresses in Cloudflare
     if: >-
@@ -309,26 +322,8 @@ jobs:
       - name: Install controller dependencies
         run: python -m pip install --disable-pip-version-check --no-input -r ops/apex-aaaa/requirements.txt
       - name: Verify and publish Bunny addresses
-        id: bunny
         env:
           GITHUB_TOKEN: ${{ github.token }}
           CLOUDFLARE_APEX_AAAA_TOKEN: ${{ secrets.CLOUDFLARE_APEX_AAAA_TOKEN }}
           GOOGLE_CHAT_WEBHOOK_URL: ${{ secrets.GOOGLE_CHAT_APEX_AAAA_WEBHOOK }}
-          STATE_PATH: ${{ runner.temp }}/bunny-apex-watch/state.json
-        run: python -u ops/apex-aaaa/bunny_watch.py
-      - name: Save Bunny address inventory
-        id: bunny_state
-        if: ${{ always() && !cancelled() && steps.bunny.outputs.persist_state == 'true' }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: bunny-apex-watch-state-v1
-          path: ${{ runner.temp }}/bunny-apex-watch/state.json
-          if-no-files-found: error
-          retention-days: 90
-          overwrite: true
-      - name: Retain two trusted Bunny checkpoints
-        if: ${{ always() && !cancelled() && steps.bunny_state.outcome == 'success' }}
-        continue-on-error: true
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-        run: python3 ops/apex-aaaa/bunny_watch.py --prune
+        uses: ./ops/apex-aaaa/bunny-action

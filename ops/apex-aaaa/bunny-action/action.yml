@@ -1,0 +1,26 @@
+name: Verify and publish Bunny apex addresses
+description: Update only Bunny apex records in Cloudflare and save the trusted inventory.
+runs:
+  using: composite
+  steps:
+    - name: Verify and publish Bunny addresses
+      id: bunny
+      env:
+        STATE_PATH: ${{ runner.temp }}/bunny-apex-watch/state.json
+      shell: bash
+      run: python -u ops/apex-aaaa/bunny_watch.py
+    - name: Save Bunny address inventory
+      id: bunny_state
+      if: ${{ always() && !cancelled() && steps.bunny.outputs.persist_state == 'true' }}
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: bunny-apex-watch-state-v1
+        path: ${{ runner.temp }}/bunny-apex-watch/state.json
+        if-no-files-found: error
+        retention-days: 90
+        overwrite: true
+    - name: Retain two trusted Bunny checkpoints
+      if: ${{ always() && !cancelled() && steps.bunny_state.outcome == 'success' }}
+      continue-on-error: true
+      shell: bash
+      run: python ops/apex-aaaa/bunny_watch.py --prune

@@ -28,7 +28,7 @@ class BunnyWatcherTests(unittest.TestCase):
               patch.object(watcher, "apex_records", side_effect=lambda _, rr: {ip} if rr == "A" else set()),
               patch.object(watcher, "probe", return_value="pass")):
             checks, alerts, first = watcher.observe(state, now)
-            _, _, second = watcher.observe(state, now + timedelta(minutes=5))
+            _, _, second = watcher.observe(state, now + timedelta(minutes=1))
         self.assertEqual(state["candidates"][discovered]["https"], "pass")
         self.assertEqual(set(state["published"]), {ip})
         self.assertEqual(checks, {ip: "pass", discovered: "pass"})
@@ -44,7 +44,7 @@ class BunnyWatcherTests(unittest.TestCase):
         with (patch.object(watcher, "discover", return_value=set()),
               patch.object(watcher, "apex_records", side_effect=lambda _, rr: {ip} if rr == "A" else set()),
               patch.object(watcher, "probe", side_effect=["fail", "unknown", "fail", "fail", "fail", "pass"])):
-            events = [watcher.observe(state, now + timedelta(minutes=5 * i))[1] for i in range(6)]
+            events = [watcher.observe(state, now + timedelta(minutes=10 * i))[1] for i in range(6)]
         self.assertEqual(events, [[], [], [], [f"{ip} · failing HTTPS redirect checks"],
                                   [], [f"{ip} · HTTPS redirect recovered"]])
 
@@ -59,6 +59,25 @@ class BunnyWatcherTests(unittest.TestCase):
         self.assertEqual(checks, {ip: "unknown"})
         self.assertEqual(alerts, [])
         self.assertEqual(desired, {})
+
+    def test_minutely_manila_lookup_skips_regional_and_steady_health_probes(self):
+        ip = "169.150.207.217"
+        now = datetime(2026, 12, 8, tzinfo=timezone.utc)
+        state = watcher.empty()
+        state.update(surveyed_at=watcher.chat.stamp(now), checked_at=watcher.chat.stamp(now), manila={"A": [ip]})
+        with (patch.object(watcher, "discover", side_effect=lambda _, rr, *args: {ip} if rr == "A" else set()) as lookup,
+              patch.object(watcher, "apex_records", side_effect=lambda _, rr: {ip} if rr == "A" else set()),
+              patch.object(watcher, "probe") as probe):
+            checks, alerts, desired = watcher.observe(state, now + timedelta(minutes=1))
+        self.assertEqual(lookup.call_count, 2)
+        self.assertTrue(all(call.args[2] == ("Manila",) for call in lookup.call_args_list))
+        probe.assert_not_called()
+        self.assertEqual((checks, alerts, desired), ({}, [], {}))
+
+    def test_restores_inventory_from_before_survey_cadence(self):
+        previous = watcher.empty()
+        del previous["surveyed_at"]
+        self.assertEqual(watcher.validate(previous), watcher.empty())
 
 
 if __name__ == "__main__":
