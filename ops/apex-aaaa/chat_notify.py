@@ -723,14 +723,15 @@ class NoRedirect(HTTPRedirectHandler):
 
 
 class Http:
-    def __init__(self):
+    def __init__(self, timeout=5):
         self.opener = build_opener(NoRedirect())
+        self.timeout = timeout
 
     def request(self, method, url, headers=None, body=None):
         try:
             request = Request(url, data=body, headers=headers or {}, method=method)
             try:
-                response = self.opener.open(request, timeout=5)
+                response = self.opener.open(request, timeout=self.timeout)
             except HTTPError as exc:
                 response = exc
             with response:

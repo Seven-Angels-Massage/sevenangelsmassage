@@ -25,6 +25,10 @@ on:
         description: "External scheduled check; obey repository automatic mode and pause settings"
         type: boolean
         default: false
+      bunny_watch:
+        description: "Run only Bunny apex reconciliation under its separate START/STOP issue"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -35,6 +39,7 @@ jobs:
     if: >-
       github.repository == 'Seven-Angels-Massage/sevenangelsmassage' &&
       github.event.repository.private == false &&
+      !(github.event_name == 'workflow_dispatch' && inputs.bunny_watch) &&
       (github.event_name != 'issues' || github.event.issue.number == 4) &&
       (github.event_name == 'push' || vars.APEX_AAAA_PAUSED != 'true' || (github.event_name == 'workflow_dispatch' && inputs.dual_preview) || (github.event_name == 'issues' && github.event.action == 'closed'))
     permissions:
@@ -275,3 +280,55 @@ jobs:
           if-no-files-found: error
           retention-days: 45
           overwrite: true
+
+  bunny-watch:
+    name: Reconcile Bunny apex addresses in Cloudflare
+    if: >-
+      github.repository == 'Seven-Angels-Massage/sevenangelsmassage' &&
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.bunny_watch) ||
+       (github.event_name == 'issues' && github.event.issue.number == 25))
+    permissions:
+      contents: read
+      issues: read
+      actions: write
+    concurrency:
+      group: sevenangelsmassage-desec-apex-aaaa
+      cancel-in-progress: false
+      queue: max
+    runs-on: ubuntu-24.04
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+          sparse-checkout: ops/apex-aaaa
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.12"
+      - name: Install controller dependencies
+        run: python -m pip install --disable-pip-version-check --no-input -r ops/apex-aaaa/requirements.txt
+      - name: Verify and publish Bunny addresses
+        id: bunny
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          CLOUDFLARE_APEX_AAAA_TOKEN: ${{ secrets.CLOUDFLARE_APEX_AAAA_TOKEN }}
+          GOOGLE_CHAT_WEBHOOK_URL: ${{ secrets.GOOGLE_CHAT_APEX_AAAA_WEBHOOK }}
+          STATE_PATH: ${{ runner.temp }}/bunny-apex-watch/state.json
+        run: python -u ops/apex-aaaa/bunny_watch.py
+      - name: Save Bunny address inventory
+        id: bunny_state
+        if: ${{ always() && !cancelled() && steps.bunny.outputs.persist_state == 'true' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: bunny-apex-watch-state-v1
+          path: ${{ runner.temp }}/bunny-apex-watch/state.json
+          if-no-files-found: error
+          retention-days: 90
+          overwrite: true
+      - name: Retain two trusted Bunny checkpoints
+        if: ${{ always() && !cancelled() && steps.bunny_state.outcome == 'success' }}
+        continue-on-error: true
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 ops/apex-aaaa/bunny_watch.py --prune
