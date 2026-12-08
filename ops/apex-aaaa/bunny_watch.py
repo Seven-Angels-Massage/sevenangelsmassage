@@ -232,7 +232,7 @@ class ProbeBudget:
 
 
 
-def start_dns_candidates(rrtype, replies):
+def start_dns_candidates(replies):
     """Select current source addresses from independent Bunny nameservers."""
     answers = [reply for reply in replies if reply is not None]
     if len(answers) < 2:
@@ -245,17 +245,10 @@ def start_dns_candidates(rrtype, replies):
     if common:
         return common, False, ""
 
-    # Allow rotating Manila IPv6 only in a /64 corroborated by two
-    # independent authorities. Each address must still pass pinned HTTPS.
-    if rrtype == "AAAA":
-        networks = [{ipaddress.IPv6Network((ip, 64), strict=False) for ip in reply} for reply in answers]
-        network_votes = Counter(network for reply in networks for network in reply)
-        agreed = [network for network, count in network_votes.items() if count >= 2]
-        if len(agreed) == 1:
-            rotating = [ip for ip in votes if ipaddress.IPv6Address(ip) in agreed[0]]
-            ranked = sorted(rotating, key=lambda ip: (-votes[ip], ip))
-            return tuple(ranked[:len(BUNNY_AUTHORITIES)]), True, ""
-    return (), False, "authoritative addresses disagree"
+    # Each usable reply nominates one address when there is no shared
+    # candidate. The sets are disjoint in this branch, so two healthy
+    # candidates also prove that two separate authorities supplied them.
+    return tuple(min(reply) for reply in answers), True, ""
 
 
 def start_candidates(state, now):
@@ -276,7 +269,7 @@ def start_candidates(state, now):
         candidates = {}
         for rrtype, queries in requests.items():
             replies = [job.result() for job in queries]
-            values, rotating, reason = start_dns_candidates(rrtype, replies)
+            values, rotating, reason = start_dns_candidates(replies)
             report = {source: sorted(reply) if reply is not None else None
                       for source, reply in zip(BUNNY_AUTHORITIES, replies)}
             print(f"Bunny {rrtype} Manila DNS · {json.dumps(report, sort_keys=True)}", flush=True)
@@ -292,9 +285,10 @@ def start_candidates(state, now):
             checks = {ip: health[ip].result() for ip in addresses}
             if rotating:
                 passed = [ip for ip in addresses if checks[ip] == "pass"]
-                if passed:
+                if len(passed) >= 2:
                     verified[rrtype] = passed[:1]
-                    print(f"Bunny {rrtype} START verified · {passed[0]} from a shared Manila /64", flush=True)
+                    print(f"Bunny {rrtype} START verified · {passed[0]} from independently verified Manila answers",
+                          flush=True)
                     continue
             elif all(status == "pass" for status in checks.values()):
                 verified[rrtype] = list(addresses)

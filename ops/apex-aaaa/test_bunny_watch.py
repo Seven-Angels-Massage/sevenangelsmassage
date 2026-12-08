@@ -171,20 +171,18 @@ class BunnyWatcherTests(unittest.TestCase):
             result = watcher.start_candidates(watcher.empty(), watcher.chat.utcnow())
         self.assertEqual(result, {"A": [ipv4], "AAAA": [ipv6_b]})
         self.assertEqual(lookup.call_count, 6)
-        self.assertEqual({call.args[1] for call in health.call_args_list}, {ipv4, ipv6_a, ipv6_b})
+        self.assertEqual({call.args[1] for call in health.call_args_list}, {ipv4, ipv6_a, ipv6_b, "2400:52e0:1a00::1093:1"})
 
-    def test_start_checks_all_families_before_https_when_authorities_disagree(self):
+    def test_start_holds_before_https_with_negative_or_too_few_replies(self):
         ipv6 = "2400:52e0:1500::1030:1"
         first, second, third = watcher.BUNNY_AUTHORITIES
-        for conflict in ("different_prefix", "empty", "only_one"):
-            with self.subTest(conflict=conflict):
-                replies = {"different_prefix": {"2400:52e0:1a00::1093:1"},
-                           "empty": set(), "only_one": None}
+        for reply in (set(), None):
+            with self.subTest(reply=reply):
 
                 def source(_, rrtype, regions, resolver, *, evidence):
                     if rrtype == "A":
                         return {"169.150.207.217"}
-                    return {first: {ipv6}, second: replies[conflict], third: None}[resolver]
+                    return {first: {ipv6}, second: reply, third: None}[resolver]
 
                 with (patch.object(watcher, "discover", side_effect=source),
                       patch.object(watcher, "probe") as health):
@@ -194,12 +192,27 @@ class BunnyWatcherTests(unittest.TestCase):
 
     def test_start_prefers_a_shared_address_over_rotating_candidates(self):
         shared = "2400:52e0:1500::1030:1"
-        result = watcher.start_dns_candidates("AAAA", [
+        result = watcher.start_dns_candidates([
             {shared, "2400:52e0:1500::1093:1"},
             {shared, "2400:52e0:1500::1094:1"},
             None,
         ])
         self.assertEqual(result, ((shared,), False, ""))
+
+    def test_start_requires_two_healthy_addresses_when_ipv4_answers_rotate(self):
+        ipv4 = ("79.127.213.217", "84.17.38.232", "169.150.207.215")
+        ipv6 = "2400:52e0:1500::1022:1"
+        sources = dict(zip(watcher.BUNNY_AUTHORITIES, ipv4))
+
+        def source(_, rrtype, regions, resolver, *, evidence):
+            return {sources[resolver] if rrtype == "A" else ipv6}
+
+        for healthy, expected in (
+                ({ipv4[1], ipv4[2], ipv6}, {"A": [ipv4[1]], "AAAA": [ipv6]}),
+                ({ipv4[1], ipv6}, {"AAAA": [ipv6]})):
+            with self.subTest(healthy=healthy), patch.object(watcher, "discover", side_effect=source), patch.object(
+                    watcher, "probe", side_effect=lambda _, ip: "pass" if ip in healthy else "fail"):
+                self.assertEqual(watcher.start_candidates(watcher.empty(), watcher.chat.utcnow()), expected)
 
     def test_start_omits_a_family_if_all_new_ipv6_probes_are_unverified(self):
         ipv4 = "169.150.207.217"
