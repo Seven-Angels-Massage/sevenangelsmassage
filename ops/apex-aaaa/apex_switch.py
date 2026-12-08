@@ -231,18 +231,24 @@ def ordinary_journal(number, token, state, close_time, api, *, prepare):
     if number != ordinary.ISSUE_NUMBER:
         return None
     vault = ordinary.cipher(token)
+    if not prepare and state.state == "closed":
+        # The workflow uploads a new journal before running apply. Keep the
+        # sealed local copy so the write does not wait for artifact listing.
+        path = Path(os.environ["ORDINARY_STATE_PATH"])
+        prepared = ordinary.unseal(json.loads(path.read_text(encoding="utf-8")), vault)
+        if prepared["phase"] != "paused" or prepared["closed_at"] != state.closed_at:
+            raise dns.ControllerError("Ordinary recovery journal does not match this STOP")
+        return prepared
     store = chat.GitHub(*gh_credentials(), artifact_name=ordinary.ARTIFACT,
                         validator=lambda envelope: ordinary.unseal(envelope, vault))
     saved, _ = store.restore()
     if prepare:
         prepared, save_needed = ordinary.prepare(saved, state, api, close_time)
+        ordinary.save(prepared, vault)
         if save_needed:
-            ordinary.save(prepared, vault)
             ordinary.output("upload", "true")
         return prepared
-    # Read the uploaded journal after workflow artifact storage acknowledges it.
-    # If it is not visible yet, fail without sending a DNS write.
-    if saved is None or (saved["phase"] != "paused" and state.state == "closed"):
+    if saved is None:
         raise dns.ControllerError("Ordinary recovery journal is unavailable")
     return saved
 
@@ -294,16 +300,17 @@ def switch(step):
     with ThreadPoolExecutor(max_workers=4) as pool:
         cf_read = pool.submit(ordinary.inventory, cf)
         reads = {kind: pool.submit(api.snapshot) for kind, api in clients.items()}
-        if number == ordinary.ISSUE_NUMBER:
-            evidence = pool.submit(ordinary_journal, number, token, state, close_time, cf, prepare=False)
-        elif expected == "closed":
-            evidence = pool.submit(historical_addresses, number)
-        else:
-            evidence = None
+        evidence = (pool.submit(ordinary_journal, number, token, state, close_time, cf, prepare=False)
+                    if number == ordinary.ISSUE_NUMBER else None)
         before = cf_read.result()
         snapshots = {kind: job.result() for kind, job in reads.items()}
-    journal = evidence.result() if evidence and number == ordinary.ISSUE_NUMBER else None
-    history = evidence.result() if evidence and number != ordinary.ISSUE_NUMBER else ()
+    journal = evidence.result() if evidence else None
+    history = ()
+    # Live Cloudflare ownership identifies every record in the normal case.
+    # Historical evidence is necessary only for deSEC-only records on STOP.
+    desec_only = {ip for snapshot in snapshots.values() if snapshot for ip in snapshot.records} - before.keys()
+    if expected == "closed" and number in MANAGED and desec_only:
+        history = historical_addresses(number)
     desired = None
     if expected == "open" and number in MANAGED:
         def source(kind):

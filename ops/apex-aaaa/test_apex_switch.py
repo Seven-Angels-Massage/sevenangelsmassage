@@ -1,3 +1,6 @@
+import os
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from threading import Barrier
 import unittest
 from unittest.mock import patch
@@ -166,6 +169,21 @@ class SwitchTests(unittest.TestCase):
         self.assertEqual(status, {"Cloudflare": "Unconfirmed (denied)",
                                   "deSEC A": "Not attempted", "deSEC AAAA": "Not attempted"})
         self.assertTrue(all(not api.writes for api in clients.values()))
+
+    def test_ordinary_stop_reuses_the_sealed_local_copy_without_relisting_artifacts(self):
+        cf, _, expected = self.configured()
+        token = "test-only-token"
+        with (TemporaryDirectory() as directory, patch.object(switch, "gh_credentials"),
+              patch.object(switch.chat, "GitHub") as github, patch.object(switch.ordinary, "output") as output,
+              patch.dict(os.environ, {"ORDINARY_STATE_PATH": str(Path(directory) / "state.json")})):
+            github.return_value.restore.return_value = None, None
+            prepared = switch.ordinary_journal(32, token, self.closed, self.closed.closed_at, cf, prepare=True)
+            self.assertEqual(prepared, expected)
+            output.assert_called_once_with("upload", "true")
+            github.reset_mock()
+            actual = switch.ordinary_journal(32, token, self.closed, self.closed.closed_at, cf, prepare=False)
+            self.assertEqual(actual, expected)
+            github.assert_not_called()
 
     def test_scheduled_gate_blocks_failed_switch_until_a_new_success(self):
         old = {"display_title": "Apex switch #32", "conclusion": "failure"}
