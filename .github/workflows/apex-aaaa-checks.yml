@@ -52,6 +52,24 @@ jobs:
         run: python -m pip install --disable-pip-version-check --no-input -r ops/apex-aaaa/requirements.txt
       - name: Test decisions and write scope
         run: python -m unittest discover -s ops/apex-aaaa -p 'test_*.py' -v
+      - name: Read-only Bunny START live preview
+        if: github.event_name == 'pull_request' && github.head_ref == 'dns/bunny-start-source-quorum'
+        env:
+          PYTHONPATH: ops/apex-aaaa
+          PYTHONUNBUFFERED: "1"
+        run: |
+          python - <<'PY'
+          from time import monotonic
+          import bunny_watch
+          from chat_notify import utcnow
+
+          started = monotonic()
+          result = bunny_watch.start_candidates(bunny_watch.empty(), utcnow())
+          print(f"Live Bunny source checks took {monotonic() - started:.2f} seconds.")
+          if not all(result.get(family) for family in bunny_watch.FAMILIES):
+              raise SystemExit("Live preview could not verify both Bunny families.")
+          print(f"Verified Bunny START plan: {result}")
+          PY
       - name: Test Windows credential setup without credentials
         shell: pwsh
         run: ./ops/apex-aaaa/Test-DeSECSetup.ps1

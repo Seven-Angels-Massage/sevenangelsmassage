@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 from functools import cache
@@ -228,6 +229,79 @@ class ProbeBudget:
             self.used += count
             self.minutes[self.minute] = self.minutes.get(self.minute, 0) + count
             return True
+
+
+
+def start_dns_candidates(rrtype, replies):
+    """Select current source addresses from independent Bunny nameservers."""
+    answers = [reply for reply in replies if reply is not None]
+    if len(answers) < 2:
+        return (), False, "fewer than two usable authoritative replies"
+    if any(not reply for reply in answers):
+        return (), False, "an authoritative reply contained no addresses"
+
+    votes = Counter(ip for reply in answers for ip in reply)
+    common = tuple(sorted(ip for ip, count in votes.items() if count >= 2))
+    if common:
+        return common, False, ""
+
+    # Allow rotating Manila IPv6 only in a /64 corroborated by two
+    # independent authorities. Each address must still pass pinned HTTPS.
+    if rrtype == "AAAA":
+        networks = [{ipaddress.IPv6Network((ip, 64), strict=False) for ip in reply} for reply in answers]
+        network_votes = Counter(network for reply in networks for network in reply)
+        agreed = [network for network, count in network_votes.items() if count >= 2]
+        if len(agreed) == 1:
+            rotating = [ip for ip in votes if ipaddress.IPv6Address(ip) in agreed[0]]
+            ranked = sorted(rotating, key=lambda ip: (-votes[ip], ip))
+            return tuple(ranked[:len(BUNNY_AUTHORITIES)]), True, ""
+    return (), False, "authoritative addresses disagree"
+
+
+def start_candidates(state, now):
+    """Check explicit START in parallel, without running the periodic survey."""
+    budget = ProbeBudget(state["probe_minutes"], now)
+
+    def query(rrtype, resolver):
+        if budget.reserve(1):
+            return discover(chat.Http(timeout=16), rrtype, ("Manila",), resolver, evidence=True)
+        return None
+
+    def check(ip):
+        return probe(chat.Http(timeout=16), ip) if budget.reserve(2) else "unknown"
+
+    with ThreadPoolExecutor(max_workers=PROBES_PER_RUN) as pool:
+        requests = {rrtype: [pool.submit(query, rrtype, resolver) for resolver in BUNNY_AUTHORITIES]
+                    for rrtype in FAMILIES}
+        candidates = {}
+        for rrtype, queries in requests.items():
+            replies = [job.result() for job in queries]
+            values, rotating, reason = start_dns_candidates(rrtype, replies)
+            report = {source: sorted(reply) if reply is not None else None
+                      for source, reply in zip(BUNNY_AUTHORITIES, replies)}
+            print(f"Bunny {rrtype} Manila DNS · {json.dumps(report, sort_keys=True)}", flush=True)
+            if reason:
+                print(f"Bunny {rrtype} START held · {reason}", flush=True)
+            candidates[rrtype] = values, rotating
+        if not all(values for values, _ in candidates.values()):
+            return {}
+
+        health = {ip: pool.submit(check, ip) for values, _ in candidates.values() for ip in values}
+        verified = {}
+        for rrtype, (addresses, rotating) in candidates.items():
+            checks = {ip: health[ip].result() for ip in addresses}
+            if rotating:
+                passed = [ip for ip in addresses if checks[ip] == "pass"]
+                if passed:
+                    verified[rrtype] = passed[:1]
+                    print(f"Bunny {rrtype} START verified · {passed[0]} from a shared Manila /64", flush=True)
+                    continue
+            elif all(status == "pass" for status in checks.values()):
+                verified[rrtype] = list(addresses)
+                print(f"Bunny {rrtype} START verified · {', '.join(addresses)}", flush=True)
+                continue
+            print(f"Bunny {rrtype} START held · HTTPS results {json.dumps(checks, sort_keys=True)}", flush=True)
+    return verified
 
 
 def confirm_manila(first, previous, observe_again, sleep=None):

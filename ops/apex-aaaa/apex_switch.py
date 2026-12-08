@@ -156,25 +156,9 @@ def bunny_state():
     return store.restore()[0] or bunny_watch.empty()
 
 
-def candidates(number, before, read_state):
-    now = chat.utcnow()
+def candidates(number, read_state):
     if number == 25:
-        state = bunny_state()
-        published = {ip for ip, (_, row) in before.items()
-                     if row.get("comment") == MANAGED[number][row["type"]]}
-        # Require both families to pass today's Manila and HTTPS checks.
-        _, _, changed = bunny_watch.observe(state, now, published=published)
-        # A currently published set can already match. A new set has to
-        # appear in observe()'s verified changes, even if the checkpoint is old.
-        approved = {}
-        for kind in VALIDATE:
-            if kind in changed:
-                approved[kind] = changed[kind]
-                continue
-            current = sorted(ip for ip in published if before[ip][1]["type"] == kind)
-            if state["manila"].get(kind) == state["confirmed"].get(kind) == current:
-                approved[kind] = current
-        return approved
+        return bunny_watch.start_candidates(bunny_state(), chat.utcnow())
     with ThreadPoolExecutor(max_workers=2) as pool:
         results = {kind: pool.submit(read_state, kind) for kind in VALIDATE}
         answers = {}
@@ -316,7 +300,7 @@ def switch(step):
         def source(kind):
             api = cloudflare.Cloudflare(token, read_attempts=1) if kind == "AAAA" else ipv4.CloudflareA(token, read_attempts=1)
             return cloudflare_source(kind, api.snapshot().ready)
-        desired = candidates(number, before, source)
+        desired = candidates(number, source)
     plan = plan_switch(number, state, before, snapshots, journal=journal, desired=desired, history=history)
     outcomes = apply_once(cf, clients, before, snapshots, plan, lambda: read_issue(number), state)
     report = {
