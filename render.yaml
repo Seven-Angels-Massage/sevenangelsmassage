@@ -10,8 +10,8 @@ services:
     # This is the Render apex binding. The public www DNS record is managed separately.
     domains:
       - sevenangelsmassage.com
-    # Static routes match paths for the entire service. Keep the test hostname out of the redirect.
-    renderSubdomainPolicy: disabled
+    # Keep the default Static Site hostname reachable across Blueprint syncs.
+    renderSubdomainPolicy: enabled
 
     headers:
       - path: "/*"
