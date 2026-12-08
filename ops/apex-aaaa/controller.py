@@ -117,9 +117,12 @@ class Discovery:
 class MaintenanceState:
     state: str  # open permits automatic policy; closed withdraws; unknown holds
     detail: str = ""
+    closed_at: str | None = None
 
 
-def read_maintenance_state(token: str = "", session=None) -> MaintenanceState:
+def read_maintenance_state(token: str = "", session=None, *,
+                           issue_number=MAINTENANCE_ISSUE_NUMBER,
+                           issue_id=MAINTENANCE_ISSUE_ID) -> MaintenanceState:
     """Read only the pinned issue's state; its title and body are never commands."""
     if not isinstance(token, str) or "\n" in token or "\r" in token:
         return MaintenanceState("unknown", "Invalid GitHub authentication configuration")
@@ -128,10 +131,12 @@ def read_maintenance_state(token: str = "", session=None) -> MaintenanceState:
     if token:
         headers["Authorization"] = "Bearer " + token
     request = session.request if session is not None else requests.request
+    api_url = MAINTENANCE_API_URL.rsplit("/", 1)[0] + f"/{issue_number}"
+    issue_url = MAINTENANCE_ISSUE_URL.rsplit("/", 1)[0] + f"/{issue_number}"
     response = None
     started = time.monotonic()
     try:
-        response = request("GET", MAINTENANCE_API_URL, headers=headers,
+        response = request("GET", api_url, headers=headers,
                            timeout=(4, 8), allow_redirects=False, verify=True, stream=True)
         if response.status_code != 200:
             return MaintenanceState("unknown", "Maintenance issue request did not return HTTP 200")
@@ -147,12 +152,11 @@ def read_maintenance_state(token: str = "", session=None) -> MaintenanceState:
             content.extend(chunk)
         issue = json.loads(content)
         if (not isinstance(issue, dict) or type(issue.get("id")) is not int
-                or issue["id"] != MAINTENANCE_ISSUE_ID or type(issue.get("number")) is not int
-                or issue["number"] != MAINTENANCE_ISSUE_NUMBER
-                or issue.get("html_url") != MAINTENANCE_ISSUE_URL
+                or issue["id"] != issue_id or type(issue.get("number")) is not int
+                or issue["number"] != issue_number or issue.get("html_url") != issue_url
                 or "pull_request" in issue or issue.get("state") not in ("open", "closed")):
             return MaintenanceState("unknown", "Maintenance issue identity or state did not match")
-        return MaintenanceState(issue["state"], "Verified pinned maintenance issue")
+        return MaintenanceState(issue["state"], "Verified pinned maintenance issue", issue.get("closed_at"))
     except (requests.RequestException, ValueError, TypeError, RecursionError):
         return MaintenanceState("unknown", "Maintenance issue could not be read safely")
     finally:

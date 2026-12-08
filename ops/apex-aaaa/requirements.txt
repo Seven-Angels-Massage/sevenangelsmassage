@@ -1,3 +1,4 @@
 dnspython==2.9.2
 httpx[http2]==0.28.1
 requests==2.34.2
+cryptography==51.0.1

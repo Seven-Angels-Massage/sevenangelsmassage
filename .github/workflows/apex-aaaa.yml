@@ -40,7 +40,7 @@ jobs:
       github.repository == 'Seven-Angels-Massage/sevenangelsmassage' &&
       github.event.repository.private == false &&
       !(github.event_name == 'workflow_dispatch' && inputs.bunny_watch) &&
-      (github.event_name != 'issues' || github.event.issue.number == 4) &&
+      (github.event_name != 'issues' || contains(fromJSON('[4,25,32]'), github.event.issue.number)) &&
       (github.event_name == 'push' || vars.APEX_AAAA_PAUSED != 'true' || (github.event_name == 'workflow_dispatch' && inputs.dual_preview) || (github.event_name == 'issues' && github.event.action == 'closed'))
     permissions:
       contents: read
@@ -56,7 +56,13 @@ jobs:
       queue: max
     runs-on: ubuntu-24.04
     # Reserve time for notification delivery/checkpointing after the DNS step.
-    timeout-minutes: 12
+    timeout-minutes: 16
+    env:
+      APEX_AAAA_DUAL_MODE: ${{ vars.APEX_AAAA_DUAL_MODE }}
+      APEX_A_BACKUP_MODE: ${{ vars.APEX_A_BACKUP_MODE }}
+      EXCLUSIVE_APEX_AAAA_OWNER: ${{ vars.EXCLUSIVE_APEX_AAAA_OWNER }}
+      EXCLUSIVE_APEX_A_OWNER: ${{ vars.EXCLUSIVE_APEX_A_OWNER }}
+      MIRROR_ONLY: ${{ github.event_name == 'issues' && contains(fromJSON('[25,32]'), github.event.issue.number) }}
     steps:
       - name: Check out controller only
         id: checkout
@@ -71,6 +77,58 @@ jobs:
       - name: Install controller dependencies
         if: ${{ github.event_name != 'push' }}
         run: python -m pip install --disable-pip-version-check --no-input -r ops/apex-aaaa/requirements.txt
+      - name: Reconcile Bunny before mirroring an issue request
+        id: bunny_issue
+        if: >-
+          github.ref == 'refs/heads/main' && github.event_name == 'issues' && github.event.issue.number == 25 &&
+          vars.APEX_AAAA_DUAL_MODE == 'enabled' && vars.APEX_A_BACKUP_MODE == 'enabled' &&
+          vars.EXCLUSIVE_APEX_AAAA_OWNER == 'true' && vars.EXCLUSIVE_APEX_A_OWNER == 'true' &&
+          (github.event.action == 'closed' || vars.APEX_AAAA_MODE == 'apply')
+        continue-on-error: true
+        timeout-minutes: 4
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          CLOUDFLARE_APEX_AAAA_TOKEN: ${{ secrets.CLOUDFLARE_APEX_AAAA_TOKEN }}
+          GOOGLE_CHAT_WEBHOOK_URL: ${{ secrets.GOOGLE_CHAT_APEX_AAAA_WEBHOOK }}
+          BUNNY_STOP_ONLY: ${{ github.event.action == 'closed' }}
+        uses: ./ops/apex-aaaa/bunny-action
+      - name: Prepare ordinary apex recovery journal
+        id: ordinary_prepare
+        if: >-
+          github.ref == 'refs/heads/main' &&
+          (github.event_name == 'schedule' || (github.event_name == 'issues' && github.event.issue.number == 32)) &&
+          vars.APEX_AAAA_DUAL_MODE == 'enabled' && vars.APEX_A_BACKUP_MODE == 'enabled' &&
+          vars.EXCLUSIVE_APEX_AAAA_OWNER == 'true' && vars.EXCLUSIVE_APEX_A_OWNER == 'true' &&
+          (github.event.action == 'closed' || vars.APEX_AAAA_MODE == 'apply')
+        continue-on-error: true
+        timeout-minutes: 2
+        env: &ordinary_env
+          GITHUB_TOKEN: ${{ github.token }}
+          CLOUDFLARE_APEX_AAAA_TOKEN: ${{ secrets.CLOUDFLARE_APEX_AAAA_TOKEN }}
+          ORDINARY_STATE_PATH: ${{ runner.temp }}/ordinary-apex-switch/state.json
+          ORDINARY_CLOSE_AT: ${{ github.event_name == 'issues' && github.event.issue.number == 32 && github.event.action == 'closed' && github.event.issue.closed_at || '' }}
+          ORDINARY_REOPENED: ${{ github.event_name == 'issues' && github.event.issue.number == 32 && github.event.action == 'reopened' }}
+        run: python -u ops/apex-aaaa/ordinary_apex.py prepare
+      - name: Save ordinary apex recovery journal before STOP
+        id: ordinary_backup
+        if: steps.ordinary_prepare.outputs.upload == 'true'
+        continue-on-error: true
+        timeout-minutes: 1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: &ordinary_artifact
+          name: ordinary-apex-switch-state-v1
+          path: ${{ runner.temp }}/ordinary-apex-switch/state.json
+          if-no-files-found: error
+          retention-days: 90
+      - name: Apply ordinary apex START or STOP to Cloudflare
+        id: ordinary_apply
+        if: >-
+          steps.ordinary_prepare.outcome == 'success' && steps.ordinary_prepare.outputs.active == 'true' &&
+          (steps.ordinary_prepare.outputs.upload != 'true' || steps.ordinary_backup.outcome == 'success')
+        continue-on-error: true
+        timeout-minutes: 2
+        env: *ordinary_env
+        run: python -u ops/apex-aaaa/ordinary_apex.py apply
       - name: Observe or apply the AAAA decision
         id: dns
         if: ${{ github.event_name != 'push' }}
@@ -84,7 +142,7 @@ jobs:
           APEX_AAAA_DUAL_MODE: ${{ vars.APEX_AAAA_DUAL_MODE }}
           CLOUDFLARE_APEX_AAAA_TOKEN: ${{ github.ref == 'refs/heads/main' && (vars.APEX_AAAA_DUAL_MODE == 'enabled' || inputs.dual_preview) && secrets.CLOUDFLARE_APEX_AAAA_TOKEN || '' }}
           DUAL_PREVIEW: ${{ github.event_name == 'workflow_dispatch' && inputs.dual_preview }}
-          MAINTENANCE_REQUEST: ${{ github.event_name == 'issues' && github.event.action == 'closed' }}
+          MAINTENANCE_REQUEST: ${{ github.event_name == 'issues' && github.event.issue.number == 4 && github.event.action == 'closed' }}
           APPLY_REQUESTED: ${{ (github.event_name == 'issues' && github.event.action == 'closed') || ((github.event_name == 'schedule' || github.event_name == 'issues' || (github.event_name == 'workflow_dispatch' && inputs.external_scheduler)) && vars.APEX_AAAA_MODE == 'apply') || (github.event_name == 'workflow_dispatch' && !inputs.external_scheduler && inputs.apply) }}
         shell: bash
         run: |
@@ -104,6 +162,9 @@ jobs:
             fi
             if [[ "$MAINTENANCE_REQUEST" == "true" ]]; then
               python "$controller" --apply --maintenance-only --result-file "$result_file"
+            elif [[ "$MIRROR_ONLY" == "true" ]]; then
+              [[ "$controller" == "ops/apex-aaaa/dual_controller.py" ]] || exit 1
+              python "$controller" --apply --mirror-only --result-file "$result_file"
             else
               python "$controller" --apply --result-file "$result_file"
             fi
@@ -140,7 +201,7 @@ jobs:
         run: python ops/apex-aaaa/dual_controller.py --prune-state
       - name: Notify Google Chat when actual status changes
         id: chat
-        if: ${{ always() && github.ref == 'refs/heads/main' && steps.checkout.outcome == 'success' && !(github.event_name == 'workflow_dispatch' && inputs.dual_preview) }}
+        if: ${{ always() && github.ref == 'refs/heads/main' && steps.checkout.outcome == 'success' && env.MIRROR_ONLY != 'true' && !(github.event_name == 'workflow_dispatch' && inputs.dual_preview) }}
         continue-on-error: true
         timeout-minutes: 2
         env:
@@ -190,9 +251,15 @@ jobs:
           APEX_AAAA_DUAL_MODE: ${{ vars.APEX_AAAA_DUAL_MODE }}
           EXCLUSIVE_APEX_A_OWNER: ${{ vars.EXCLUSIVE_APEX_A_OWNER }}
           APEX_A_BACKUP_MODE: ${{ vars.APEX_A_BACKUP_MODE }}
-          MAINTENANCE_REQUEST: ${{ github.event_name == 'issues' && github.event.action == 'closed' }}
+          MAINTENANCE_REQUEST: ${{ github.event_name == 'issues' && github.event.issue.number == 4 && github.event.action == 'closed' }}
           IPV4_STATE_PATH: ${{ runner.temp }}/apex-ipv4-backup/state.json
-        run: python -u ops/apex-aaaa/apex_ipv4.py --apply --result-file "$RUNNER_TEMP/apex-a-result.json"
+        shell: bash
+        run: |
+          args=(--apply --result-file "$RUNNER_TEMP/apex-a-result.json")
+          if [[ "$MIRROR_ONLY" == "true" ]]; then
+            args+=(--mirror-only)
+          fi
+          python -u ops/apex-aaaa/apex_ipv4.py "${args[@]}"
       - name: Save verified IPv4 backup checkpoint
         id: ipv4_state
         if: ${{ always() && steps.ipv4.outputs.persist_ipv4 == 'true' }}
@@ -219,6 +286,37 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: python ops/apex-aaaa/apex_ipv4.py --prune
+      - name: Verify ordinary apex publication and finish restoring
+        id: ordinary_verify
+        if: >-
+          always() && !cancelled() && steps.ordinary_apply.outcome == 'success' &&
+          (steps.ordinary_apply.outputs.audit == 'true' || github.event_name == 'issues')
+        timeout-minutes: 2
+        env: *ordinary_env
+        run: python -u ops/apex-aaaa/ordinary_apex.py verify
+      - name: Save completed ordinary apex restoration
+        if: steps.ordinary_verify.outputs.restored == 'true'
+        timeout-minutes: 1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: *ordinary_artifact
+      - name: Verify managed issue request on both DNS providers
+        if: >-
+          always() && !cancelled() && github.event_name == 'issues' &&
+          ((github.event.issue.number == 4 && steps.dns.outcome == 'success' && steps.ipv4.outcome == 'success') ||
+           (github.event.issue.number == 25 && steps.bunny_issue.outcome == 'success'))
+        timeout-minutes: 2
+        env:
+          CLOUDFLARE_APEX_AAAA_TOKEN: ${{ secrets.CLOUDFLARE_APEX_AAAA_TOKEN }}
+        run: python -u ops/apex-aaaa/ordinary_apex.py audit-apex
+      - name: Report an incomplete apex switch request
+        if: >-
+          always() && !cancelled() && github.event_name == 'issues' &&
+          ((github.event.issue.number == 25 && steps.bunny_issue.outcome != 'success') ||
+           (github.event.issue.number == 32 && (steps.ordinary_prepare.outcome != 'success' ||
+            (steps.ordinary_prepare.outputs.active == 'true' && steps.ordinary_apply.outcome != 'success'))))
+        run: |
+          echo "::error::The requested apex switch could not be applied. Inspect the reconciliation steps."
+          exit 1
       - name: Send scheduled apex controller heartbeat
         if: >-
           ${{ github.ref == 'refs/heads/main' &&
@@ -245,6 +343,7 @@ jobs:
         if: >-
           ${{ always() && github.ref == 'refs/heads/main' &&
               steps.checkout.outcome == 'success' &&
+              env.MIRROR_ONLY != 'true' &&
               ((github.event_name == 'push' && vars.APEX_A_BACKUP_MODE == 'enabled') ||
                (github.event_name != 'push' && steps.ipv4.outcome != '' && steps.ipv4.outcome != 'skipped')) }}
         continue-on-error: true
@@ -319,8 +418,7 @@ jobs:
     if: >-
       github.repository == 'Seven-Angels-Massage/sevenangelsmassage' &&
       github.ref == 'refs/heads/main' &&
-      (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.bunny_watch) ||
-       (github.event_name == 'issues' && github.event.issue.number == 25))
+      (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.bunny_watch))
     permissions:
       contents: read
       issues: read

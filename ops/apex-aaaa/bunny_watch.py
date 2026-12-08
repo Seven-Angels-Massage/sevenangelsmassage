@@ -381,12 +381,12 @@ def publication_transitions(state, snapshot, verify):
     return transitions
 
 
-def production_cycle(state, now, api, read_state, *, verify=None):
+def production_cycle(state, now, api, read_state, *, verify=None, stop_only=False):
     from bunny_cloudflare import BunnyCloudflare, reconcile, verify_publication
     from dual_controller import CFError
 
     control = read_state()
-    if control not in {"open", "closed"}:
+    if control not in {"open", "closed"} or (stop_only and control != "closed"):
         raise CFError("BUNNY_CONTROL_UNCONFIRMED")
     provider = BunnyCloudflare(api)
     initial = provider.snapshot()
@@ -438,11 +438,12 @@ def main():
         from dual_controller import CFError, Cloudflare
 
         def read_state():
-            return read_control(chat.Http(), os.environ["GITHUB_TOKEN"])
+            return read_control(os.environ["GITHUB_TOKEN"])
 
         try:
             api = Cloudflare(os.environ["CLOUDFLARE_APEX_AAAA_TOKEN"])
-            checks, transitions, changes, control, apply_error = production_cycle(state, chat.utcnow(), api, read_state)
+            checks, transitions, changes, control, apply_error = production_cycle(
+                state, chat.utcnow(), api, read_state, stop_only=os.getenv("BUNNY_STOP_ONLY") == "true")
         except CFError as exc:
             apply_error = exc.code
     report = summary(state, checks)
