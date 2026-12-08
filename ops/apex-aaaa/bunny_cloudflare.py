@@ -6,7 +6,7 @@ from dataclasses import dataclass
 
 from apex_ipv4 import verify_publication
 import bunny_watch as watcher
-from controller import ControllerError
+from controller import ControllerError, read_maintenance_state
 from dual_controller import CFError, TTL, safe_cf_replace
 
 
@@ -14,13 +14,8 @@ COMMENTS = {"A": "IPv4 apex redirect via Bunny", "AAAA": "IPv6 apex redirect via
 ISSUE_ID = 6850530419
 
 
-def read_control(http, token):
-    url = watcher.chat.API + "/issues/25"
-    data = watcher.read_json(http, url, headers={"Authorization": "Bearer " + token})
-    if (isinstance(data, dict) and data.get("id") == ISSUE_ID and data.get("number") == 25
-            and "pull_request" not in data and data.get("state") in {"open", "closed"}):
-        return data["state"]
-    return None
+def read_control(token):
+    return read_maintenance_state(token, issue_number=25, issue_id=ISSUE_ID).state
 
 
 def snapshot(api):

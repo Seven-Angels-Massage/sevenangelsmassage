@@ -16,7 +16,7 @@ See [IPv4 reconciliation](IPV4-BACKUP.md) and the [dual-provider IPv6 runbook](D
 
 1. Open or reopen [Issue #25](https://github.com/Seven-Angels-Massage/sevenangelsmassage/issues/25) to request START. Python queries Bunny's authorities for `sam-apex-redirect.b-cdn.net` from Manila. A changed A or AAAA set requires four matching authoritative observations five seconds apart. Before publication, candidate addresses must pass TLS and the apex HTTPS 301 redirect to `www.sevenangelsmassage.com` with HSTS. Conflicting answers or failed lookups hold the existing publication.
 2. Python publishes new Bunny addresses in Cloudflare with the reserved comments, DNS-only and TTL 900. The apex controllers reconcile the full record sets to deSEC. For a replacement, old addresses stay published until both Cloudflare and both deSEC authoritative nameservers serve the full set with both old and new addresses.
-3. Close Issue #25 to request STOP. The Bunny job removes only rows bearing the Bunny comments and pauses Bunny source discovery. The next eligible Python apex reconciliation carries the withdrawal to deSEC. If maintenance also requires withdrawing the Cloudflare backups, use Issue #4 separately.
+3. Close Issue #25 to request STOP. The Bunny job removes only rows bearing the Bunny comments and pauses Bunny source discovery. The same issue-triggered run carries the change to deSEC through the existing apex controllers, then verifies signed publication. If maintenance also requires withdrawing the Cloudflare backups, use Issue #4 separately.
 4. In [GitHub Actions](https://github.com/Seven-Angels-Massage/sevenangelsmassage/actions/workflows/apex-aaaa.yml), check **Verify and publish Bunny addresses** for an issue event or **Reconcile Bunny on the external scheduler tick** for a scheduled run. The scheduled step can report a failure while the overall workflow still succeeds. Query A and AAAA on Hazel, Nick, `ns1.desec.io`, and `ns2.desec.org` to verify publication. Allow the prior 900-second TTL for cached answers where applicable.
 5. Python stores the confirmed source, published inventory, last reported publication and pending alerts in `bunny-apex-watch-state-v1`. Verified additions and removals are sent to Google Chat after authoritative publication checks. The Worker's ordinary A and AAAA notification checkpoints use version 2 and exclude both managed groups.
 
@@ -57,7 +57,7 @@ A skipped event may still appear in Netlify's deploy list after initial Git
 processing. This is not a controller execution or a new website deployment.
 Netlify build hooks bypass its ignore command.
 
-## Decision policy
+## Legacy deSEC-only decision policy
 
 This implements Nathan's DNS-based policy. Cloudflare Pages is deliberately not
 a condition for the apex AAAA: the apex currently uses a proxied Netlify origin,
@@ -88,7 +88,21 @@ native minimum is five minutes, and scheduled jobs may start late or be dropped.
 This is best-effort automation, not a one-minute monitoring service or a
 guaranteed five-minute recovery system.
 
-## One-tap control during Netlify SSL/TLS renewal
+## Netlify certificate maintenance
+
+Each issue is an independent request. Close it for STOP and reopen it for START.
+
+| Control | STOP withdraws | START publishes |
+| --- | --- | --- |
+| [#4 Cloudflare-managed](https://github.com/Seven-Angels-Massage/sevenangelsmassage/issues/4) | Only Cloudflare-managed apex A and AAAA | Freshly confirmed Cloudflare source addresses |
+| [#25 Bunny-managed](https://github.com/Seven-Angels-Massage/sevenangelsmassage/issues/25) | Only Bunny-managed apex A and AAAA | Freshly confirmed Bunny source addresses |
+| [#32 Ordinary](https://github.com/Seven-Angels-Massage/sevenangelsmassage/issues/32) | Only ordinary, DNS-only apex A and AAAA other than Netlify's `75.2.60.5` | The ordinary records saved by STOP, including their TTLs, comments and tags |
+
+Issue #32 reads the current ordinary inventory whenever STOP runs. Future DNS-only IPv4 and IPv6 additions with TTL 900 are included automatically. If an ordinary address is added while STOP is active, the next scheduled run adds it to the encrypted recovery artifact before withdrawing it. A repeated run can verify a partial change and continue. The artifact is retained for 90 days and uses the existing Cloudflare apex API token for encryption. Complete or manually recover an active STOP before rotating that token or deleting its recovery artifact. If an address was reassigned to a different group during maintenance, inspect the ownership conflict before restoring it.
+
+Use all applicable STOP controls for a Netlify-only window. Switch `www` to Netlify separately, verify the signed A and AAAA answers on all four authoritative nameservers, and wait for the previous TTL to expire. Renew the certificate in Netlify and verify HTTPS on both hostnames. Restore the prior `www` route and reopen just the issues that were open before maintenance. The Cloudflare-managed START requires the normal proxied Pages target.
+
+## Legacy deSEC-only renewal control
 
 Bookmark [IPv6 control, issue #4](https://github.com/Seven-Angels-Massage/sevenangelsmassage/issues/4).
 While signed in to GitHub and viewing that page:

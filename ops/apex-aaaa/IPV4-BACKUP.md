@@ -27,7 +27,7 @@ Use a DNS-only apex AAAA record with TTL 900. Reserve `SAM managed apex IPv6 bac
 
 ## Netlify certificate maintenance
 
-While using Netlify for apex HTTPS, verify its currently required DNS configuration before renewal. Additional ordinary A entries follow the Cloudflare source of truth, so remove any that need to be absent for renewal directly in Cloudflare and verify deSEC publication. Issue #4 STOP removes only Cloudflare-managed addresses. If renewal requires Bunny addresses to be absent, close Issue #25 separately. Verify publication on all four authoritative nameservers and allow the previous TTL to expire.
+Use the [three independent apex controls](README.md#netlify-certificate-maintenance) to withdraw the non-Netlify routes. Once the new A and AAAA answers agree on Hazel, Nick, `ns1.desec.io` and `ns2.desec.org`, wait for the previous TTL and verify recursive resolvers. Issue #32 keeps Netlify's DNS-only A at `75.2.60.5`. Switch `www` to Netlify separately. Restore the normal proxied Pages target before requesting START for the Cloudflare-managed group.
 
 ## Credential setup on Windows
 

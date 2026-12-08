@@ -236,7 +236,7 @@ def observe(state, now, sleep=None, diagnostics=None):
 
 
 def run(state,apply=False,*,environ=None,reader=None,cf_api=None,ds_api=None,invalidate=None,now=None,observer=observe,
-        restore_ownership=None):
+        restore_ownership=None,mirror_only=False):
     env=os.environ if environ is None else environ
     now=now or datetime.now(timezone.utc);state=deepcopy(validate(state))
     reader=reader or (lambda:c.read_maintenance_state(env.get("GITHUB_TOKEN","")))
@@ -245,9 +245,15 @@ def run(state,apply=False,*,environ=None,reader=None,cf_api=None,ds_api=None,inv
             "control":maintenance.state,"status":"HOLD","action":"hold","reason":"A_CONTROL_HOLD","rounds":0,
             "backup_addresses":[],"providers":{"cloudflare":"RETAINED","desec":"RETAINED"}}
     if maintenance.state not in ("open","closed"):return result,state
+    if env.get("MAINTENANCE_REQUEST") == "true" and maintenance.state != "closed":
+        return result,state
     if apply and (env.get("APEX_A_BACKUP_MODE")!="enabled" or env.get("EXCLUSIVE_APEX_A_OWNER")!="true" or env.get("APEX_AAAA_DUAL_MODE")!="enabled" or env.get("EXCLUSIVE_APEX_AAAA_OWNER")!="true"):
         return result,state
-    if maintenance.state=="closed":action,desired,reason,rounds="withdraw",(),"DUAL_STOP",0
+    if mirror_only:
+        action, desired, reason, rounds = "hold", (), "DUAL_BASELINE_MIRROR", 0
+    elif maintenance.state == "closed":
+        action, desired, reason, rounds = "withdraw", (), "DUAL_STOP", 0
+        state["source"] = None
     elif observer is observe:
         details = {}
         action, desired, reason, rounds = observe(state, now, diagnostics=details)
@@ -264,7 +270,7 @@ def run(state,apply=False,*,environ=None,reader=None,cf_api=None,ds_api=None,inv
         result.update(status="HOLD",reason="A_CREDENTIALS_MISSING");return result,state
     cf_api=cf_api or CloudflareA(env["CLOUDFLARE_APEX_AAAA_TOKEN"])
     ds_api=ds_api or DeSECA(env["DESEC_APEX_A_TOKEN"])
-    force_stop = maintenance.state == "closed" and (
+    force_stop = not mirror_only and maintenance.state == "closed" and (
         state["control"] != "closed" or env.get("MAINTENANCE_REQUEST") == "true")
     cf_down = reason == "DUAL_DNS_DOWN"
     try:
@@ -299,7 +305,8 @@ def run(state,apply=False,*,environ=None,reader=None,cf_api=None,ds_api=None,inv
                    *(state["providers"]["desec"] or ())}
     if action != "hold":
         result["backup_addresses"] = list(desired)
-    state["control"] = maintenance.state
+    if not mirror_only:
+        state["control"] = maintenance.state
     need_cf = action != "hold" and not cf_down and not cf_initial.matches(desired)
     need_ds = force_stop or state["providers"]["desec"] != list(desec_target)
     guard = lambda: c.checked_maintenance(reader).state == maintenance.state
@@ -469,6 +476,7 @@ def notification_result(result):
 def main():
     p=argparse.ArgumentParser(description=__doc__);p.add_argument("--apply",action="store_true");p.add_argument("--prune",action="store_true")
     p.add_argument("--result-file")
+    p.add_argument("--mirror-only", action="store_true")
     args=p.parse_args()
     started = time.monotonic()
     trusted=os.getenv("GITHUB_REPOSITORY")==n.REPOSITORY and os.getenv("GITHUB_REF")=="refs/heads/main" and os.getenv("GITHUB_WORKFLOW_REF")==n.REPOSITORY+"/"+n.WORKFLOW_PATH+"@refs/heads/main"
@@ -494,7 +502,8 @@ def main():
         nonlocal invalidated
         store.invalidate();invalidated=True
     result,state=run(before,args.apply,invalidate=invalidate if store else None,
-                     restore_ownership=owner_store.restore_records if owner_store else None)
+                     restore_ownership=owner_store.restore_records if owner_store else None,
+                     mirror_only=args.mirror_only)
     print(json.dumps(result,sort_keys=True),flush=True)
     if not args.apply:
         return 0 if result["status"] == "OBSERVE" else 1

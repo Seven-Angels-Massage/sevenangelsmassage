@@ -506,7 +506,7 @@ def observe_managed_source(state, now, result, *, rrtype="AAAA",
     return action, desired, reason
 
 
-def run(apply=False, environ=None, *, maintenance_only=False, maintenance_reader=None,
+def run(apply=False, environ=None, *, maintenance_only=False, mirror_only=False, maintenance_reader=None,
         cf_api=None, ds_api=None, saved=None, invalidate=None, now=None, state_error=False,
         restore_ownership=None):
     env = os.environ if environ is None else environ
@@ -548,9 +548,12 @@ def run(apply=False, environ=None, *, maintenance_only=False, maintenance_reader
     cf_api = cf_api or (Cloudflare(cf_token) if cf_token else None)
     ds_api = ds_api or (c.DeSEC(ds_token, read_attempts=4) if ds_token else None)
     closed = maintenance.state == "closed"
-    if closed:
+    if mirror_only:
+        action, desired, reason = "hold", (), "DUAL_BASELINE_MIRROR"
+    elif closed:
         action, desired, reason = "withdraw", (), "DUAL_STOP"
         result["fast_path"] = False
+        state["source"] = None
     else:
         action, desired, reason = observe_managed_source(state, now, result)
     if not apply:
@@ -598,8 +601,9 @@ def run(apply=False, environ=None, *, maintenance_only=False, maintenance_reader
     known_managed = tagged | set(previous_managed or ())
     known_desec = {*known_managed, *baseline, *(previous_baseline or ()), *managed,
                    *state["known_desec"], *(state["providers"]["desec"] or ())}
-    force_stop = closed and (maintenance_only or state["control"] != "closed")
-    state["control"] = maintenance.state
+    force_stop = not mirror_only and closed and (maintenance_only or state["control"] != "closed")
+    if not mirror_only:
+        state["control"] = maintenance.state
     managed_list = list(managed)
     need_cf = action != "hold" and not cf_down and (
         force_stop or state["providers"]["cloudflare"] != managed_list or not apex.matches(managed))
@@ -753,6 +757,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--apply", action="store_true")
     parser.add_argument("--maintenance-only", action="store_true")
+    parser.add_argument("--mirror-only", action="store_true")
     parser.add_argument("--result-file")
     parser.add_argument("--prune-state", action="store_true")
     args = parser.parse_args(argv)
@@ -777,7 +782,7 @@ def main(argv=None):
                 saved, _ = store.restore()
             except n.NotificationError:
                 state_error = True
-        result = run(args.apply, maintenance_only=args.maintenance_only, saved=saved,
+        result = run(args.apply, maintenance_only=args.maintenance_only, mirror_only=args.mirror_only, saved=saved,
                      invalidate=store.invalidate if store else None, state_error=state_error,
                      restore_ownership=ownership_store.restore_records if ownership_store else None)
         checkpoint = result.pop("checkpoint", None)
