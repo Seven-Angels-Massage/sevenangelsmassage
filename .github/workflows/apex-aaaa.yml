@@ -436,9 +436,6 @@ jobs:
       queue: max
     runs-on: ubuntu-24.04
     timeout-minutes: 5
-    env:
-      ORDINARY_STATE_PATH: ${{ runner.temp }}/ordinary-apex-switch/state.json
-      APEX_SWITCH_TARGET_PATH: ${{ runner.temp }}/apex-switch-target.json
     steps:
       - name: Check switch configuration
         env:
@@ -468,6 +465,7 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
           CLOUDFLARE_APEX_AAAA_TOKEN: ${{ secrets.CLOUDFLARE_APEX_AAAA_TOKEN }}
+          ORDINARY_STATE_PATH: ${{ runner.temp }}/ordinary-apex-switch/state.json
         run: python -u ops/apex-aaaa/apex_switch.py prepare
       - name: Save ordinary apex recovery journal before STOP
         id: switch_backup
@@ -475,7 +473,7 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ordinary-apex-switch-state-v1
-          path: ${{ env.ORDINARY_STATE_PATH }}
+          path: ${{ runner.temp }}/ordinary-apex-switch/state.json
           if-no-files-found: error
           retention-days: 90
       - name: Apply apex switch and verify both APIs
@@ -488,9 +486,13 @@ jobs:
           CLOUDFLARE_APEX_AAAA_TOKEN: ${{ secrets.CLOUDFLARE_APEX_AAAA_TOKEN }}
           DESEC_APEX_A_TOKEN: ${{ secrets.DESEC_APEX_A_TOKEN }}
           DESEC_APEX_AAAA_TOKEN: ${{ secrets.DESEC_APEX_AAAA_TOKEN }}
+          ORDINARY_STATE_PATH: ${{ runner.temp }}/ordinary-apex-switch/state.json
+          APEX_SWITCH_TARGET_PATH: ${{ runner.temp }}/apex-switch-target.json
         run: python -u ops/apex-aaaa/apex_switch.py apply
       - name: Check authoritative A and AAAA publication
         if: steps.apply.outputs.applied == 'true'
         continue-on-error: true
         timeout-minutes: 1
+        env:
+          APEX_SWITCH_TARGET_PATH: ${{ runner.temp }}/apex-switch-target.json
         run: python -u ops/apex-aaaa/apex_switch.py audit
