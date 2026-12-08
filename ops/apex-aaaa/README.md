@@ -20,6 +20,22 @@ See [IPv4 reconciliation](IPV4-BACKUP.md) and the [dual-provider IPv6 runbook](D
 4. In [GitHub Actions](https://github.com/Seven-Angels-Massage/sevenangelsmassage/actions/workflows/apex-aaaa.yml), check **Apply apex switch and verify both APIs** for an issue event or **Reconcile Bunny on the external scheduler tick** for a scheduled run. The scheduled step can report a failure while the overall workflow still succeeds. Query A and AAAA on Hazel, Nick, `ns1.desec.io`, and `ns2.desec.org` to verify publication. Allow the prior 900-second TTL for cached answers where applicable.
 5. Python stores the confirmed source, published inventory, last reported publication and pending alerts in `bunny-apex-watch-state-v1`. Verified additions and removals are sent to Google Chat after authoritative publication checks. The Worker's ordinary A and AAAA notification checkpoints use version 2 and exclude both managed groups.
 
+
+### Bunny Google Chat alerts
+
+Bunny uses the Cloudflare-managed alert format with Manila time, the Bunny source, the apex record type, verification evidence, and a workflow link. Verified publication changes also list addresses added and removed. Each message covers one address family.
+
+| Alert | When it is sent |
+| --- | --- |
+| ✅ DNS sync completed. | Cloudflare and deSEC serve a changed Bunny A or AAAA set. |
+| ✅ DNS sync recovered. | An empty Bunny A or AAAA set is published again, including after START. |
+| ⏹️ DNS sync STOP confirmed. | Cloudflare and deSEC both confirm removal of the Bunny address family after STOP. |
+| ⚠️ DNS sync automatic withdrawal. | The final Bunny record in a family is withdrawn while Issue #25 is open, and both providers confirm the withdrawal. |
+| ⚠️ DNS sync on hold. | A published Bunny endpoint fails two consecutive scheduled HTTPS redirect surveys. |
+| ✅ DNS sync recovered. | An affected Bunny endpoint passes its pinned HTTPS redirect checks again. |
+
+A DNS publication alert waits for authoritative confirmation on both providers. HTTPS alerts describe endpoint health. Repeated observations of the same state do not send another alert. The workflow summary records source confirmation holds and API failures.
+
 <details>
 <summary>Legacy deSEC-only AAAA controller reference</summary>
 

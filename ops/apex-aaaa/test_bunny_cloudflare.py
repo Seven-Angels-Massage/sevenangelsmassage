@@ -104,15 +104,31 @@ class BunnyCloudflareTests(unittest.TestCase):
         before = bunny.ApexSnapshot({A_OLD: ("A", "old", True), OTHER: ("A", "fixed", False)})
         after = bunny.ApexSnapshot({A_NEW: ("A", "new", True), OTHER: ("A", "fixed", False)})
         verify = Mock(return_value=False)
-        self.assertEqual(bunny.watcher.publication_transitions(state, before, verify), [])
+        self.assertEqual(bunny.watcher.publication_transitions(state, before, verify, control="open"), [])
         verify.assert_not_called()
-        self.assertEqual(bunny.watcher.publication_transitions(state, after, verify), [])
+        self.assertEqual(bunny.watcher.publication_transitions(state, after, verify, control="open"), [])
         self.assertEqual(state["reported_publication"]["A"], [A_OLD])
         verify.assert_called_once_with(tuple(sorted((A_NEW, OTHER))), rrtype="A")
         verify.return_value = True
-        transitions = bunny.watcher.publication_transitions(state, after, verify)
-        self.assertEqual(transitions, [f"Apex A verified on Cloudflare and deSEC\nAdded · {A_NEW}\nRemoved · {A_OLD}"])
-        self.assertEqual(bunny.watcher.publication_transitions(state, after, verify), [])
+        transitions = bunny.watcher.publication_transitions(state, after, verify, control="open")
+        self.assertEqual(transitions, [bunny.watcher.Alert("A", "published", (A_NEW,), (A_NEW,), (A_OLD,))])
+        self.assertEqual(bunny.watcher.publication_transitions(state, after, verify, control="open"), [])
+
+
+    def test_publication_uses_control_and_previous_records_to_select_the_alert(self):
+        empty = bunny.ApexSnapshot({OTHER: ("A", "fixed", False)})
+        owned = bunny.ApexSnapshot({AAAA_NEW: ("AAAA", "new", True), OTHER: ("A", "fixed", False)})
+        verify = Mock(return_value=True)
+        for control, should_emit in (("closed", "stop"), ("open", "withdraw")):
+            with self.subTest(control=control):
+                state = bunny.watcher.empty()
+                state["reported_publication"]["AAAA"] = [AAAA_NEW]
+                transitions = bunny.watcher.publication_transitions(state, empty, verify, control=control)
+                self.assertEqual(transitions, [bunny.watcher.Alert("AAAA", should_emit, (), (), (AAAA_NEW,))])
+        state = bunny.watcher.empty()
+        state["reported_publication"]["AAAA"] = []
+        self.assertEqual(bunny.watcher.publication_transitions(state, owned, verify, control="open"),
+                         [bunny.watcher.Alert("AAAA", "restored", (AAAA_NEW,), (AAAA_NEW,))])
 
 
 if __name__ == "__main__":

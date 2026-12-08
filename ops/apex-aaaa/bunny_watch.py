@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
 from datetime import timedelta
 from functools import cache
 import ipaddress
@@ -18,7 +19,7 @@ import time
 from urllib.parse import urlencode
 
 import chat_notify as chat
-from dual_controller import confirmation_rounds
+from dual_controller import TTL, confirmation_rounds
 
 
 SOURCE = "sam-apex-redirect.b-cdn.net"
@@ -37,6 +38,36 @@ FAMILIES = {"A": 4, "AAAA": 6}
 SURVEY_INTERVAL = timedelta(minutes=10)
 VERIFICATION_MAX_AGE = timedelta(minutes=5)
 PROBE_HOURLY_LIMIT = 250
+
+
+@dataclass(frozen=True)
+class Alert:
+    rrtype: str
+    kind: str
+    records: tuple[str, ...]
+    added: tuple[str, ...] = ()
+    removed: tuple[str, ...] = ()
+
+
+def render_alert(alert, now, duration_ms, run_id):
+    status, kind, message = {
+        "published": ("ACTIVE", "transition", "Bunny-managed record changes are visible on both authoritative DNS providers."),
+        "restored": ("ACTIVE", "recovery", "Bunny-managed records are now published on both authoritative DNS providers."),
+        "stop": ("STOPPED", "transition", "STOP requested. Both authoritative DNS providers confirm the Bunny withdrawal."),
+        "withdraw": ("AUTO_WITHDRAWN", "transition", "Both authoritative DNS providers confirm automatic withdrawal of the Bunny records."),
+        "https_failure": ("HOLD", "transition", "The listed Bunny addresses failed two consecutive pinned HTTPS redirect surveys."),
+        "https_recovery": ("ACTIVE", "recovery", "The listed Bunny addresses passed the pinned HTTPS redirect checks again."),
+    }[alert.kind]
+    redirect = alert.kind in {"https_failure", "https_recovery"}
+    state = {"rrtype": alert.rrtype, "status": status, "verified": not redirect,
+             "records": alert.records, "ttl": TTL if alert.records and not redirect else None, "reason": alert.kind}
+    display = {"duration_ms": duration_ms, "dry_run": False, "changed": False}
+    if not redirect:
+        state["providers"] = {"cloudflare": "CF_VERIFIED", "desec": "DESEC_VERIFIED"}
+        display["provider_changes"] = {}
+    event = {"state": state, "display": display, "kind": kind, "observed_at": chat.stamp(now), "run_id": run_id}
+    return chat.render_message(event, observation=chat.ManagedObservation(
+        source=f"Bunny ({SOURCE})", message=message, added=alert.added, removed=alert.removed, redirect=redirect))
 
 
 def read_json(http, url, payload=None, headers=None):
@@ -177,7 +208,7 @@ def validate(state):
     if (not isinstance(candidates, dict) or len(candidates) > MAX_CANDIDATES + 65
             or not isinstance(published, dict) or len(published) > 65
             or not isinstance(pending, list) or len(pending) > 8
-            or any(not isinstance(item, str) or not 0 < len(item) <= 3000 for item in pending)):
+            or any(not isinstance(item, str) or not 0 < len(item) <= 6000 for item in pending)):
         raise chat.NotificationError("Invalid Bunny checkpoint")
     for field in ("manila", "confirmed", "reported_publication"):
         samples = state[field]
@@ -393,7 +424,7 @@ def observe(state, now, *, published=None, sleep=None):
         if ip in candidates:
             candidates[ip].update(checked_at=timestamp, https=status)
     state["published"] = {}
-    transitions = []
+    health_alerts = {}
     for ip in sorted(published):
         record = existing.get(ip, {"failures": 0, "incident": False})
         if not survey_due:
@@ -403,8 +434,9 @@ def observe(state, now, *, published=None, sleep=None):
         failures = min(2, record["failures"] + 1) if status == "fail" else 0
         incident = failures == 2 or (record["incident"] and status != "pass")
         if incident != record["incident"]:
-            label = "failing HTTPS redirect checks" if incident else "HTTPS redirect recovered"
-            transitions.append(f"{ip} · {label}")
+            rrtype = "AAAA" if ":" in ip else "A"
+            kind = "https_failure" if incident else "https_recovery"
+            health_alerts.setdefault((rrtype, kind), []).append(ip)
         state["published"][ip] = {"failures": failures, "incident": incident}
     verified = {ip for ip, record in candidates.items() if record["https"] == "pass"
                 and record["checked_at"] is not None
@@ -413,6 +445,7 @@ def observe(state, now, *, published=None, sleep=None):
         if set(addresses) <= verified:
             state["confirmed"][rrtype] = addresses
     desired = {rrtype: addresses for rrtype, addresses in changes.items() if set(addresses) <= verified}
+    transitions = [Alert(rrtype, kind, tuple(records)) for (rrtype, kind), records in health_alerts.items()]
     return checks, transitions, desired
 
 
@@ -428,7 +461,7 @@ def summary(state, checks):
     return "\n".join(lines) + "\n"
 
 
-def publication_transitions(state, snapshot, verify):
+def publication_transitions(state, snapshot, verify, *, control):
     """Report managed changes only after both providers publish the full apex set."""
     transitions = []
     reported = state["reported_publication"]
@@ -442,9 +475,12 @@ def publication_transitions(state, snapshot, verify):
         previous = set(reported[rrtype])
         if previous == owned or not verify(tuple(sorted(full)), rrtype=rrtype):
             continue
-        added = ", ".join(sorted(owned - previous)) or "none"
-        removed = ", ".join(sorted(previous - owned)) or "none"
-        transitions.append(f"Apex {rrtype} verified on Cloudflare and deSEC\nAdded · {added}\nRemoved · {removed}")
+        if not owned:
+            kind = "stop" if control == "closed" else "withdraw"
+        else:
+            kind = "published" if previous else "restored"
+        transitions.append(Alert(rrtype, kind, tuple(sorted(owned)),
+                                 tuple(sorted(owned - previous)), tuple(sorted(previous - owned))))
         reported[rrtype] = sorted(owned)
     return transitions
 
@@ -461,7 +497,7 @@ def production_cycle(state, now, api, read_state, *, verify=None, stop_only=Fals
     audit = cache(verify if verify is not None else verify_publication)
     if control == "open":
         checks, transitions, desired = observe(state, now, published=initial.owned)
-        transitions = publication_transitions(state, initial, audit) + transitions
+        transitions = publication_transitions(state, initial, audit, control=control) + transitions
     else:
         # As for managed Cloudflare records, STOP does not require source DNS.
         checks, transitions, desired = {}, [], {}
@@ -471,7 +507,7 @@ def production_cycle(state, now, api, read_state, *, verify=None, stop_only=Fals
                 owned = [ip for ip in initial.owned if initial.rows[ip][0] == rrtype]
                 state["reported_publication"].setdefault(rrtype, sorted(owned))
         else:
-            transitions = publication_transitions(state, initial, audit)
+            transitions = publication_transitions(state, initial, audit, control=control)
     try:
         changes = reconcile(api, desired, control, read_state, initial=initial, verify_mirror=audit)
         live = provider.snapshot() if changes else initial
@@ -488,6 +524,7 @@ def main():
     modes.add_argument("--preview", action="store_true")
     modes.add_argument("--prune", action="store_true")
     args = parser.parse_args()
+    started = time.monotonic()
     state = empty()
     if not args.preview:
         github = chat.GitHub(os.environ["GITHUB_TOKEN"], os.environ["GITHUB_REPOSITORY_ID"],
@@ -527,10 +564,11 @@ def main():
     if args.preview:
         return
     if transitions:
-        state["pending"] = (state["pending"] + [
-            "Bunny managed apex DNS\n" + "\n".join(transitions)
-            + f"\nhttps://github.com/{chat.REPOSITORY}/actions/runs/{os.environ['GITHUB_RUN_ID']}"
-        ])[-8:]
+        now = chat.utcnow()
+        duration_ms = round((time.monotonic() - started) * 1000)
+        run_id = os.environ["GITHUB_RUN_ID"]
+        messages = [render_alert(alert, now, duration_ms, run_id) for alert in transitions]
+        state["pending"] = (state["pending"] + messages)[-8:]
     delivery_failed = False
     while state["pending"]:
         try:
