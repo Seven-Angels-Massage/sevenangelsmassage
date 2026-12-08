@@ -150,8 +150,8 @@ class DeSECA(c.DeSEC):
     rrset_url = A_URL
     credential_name = "DESEC_APEX_A_TOKEN"
 
-    def __init__(self, token, session=None, sleep=None):
-        super().__init__(token, session, sleep=sleep or time.sleep, read_attempts=4)
+    def __init__(self, token, session=None, sleep=None, *, read_attempts=4):
+        super().__init__(token, session, sleep=sleep or time.sleep, read_attempts=read_attempts)
 
     @staticmethod
     def assert_payload(payload):

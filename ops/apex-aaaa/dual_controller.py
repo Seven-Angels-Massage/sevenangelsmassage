@@ -120,12 +120,13 @@ class CFState:
 
 class Cloudflare:
     """Scope every request to one fixed zone, and every write to exact apex AAAA."""
-    def __init__(self, token, session=None, sleep=time.sleep):
+    def __init__(self, token, session=None, sleep=time.sleep, *, read_attempts=CF_ATTEMPTS):
         if not token or "\r" in token or "\n" in token:
             raise CFError("CF_API_MISSING")
         self.token = token
         self.session = session or requests.Session()
         self.sleep = sleep
+        self.read_attempts = read_attempts
 
     def request(self, method, *, name=None, payload=None):
         if method == "GET" and name in (c.DOMAIN, SOURCE) and payload is None:
@@ -135,7 +136,7 @@ class Cloudflare:
             url, params = CF_URL + "/batch", None
         else:
             raise CFError("CF_SCOPE_GUARD")
-        attempts = CF_ATTEMPTS if method == "GET" else 1
+        attempts = self.read_attempts if method == "GET" else 1
         for i in range(attempts):
             try:
                 response = self.session.request(method, url, params=params, json=payload,
