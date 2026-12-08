@@ -1,5 +1,7 @@
 import { createServer } from "node:http";
 
+const rewritePrefix = "/__sam_render_apex";
+
 const headers = {
   "Strict-Transport-Security": "max-age=31536000; includeSubDomains; preload",
   "Cache-Control": "no-store",
@@ -13,7 +15,11 @@ const server = createServer((request, response) => {
     return;
   }
 
-  const path = request.url?.startsWith("/") ? request.url : "/";
+  const requestPath = request.url?.startsWith("/") ? request.url : "/";
+  // The Static Site adds this prefix so its /healthz request is redirected too.
+  const path = requestPath.startsWith(`${rewritePrefix}/`)
+    ? requestPath.slice(rewritePrefix.length)
+    : requestPath;
   const hostname = request.headers.host?.split(":")[0].toLowerCase();
   if (hostname === "www.sevenangelsmassage.art") {
     response.writeHead(200, {
