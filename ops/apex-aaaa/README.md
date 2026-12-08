@@ -1,4 +1,29 @@
-# deSEC apex AAAA controller
+# Apex DNS controller operations
+
+## Current production setup
+
+Python reconciles the complete deSEC apex A and AAAA sets from Cloudflare ordinary records and both managed groups. The `cf-to-desec-sync` Worker checks ordinary apex changes against deSEC and reports them through Telegram. Managed changes go to Google Chat.
+
+| Record group | Cloudflare apex record comments | Control |
+| --- | --- | --- |
+| Ordinary A and AAAA | Blank or custom, outside the reserved comments below | Edit the Cloudflare apex rows directly. Use DNS-only and TTL 900. |
+| Cloudflare-managed A and AAAA | `SAM managed apex IPv4 backup` and `SAM managed apex IPv6 backup` | [Issue #4](https://github.com/Seven-Angels-Massage/sevenangelsmassage/issues/4) |
+| Bunny-managed A and AAAA | `IPv4 apex redirect via Bunny` and `IPv6 apex redirect via Bunny` | [Issue #25](https://github.com/Seven-Angels-Massage/sevenangelsmassage/issues/25) |
+
+See [IPv4 reconciliation](IPV4-BACKUP.md) and the [dual-provider IPv6 runbook](DUAL-CUTOVER.md) for the Cloudflare-managed policy and Netlify maintenance.
+
+## Bunny managed apex A and AAAA
+
+1. Open or reopen [Issue #25](https://github.com/Seven-Angels-Massage/sevenangelsmassage/issues/25) to request START. Python queries Bunny's authorities for `sam-apex-redirect.b-cdn.net` from Manila. A changed A or AAAA set requires four matching authoritative observations five seconds apart. Before publication, candidate addresses must pass TLS and the apex HTTPS 301 redirect to `www.sevenangelsmassage.com` with HSTS. Conflicting answers or failed lookups hold the existing publication.
+2. Python publishes new Bunny addresses in Cloudflare with the reserved comments, DNS-only and TTL 900. The apex controllers reconcile the full record sets to deSEC. For a replacement, old addresses stay published until both Cloudflare and both deSEC authoritative nameservers serve the full set with both old and new addresses.
+3. Close Issue #25 to request STOP. The Bunny job removes only rows bearing the Bunny comments and pauses Bunny source discovery. The next eligible Python apex reconciliation carries the withdrawal to deSEC. If maintenance also requires withdrawing the Cloudflare backups, use Issue #4 separately.
+4. In [GitHub Actions](https://github.com/Seven-Angels-Massage/sevenangelsmassage/actions/workflows/apex-aaaa.yml), check **Verify and publish Bunny addresses** for an issue event or **Reconcile Bunny on the external scheduler tick** for a scheduled run. The scheduled step can report a failure while the overall workflow still succeeds. Query A and AAAA on Hazel, Nick, `ns1.desec.io`, and `ns2.desec.org` to verify publication. Allow the prior 900-second TTL for cached answers where applicable.
+5. Python stores the confirmed source, published inventory, last reported publication and pending alerts in `bunny-apex-watch-state-v1`. Verified additions and removals are sent to Google Chat after authoritative publication checks. The Worker's ordinary A and AAAA notification checkpoints use version 2 and exclude both managed groups.
+
+<details>
+<summary>Legacy deSEC-only AAAA controller reference</summary>
+
+The historical instructions below describe the deSEC-only `controller.py` mode. Use the current production runbooks above for live operations.
 
 This controller manages exactly one DNS resource record set:
 
@@ -509,3 +534,5 @@ credentials or DNS writes.
 - [deSEC domain minimum TTL](https://desec.readthedocs.io/en/latest/dns/domains.html)
 - [Cloudflare proxy behavior](https://developers.cloudflare.com/dns/proxy-status/)
 - [DNS negative caching](https://www.rfc-editor.org/rfc/rfc2308.html)
+
+</details>
