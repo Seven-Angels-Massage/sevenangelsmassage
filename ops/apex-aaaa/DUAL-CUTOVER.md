@@ -3,15 +3,16 @@
 The one-minute Python workflow owns the complete deSEC apex AAAA RRset.
 Cloudflare is the source for ordinary apex AAAA. Add an ordinary public IPv6
 address at the apex as DNS-only with TTL 900 and a blank or custom comment.
-The exact comment `SAM managed apex IPv6 backup` identifies controller-managed
-rows. Existing managed rows must receive that comment before cutover, with the
-address, TTL and proxy mode preserved.
+The reserved comment `SAM managed apex IPv6 backup` identifies Cloudflare-managed
+rows. `IPv6 apex redirect via Bunny` is reserved for the independently controlled
+[Bunny group](README.md#bunny-managed-apex-a-and-aaaa).
 
 The Cloudflare Worker stays paused for apex AAAA writes. On its own minute cron,
 it uses the existing Cloudflare zone read and a deSEC GET on a changed ordinary
 list. It saves its notification state under
-`checkpoint:ordinary-apex-aaaa:v1:sevenangelsmassage.com.` and sends ordinary changes
-to Telegram. Managed status and changes continue to use Google Chat.
+`checkpoint:ordinary-apex-aaaa:v2:sevenangelsmassage.com.` and sends ordinary changes
+to Telegram. The checkpoint excludes Cloudflare- and Bunny-managed rows. Managed
+status and verified Bunny changes go to Google Chat.
 The independent apex A path is described in [IPV4-BACKUP.md](IPV4-BACKUP.md).
 
 The existing GitHub workflow and GAS dispatch remain unchanged unless repository variable
@@ -63,7 +64,8 @@ is read-only and does not send Chat messages. Never enable live dual mode before
   This is operational evidence from one runner, not proof of global outage.
 - The two management APIs execute independently in parallel after a confirmed
   decision. Cloudflare writes are scoped to the tagged rows. deSEC receives the
-  union of ordinary AAAA and allowed managed AAAA. Unknown existing deSEC values
+  union of ordinary AAAA, Bunny-managed AAAA present in Cloudflare, and allowed
+  Cloudflare-managed AAAA. Unknown existing deSEC values
   hold reconciliation, and a changed ordinary source holds the deSEC write.
   This controller has no write path for apex A, www or DNSSEC records. API read errors have bounded retry budgets. Ambiguous writes
   are reread first; if already committed, do not repeat; if unchanged baseline,
@@ -87,10 +89,11 @@ is read-only and does not send Chat messages. Never enable live dual mode before
   later reconciliation. Use explicit STOP/START or a coordinated manual audit.
   Before enabling, verify both authorities' actual TTL/RRSIG, HTTPS/HSTS and
   DNSSEC; independent API writes can temporarily produce differing RRsets.
-- STOP: the first explicit issue close withdraws managed AAAA at both providers.
-  Cloudflare STOP reads only the apex, so it works while www points to Netlify
-  for certificate renewal. The normal www source guard still applies to START.
-  Ordinary AAAA continues to mirror on later closed runs. Python deletes the
+- Closing Issue #4 withdraws Cloudflare-managed AAAA at both providers. It reads
+  only the apex in Cloudflare, so STOP works while www points to Netlify for
+  certificate renewal. The normal www source guard still applies to START.
+  Ordinary and Bunny-managed AAAA continue to reconcile while Issue #4 is closed.
+  Use Issue #25 to withdraw Bunny separately. Python deletes the
   deSEC AAAA RRset only when the combined list is empty.
 - During a managed HOLD, ordinary AAAA can still sync when the last managed
   deSEC placement was verified.
