@@ -3,12 +3,15 @@ services:
     runtime: static
     name: sevenangelsmassage
     branch: main
-    buildCommand: "true"
-    staticPublishPath: ./public
+    # Render serves matching files before evaluating redirect rules.
+    buildCommand: mkdir -p render-redirect-public && touch render-redirect-public/.keep
+    staticPublishPath: ./render-redirect-public
 
-    # Render uses www as the canonical hostname.
+    # This is the Render apex binding. The public www DNS record is managed separately.
     domains:
-      - www.sevenangelsmassage.com
+      - sevenangelsmassage.com
+    # Static routes match paths for the entire service. Keep the test hostname out of the redirect.
+    renderSubdomainPolicy: disabled
 
     headers:
       - path: "/*"
@@ -17,84 +20,18 @@ services:
       - path: "/*"
         name: X-Content-Type-Options
         value: nosniff
-      - path: /files/seven-angels-massage.vcf
-        name: Content-Type
-        value: "text/vcard; charset=utf-8"
-      - path: /files/seven-angels-massage.vcf
-        name: Content-Disposition
-        value: 'attachment; filename="seven-angels-massage.vcf"'
-      - path: /files/seven-angels-massage.vcf
+      - path: "/*"
+        name: X-SAM-Redirect-Service
+        value: render-apex-redirect
+      - path: "/*"
         name: Cache-Control
-        value: "public, max-age=864000"
+        value: no-store
 
+    # Render upgrades HTTP to HTTPS on the same hostname before applying these redirects.
     routes:
-      # -------- Home normalization --------
-      # /home, /home/, /home/jp, /home/kr, /home/cn … → /
       - type: redirect
-        source: /home
-        destination: /
+        source: /
+        destination: https://www.sevenangelsmassage.com/
       - type: redirect
-        source: /home/*
-        destination: /
-
-      # -------- About us --------
-      # /about-us/, /about-us/jp, /about-us/kr, /about-us/cn … → /about-us
-      - type: redirect
-        source: /about-us/
-        destination: /about-us
-      - type: redirect
-        source: /about-us/*
-        destination: /about-us
-
-      # -------- Articles --------
-      # /articles/ → /articles
-      - type: redirect
-        source: /articles/
-        destination: /articles
-
-      # -------- Services (homecondo + hotel massage) --------
-      # /homecondo-massage*, /hotel-massage* → /services-details
-      - type: redirect
-        source: /homecondo-massage
-        destination: /services-details
-      - type: redirect
-        source: /homecondo-massage/*
-        destination: /services-details
-      - type: redirect
-        source: /hotel-massage
-        destination: /services-details
-      - type: redirect
-        source: /hotel-massage/*
-        destination: /services-details
-
-      # /services-details/ → /services-details
-      - type: redirect
-        source: /services-details/
-        destination: /services-details
-
-      # -------- Contact us --------
-      # /contact-us/, /contact-us/jp, /contact-us/kr, /contact-us/cn … → /contact-us
-      - type: redirect
-        source: /contact-us/
-        destination: /contact-us
-      - type: redirect
-        source: /contact-us/*
-        destination: /contact-us
-
-      # -------- Privacy policy --------
-      # /privacy-policy/, /privacy-policy/jp, … → /privacy-policy
-      - type: redirect
-        source: /privacy-policy/
-        destination: /privacy-policy
-      - type: redirect
-        source: /privacy-policy/*
-        destination: /privacy-policy
-
-      # -------- Terms & Conditions --------
-      # /terms-and-conditions/, /terms-and-conditions/jp, … → /terms-and-conditions
-      - type: redirect
-        source: /terms-and-conditions/
-        destination: /terms-and-conditions
-      - type: redirect
-        source: /terms-and-conditions/*
-        destination: /terms-and-conditions
+        source: "/*"
+        destination: "https://www.sevenangelsmassage.com/*"
