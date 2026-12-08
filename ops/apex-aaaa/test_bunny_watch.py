@@ -1,4 +1,7 @@
 from datetime import datetime, timedelta, timezone
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import Mock, patch
 
@@ -49,8 +52,8 @@ class BunnyWatcherTests(unittest.TestCase):
               patch.object(watcher, "apex_records", side_effect=lambda _, rr: {ip} if rr == "A" else set()),
               patch.object(watcher, "probe", side_effect=["fail", "unknown", "fail", "fail", "fail", "pass"])):
             events = [watcher.observe(state, now + timedelta(minutes=10 * i))[1] for i in range(6)]
-        self.assertEqual(events, [[], [], [], [f"{ip} · failing HTTPS redirect checks"],
-                                  [], [f"{ip} · HTTPS redirect recovered"]])
+        self.assertEqual(events, [[], [], [], [watcher.Alert("A", "https_failure", (ip,))],
+                                  [], [watcher.Alert("A", "https_recovery", (ip,))]])
 
     def test_resolver_failure_keeps_known_published_ip(self):
         ip = "169.150.207.217"
@@ -222,6 +225,75 @@ class BunnyWatcherTests(unittest.TestCase):
               patch.object(watcher, "probe", side_effect=lambda _, ip: "pass" if ip == ipv4 else "unknown")):
             result = watcher.start_candidates(watcher.empty(), watcher.chat.utcnow())
         self.assertEqual(result, {"A": [ipv4]})
+
+
+    def test_google_chat_uses_shared_headings_and_verification_for_every_bunny_alert(self):
+        ipv4, ipv6 = "169.150.207.216", "2400:52e0:1500::715:1"
+        now = datetime(2026, 12, 8, 20, 48, 31, tzinfo=timezone.utc)
+        cases = (
+            (watcher.Alert("A", "published", (ipv4,), (ipv4,), ("169.150.207.215",)),
+             "✅ DNS sync completed.", "ACTIVE", "Changes: 2"),
+            (watcher.Alert("AAAA", "restored", (ipv6,), (ipv6,)),
+             "✅ DNS sync recovered.", "ACTIVE", "Changes: 1"),
+            (watcher.Alert("AAAA", "stop", (), (), (ipv6,)),
+             "⏹️ DNS sync STOP confirmed.", "STOPPED", "Deleted: 1"),
+            (watcher.Alert("A", "withdraw", (), (), (ipv4,)),
+             "⚠️ DNS sync automatic withdrawal.", "AUTOMATIC WITHDRAWAL", "Deleted: 1"),
+            (watcher.Alert("A", "https_failure", (ipv4,)),
+             "⚠️ DNS sync on hold.", "ON HOLD", "Changes: 0"),
+            (watcher.Alert("AAAA", "https_recovery", (ipv6,)),
+             "✅ DNS sync recovered.", "RECOVERED", "Changes: 0"),
+        )
+        for alert, heading, status, count in cases:
+            with self.subTest(kind=alert.kind):
+                message = watcher.render_alert(alert, now, 75, "48157300575")
+                self.assertTrue(message.startswith(f"{heading}\nTime: 2026-12-09 04:48:31 PHT\nZone: {watcher.APEX}"))
+                self.assertIn(f"Source: Bunny ({watcher.SOURCE})", message)
+                self.assertIn("\nDry-run: false\nDuration: 75 ms", message)
+                self.assertIn(count, message)
+                self.assertIn(f"Record: @ {alert.rrtype}\nStatus: {status}", message)
+                self.assertTrue(message.endswith(f"Run: https://github.com/{watcher.chat.REPOSITORY}/actions/runs/48157300575"))
+                if alert.kind.startswith("https_"):
+                    self.assertIn("Verification: Pinned HTTPS redirect checks", message)
+                    self.assertNotIn("Authoritative DNS confirmed", message)
+                    self.assertIn("records: 1 affected", message)
+                else:
+                    for provider in ("Cloudflare", "deSEC"):
+                        self.assertIn(f"{provider} verification: Authoritative DNS confirmed", message)
+                    self.assertIn("Verification: Authoritative DNS confirmed on both providers", message)
+                    self.assertIn("Added: " + (", ".join(alert.added) or "None"), message)
+                    self.assertIn("Removed: " + (", ".join(alert.removed) or "None"), message)
+                    self.assertNotIn("API change", message)
+
+
+    def test_delivery_retries_the_saved_google_chat_message(self):
+        ip = "169.150.207.216"
+        alert = watcher.Alert("A", "restored", (ip,), (ip,))
+        with TemporaryDirectory() as directory:
+            state_path = Path(directory) / "state.json"
+            env = {"GITHUB_TOKEN": "github-test", "GITHUB_REPOSITORY_ID": "123",
+                   "GITHUB_RUN_ID": "456", "CLOUDFLARE_APEX_AAAA_TOKEN": "cloudflare-test",
+                   "GOOGLE_CHAT_WEBHOOK_URL": "chat-test", "STATE_PATH": str(state_path),
+                   "GITHUB_STEP_SUMMARY": str(Path(directory) / "summary.md")}
+            github = Mock()
+            github.restore.return_value = (watcher.empty(), None)
+            with (patch.dict(watcher.os.environ, env, clear=True),
+                  patch("sys.argv", ["bunny_watch.py"]),
+                  patch.object(watcher.chat, "GitHub", return_value=github),
+                  patch.object(watcher, "production_cycle", return_value=({}, [alert], [], "open", None)),
+                  patch.object(watcher.chat, "deliver", side_effect=watcher.chat.NotificationError("unavailable")) as delivery):
+                with self.assertRaisesRegex(SystemExit, "pending alert saved for retry"):
+                    watcher.main()
+                queued = json.loads(state_path.read_text())["pending"]
+                self.assertEqual(queued, [delivery.call_args.args[0]["message"]])
+                self.assertTrue(queued[0].startswith("✅ DNS sync recovered."))
+
+                github.restore.return_value = (json.loads(state_path.read_text()), None)
+                delivery.side_effect = None
+                with patch.object(watcher, "production_cycle", return_value=({}, [], [], "open", None)):
+                    watcher.main()
+                self.assertEqual(delivery.call_args.args[0]["message"], queued[0])
+                self.assertEqual(json.loads(state_path.read_text())["pending"], [])
 
 
 if __name__ == "__main__":

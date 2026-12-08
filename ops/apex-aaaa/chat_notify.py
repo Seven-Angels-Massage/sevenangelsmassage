@@ -13,6 +13,7 @@ import re
 import time
 import uuid
 import zipfile
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
@@ -522,7 +523,18 @@ def display_metadata(result, state):
     return meta
 
 
-def render_message(event):
+@dataclass(frozen=True)
+class ManagedObservation:
+    """Provider-specific evidence for the shared managed DNS alert template."""
+
+    source: str
+    message: str
+    added: tuple[str, ...] = ()
+    removed: tuple[str, ...] = ()
+    redirect: bool = False
+
+
+def render_message(event, *, observation=None):
     """Plain-text Worker-style template, deliberately isolated from transport/state."""
     state, meta = event["state"], event["display"]
     rrtype = state.get("rrtype", "AAAA")
@@ -546,17 +558,24 @@ def render_message(event):
     when = parsed_time(event["observed_at"]).astimezone(ZoneInfo("Asia/Manila")).strftime("%Y-%m-%d %H:%M:%S PHT")
     duration = "Unknown" if meta["duration_ms"] is None else str(meta["duration_ms"]) + " ms"
     lines = [heading, "Time: " + when, "Zone: " + DOMAIN]
+    if observation:
+        lines.append("Source: " + observation.source)
     if "providers" in state:
         # Saved messages from before the switch must still render identically.
         source = meta.get("source_name", LEGACY_MANAGED_SOURCE)
         target = MANAGED_SOURCE_TARGET if source == MANAGED_SOURCE else "public.r2.dev"
         changes = meta["provider_changes"]
-        lines += ["Changes: " + str(len(changes)), "Created/updated: " + str(sum(a == "sync" for a in changes.values())),
-                  "Deleted: " + str(sum(a == "withdraw" for a in changes.values())),
+        created = len(observation.added) if observation else sum(a == "sync" for a in changes.values())
+        deleted = len(observation.removed) if observation else sum(a == "withdraw" for a in changes.values())
+        count = created + deleted if observation else len(changes)
+        lines += ["Changes: " + str(count), "Created/updated: " + str(created),
+                  "Deleted: " + str(deleted),
                   "Dry-run: " + str(meta["dry_run"]).lower(), "Duration: " + duration]
         for name, label in (("cloudflare", "Cloudflare"), ("desec", "deSEC")):
             lines.append(label + ": " + address_message(PROVIDER_REASONS[state["providers"][name]].format(target=target)))
-            if "provider_verification" in meta:
+            if observation:
+                lines.append(label + " verification: Authoritative DNS confirmed")
+            elif "provider_verification" in meta:
                 evidence = {"NONE": "Not verified", "DNS": "Authoritative DNS (no API call)",
                             "API": "API confirmed", "API_AND_DNS": "API and authoritative DNS confirmed",
                             "CHECKPOINT": "Last successful API operation (no current API call)"}
@@ -568,7 +587,12 @@ def render_message(event):
             if not state["verified"]:
                 lines.extend(meta["source_records"])
                 lines.append("Desired TTL: 900 seconds")
-        lines.append("Message: " + address_message(REASONS[state["reason"]].format(source=source)))
+        if observation:
+            lines += ["Message: " + observation.message,
+                      "Added: " + (", ".join(observation.added) or "None"),
+                      "Removed: " + (", ".join(observation.removed) or "None")]
+        else:
+            lines.append("Message: " + address_message(REASONS[state["reason"]].format(source=source)))
     elif status == "ERROR":
         lines += ["Duration: " + duration, "Message: " + address_message(REASONS[state["reason"]])]
     else:
@@ -582,7 +606,8 @@ def render_message(event):
                   "Duration: " + duration]
     labels = {"ACTIVE": "ACTIVE", "STOPPED": "STOPPED", "AUTO_WITHDRAWN": "AUTOMATIC WITHDRAWAL",
               "HOLD": "ON HOLD", "ERROR": "ERROR", "OBSERVE": "OBSERVATION ONLY", "UNKNOWN": "UNCONFIRMED"}
-    lines += ["Record: @ " + rrtype, "Status: " + labels[status]]
+    status_label = "RECOVERED" if observation and observation.redirect and status == "ACTIVE" else labels[status]
+    lines += ["Record: @ " + rrtype, "Status: " + status_label]
     if kind == "baseline":
         lines.append("Baseline: initial observed status.")
     verification = ("deSEC API confirmed" if state["verified"] else "Unconfirmed")
@@ -591,12 +616,18 @@ def render_message(event):
                         else "deSEC API confirmed; Cloudflare retained" if state["verified"] else "See individual provider states")
     if "provider_verification" in meta:
         verification = "See individual provider verification" if state["verified"] else "See individual provider states"
-    lines += ["Verification: " + verification,
-              address_family + " records: " + (str(len(state["records"])) if state["verified"] else "Unconfirmed")]
+    record_count = str(len(state["records"])) if state["verified"] else "Unconfirmed"
+    if observation:
+        verification = "Pinned HTTPS redirect checks" if observation.redirect else "Authoritative DNS confirmed on both providers"
+        if observation.redirect:
+            record_count = str(len(state["records"])) + " affected"
+    lines += ["Verification: " + verification, address_family + " records: " + record_count]
     lines.extend(state["records"])
     if state["ttl"] is not None:
         lines.append("TTL: " + str(state["ttl"]) + " seconds")
-    if "providers" not in state and status in {"HOLD", "OBSERVE", "UNKNOWN"}:
+    if observation and observation.redirect:
+        lines.append("Message: " + observation.message)
+    elif "providers" not in state and status in {"HOLD", "OBSERVE", "UNKNOWN"}:
         lines.append("Message: " + address_message(REASONS[state["reason"]]))
     # Preserve the exact rendering of older persisted v1 notification events.
     if status == "AUTO_WITHDRAWN" and state["reason"] in {"AUTO_WITHDRAWN_NODATA", "AUTO_WITHDRAWN_DNS_DOWN"}:
