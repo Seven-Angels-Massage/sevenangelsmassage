@@ -27,11 +27,13 @@ services:
         name: Cache-Control
         value: no-store
 
-    # Render upgrades HTTP to HTTPS on the same hostname before applying these redirects.
+    # Render upgrades HTTP to HTTPS on the apex before evaluating these routes.
+    # The Web Service sends the 301 and its HSTS header through the rewrite.
+    # The destination prefix keeps the origin's health check out of the redirect path.
     routes:
-      - type: redirect
+      - type: rewrite
         source: /
-        destination: https://www.sevenangelsmassage.com/
-      - type: redirect
+        destination: https://sevenangelsmassage-apex-redirect.onrender.com/__sam_render_apex/
+      - type: rewrite
         source: "/*"
-        destination: "https://www.sevenangelsmassage.com/*"
+        destination: "https://sevenangelsmassage-apex-redirect.onrender.com/__sam_render_apex/*"
