@@ -55,6 +55,32 @@ class OrdinaryControlTests(TestCase):
             ordinary.prepare(None, CLOSED, api, CLOSED.closed_at)
         api.request.assert_not_called()
 
+    def test_future_a_and_aaaa_are_captured_before_and_during_stop(self):
+        api = Mock()
+        before_stop = [RENDER, FASTLY]
+        api.list_name.return_value = KEEP + before_stop
+        saved, upload = ordinary.prepare(None, CLOSED, api, CLOSED.closed_at)
+        self.assertTrue(upload)
+        self.assertEqual({row["content"] for row in saved["records"]},
+                         {row["content"] for row in before_stop})
+
+        during_stop = [entry(6, "A", "151.101.65.242", "Second Fastly IPv4"),
+                       entry(7, "AAAA", "2a04:4e42:200::498", "Second Fastly IPv6")]
+        api.list_name.return_value = KEEP + during_stop
+        extended, upload = ordinary.prepare(saved, CLOSED, api, None)
+        self.assertTrue(upload)
+        api.request.assert_not_called()
+        self.assertEqual({row["content"] for row in extended["records"]},
+                         {row["content"] for row in before_stop + during_stop})
+        rows = ordinary.inventory(api)
+        batch, _ = ordinary.planned_changes(rows, extended, CLOSED)
+        self.assertCountEqual(batch["deletes"], [{"id": row["id"]} for row in during_stop])
+
+        api.list_name.return_value = KEEP
+        self.assertEqual(ordinary.prepare(extended, CLOSED, api, None), (extended, False))
+        batch, _ = ordinary.planned_changes(ordinary.inventory(api), extended, OPEN)
+        self.assertCountEqual(batch["posts"], [ordinary.record(row) for row in before_stop + during_stop])
+
     def test_stale_issue_or_unjournaled_ip_holds_the_write(self):
         api = Mock()
         api.list_name.return_value = KEEP + [RENDER]

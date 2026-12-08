@@ -136,9 +136,8 @@ def prepare(saved, issue, api, close_event):
     if not issue.closed_at:
         raise ControllerError("Ordinary apex closure is missing its timestamp")
     paused = saved and saved["phase"] == "paused"
-    if paused and saved["closed_at"] == issue.closed_at:
-        return saved, False
-    if issue.closed_at != close_event:
+    same_closure = paused and saved["closed_at"] == issue.closed_at
+    if not same_closure and issue.closed_at != close_event:
         raise ControllerError("The current STOP event must save the apex backup before withdrawal")
     current = {ip: row for ip, (_, row) in ordinary(inventory(api)).items()}
     if paused:
@@ -146,8 +145,10 @@ def prepare(saved, issue, api, close_event):
             if previous["content"] in current and current[previous["content"]] != previous:
                 raise ControllerError("An ordinary apex record changed during the prior STOP")
             current[previous["content"]] = previous
-    return {"closed_at": issue.closed_at, "phase": "paused",
-            "records": [current[ip] for ip in sorted(current)]}, True
+    prepared = {"closed_at": issue.closed_at, "phase": "paused",
+                "records": [current[ip] for ip in sorted(current)]}
+    # Ordinary addresses added during STOP must enter the durable journal before withdrawal.
+    return prepared, prepared != saved
 
 
 def planned_changes(rows, saved, issue):
