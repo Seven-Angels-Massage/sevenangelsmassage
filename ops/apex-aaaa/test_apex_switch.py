@@ -1,3 +1,4 @@
+import json
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -210,9 +211,16 @@ class SwitchTests(unittest.TestCase):
             return dns.Probe("nodata"), ip != "192.0.2.4"
 
         with (patch.object(dns, "discover", return_value=(endpoints, True)),
-              patch.object(switch.cloudflare, "probe", side_effect=answer) as probe):
-            self.assertFalse(switch.authoritative(targets))
+              patch.object(switch.cloudflare, "probe", side_effect=answer) as probe,
+              patch("builtins.print") as log):
+            self.assertFalse(switch.authoritative(targets, report=True))
         self.assertEqual(probe.call_count, 8)
+        rows = json.loads(log.call_args.args[0])["authoritative_results"]
+        self.assertEqual({(row["type"], row["nameserver"]) for row in rows},
+                         {(kind, name) for kind in ("A", "AAAA") for name in names})
+        failed = [row for row in rows if not row["verified"]]
+        self.assertEqual(failed, [{"type": "AAAA", "nameserver": names[-1], "endpoint": "192.0.2.4",
+                                   "records": [], "signed": False, "verified": False}])
 
 
 if __name__ == "__main__":
