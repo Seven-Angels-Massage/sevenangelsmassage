@@ -237,7 +237,7 @@ def ordinary_journal(number, token, state, close_time, api, *, prepare):
     return saved
 
 
-def authoritative(targets):
+def authoritative(targets, *, report=False):
     names = (*dns.CF_NS, *dns.DESEC_NS)
     endpoints, trusted = dns.discover()
     if not trusted or any(not endpoints.get(name) for name in names):
@@ -248,11 +248,15 @@ def authoritative(targets):
         expected = targets["cloudflare" if name in dns.CF_NS else "desec"][kind]
         answer, signed = cloudflare.probe(ip, dns.OWNER, rrtype=kind)
         state = "healthy" if expected else "nodata"
-        return signed and answer.state == state and answer.records == expected
+        return {"type": kind, "nameserver": name, "endpoint": ip, "records": answer.records,
+                "signed": signed, "verified": signed and answer.state == state and answer.records == expected}
 
     jobs = [(kind, name, ip) for kind in VALIDATE for name in names for ip in endpoints[name]]
     with ThreadPoolExecutor(max_workers=min(24, len(jobs))) as pool:
-        return all(list(pool.map(probe, jobs)))
+        results = list(pool.map(probe, jobs))
+    if report:
+        print(json.dumps({"authoritative_results": results}, sort_keys=True), flush=True)
+    return all(row["verified"] for row in results)
 
 
 def guard_workflow():
@@ -278,29 +282,33 @@ def switch(step):
         return
 
     started = monotonic()
+    apply_started_at = chat.utcnow()
+    runner_ready_at = os.environ.get("APEX_SWITCH_RUNNER_READY_AT")
     a = ipv4.DeSECA(os.environ["DESEC_APEX_A_TOKEN"], read_attempts=1)
     aaaa = dns.DeSEC(os.environ["DESEC_APEX_AAAA_TOKEN"], read_attempts=1)
     clients = {"A": a, "AAAA": aaaa}
+
+    def source(kind):
+        api = cloudflare.Cloudflare(token, read_attempts=1) if kind == "AAAA" else ipv4.CloudflareA(token, read_attempts=1)
+        return cloudflare_source(kind, api.snapshot().ready)
+
     with ThreadPoolExecutor(max_workers=4) as pool:
         cf_read = pool.submit(ordinary.inventory, cf)
         reads = {kind: pool.submit(api.snapshot) for kind, api in clients.items()}
         evidence = (pool.submit(ordinary_journal, number, token, state, close_time, cf, prepare=False)
                     if number == ordinary.ISSUE_NUMBER else None)
+        managed = (pool.submit(candidates, number, source)
+                   if expected == "open" and number in MANAGED else None)
         before = cf_read.result()
         snapshots = {kind: job.result() for kind, job in reads.items()}
     journal = evidence.result() if evidence else None
+    desired = managed.result() if managed else None
     history = ()
     # Live Cloudflare ownership identifies every record in the normal case.
     # Historical evidence is necessary only for deSEC-only records on STOP.
     desec_only = {ip for snapshot in snapshots.values() if snapshot for ip in snapshot.records} - before.keys()
     if expected == "closed" and number in MANAGED and desec_only:
         history = historical_addresses(number)
-    desired = None
-    if expected == "open" and number in MANAGED:
-        def source(kind):
-            api = cloudflare.Cloudflare(token, read_attempts=1) if kind == "AAAA" else ipv4.CloudflareA(token, read_attempts=1)
-            return cloudflare_source(kind, api.snapshot().ready)
-        desired = candidates(number, source)
     plan = plan_switch(number, state, before, snapshots, journal=journal, desired=desired, history=history)
     outcomes = apply_once(cf, clients, before, snapshots, plan, lambda: read_issue(number), state)
     report = {
@@ -309,10 +317,18 @@ def switch(step):
         "seconds_from_issue_event": round((chat.utcnow() - event_time).total_seconds(), 3),
         "providers": outcomes,
     }
+    if runner_ready_at:
+        ready = chat.parsed_time(runner_ready_at)
+        report["seconds_until_runner_configuration"] = round((ready - event_time).total_seconds(), 3)
+        report["runner_setup_seconds"] = round((apply_started_at - ready).total_seconds(), 3)
     print(json.dumps(report, sort_keys=True), flush=True)
     with Path(os.environ["GITHUB_STEP_SUMMARY"]).open("a", encoding="utf-8") as summary:
         summary.write(f'### Apex #{number} {report["request"]}\n\n')
         summary.write(f'API result in {report["seconds_from_issue_event"]} seconds from the issue event.\n\n')
+        if runner_ready_at:
+            summary.write(f'- Time to runner configuration: {report["seconds_until_runner_configuration"]} seconds\n')
+            summary.write(f'- Runner setup: {report["runner_setup_seconds"]} seconds\n')
+            summary.write(f'- Switch apply: {report["apply_elapsed_seconds"]} seconds\n\n')
         for provider, status in outcomes.items():
             summary.write(f"- {provider} · {status}\n")
     if any(status != "API verified" for status in outcomes.values()):
@@ -329,9 +345,12 @@ def switch(step):
 def audit():
     targets = json.loads(Path(os.environ["APEX_SWITCH_TARGET_PATH"]).read_text(encoding="utf-8"))
     result = authoritative({provider: {kind: VALIDATE[kind](records) for kind, records in groups.items()}
-                            for provider, groups in targets.items()})
+                            for provider, groups in targets.items()}, report=True)
+    _, _, _, event_time = read_event()
+    elapsed = round((chat.utcnow() - event_time).total_seconds(), 3)
     message = ("A and AAAA verified on all four authoritative nameservers." if result else
                "API changes verified. Authoritative publication is pending or could not be verified.")
+    message += f" First authoritative check: {elapsed} seconds from the issue event."
     print(message, flush=True)
     with Path(os.environ["GITHUB_STEP_SUMMARY"]).open("a", encoding="utf-8") as summary:
         summary.write(f"\n{message}\n")

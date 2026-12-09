@@ -32,6 +32,17 @@ on:
         type: boolean
         default: false
 
+# Coalesce automatic ticks before they enter the shared DNS write queue.
+# Explicit switches each retain their own workflow-level admission group.
+concurrency:
+  group: >-
+    ${{ (github.event_name == 'schedule' ||
+         (github.event_name == 'workflow_dispatch' && inputs.external_scheduler &&
+          !inputs.dual_preview && !inputs.bunny_watch)) &&
+        'sevenangelsmassage-apex-periodic-admission' ||
+        format('sevenangelsmassage-apex-run-{0}', github.run_id) }}
+  cancel-in-progress: false
+
 permissions:
   contents: read
   issues: read
@@ -272,11 +283,19 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: python ops/apex-aaaa/apex_ipv4.py --prune
-      - name: Verify ordinary apex publication and finish restoring
-        id: ordinary_verify
+      - name: Check for explicit switches before the ordinary publication audit
+        id: ordinary_audit_gate
         if: >-
           always() && !cancelled() && steps.ordinary_apply.outcome == 'success' &&
           steps.ordinary_apply.outputs.audit == 'true'
+        continue-on-error: true
+        timeout-minutes: 1
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python -u ops/apex-aaaa/apex_switch.py gate
+      - name: Verify ordinary apex publication and finish restoring
+        id: ordinary_verify
+        if: always() && !cancelled() && steps.ordinary_audit_gate.outputs.allowed == 'true'
         timeout-minutes: 2
         env: *ordinary_env
         run: python -u ops/apex-aaaa/ordinary_apex.py verify
@@ -367,12 +386,24 @@ jobs:
           retention-days: 45
           overwrite: true
 
-      - name: Reconcile Bunny on the external scheduler tick
+      - name: Check for explicit switches before the scheduled Bunny survey
+        id: bunny_gate
         if: >-
           ${{ always() && !cancelled() && github.ref == 'refs/heads/main' &&
               github.event_name == 'workflow_dispatch' && inputs.external_scheduler &&
               !inputs.dual_preview && steps.checkout.outcome == 'success' &&
               steps.switch_gate.outputs.allowed == 'true' }}
+        continue-on-error: true
+        timeout-minutes: 1
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python -u ops/apex-aaaa/apex_switch.py gate
+      - name: Reconcile Bunny on the external scheduler tick
+        if: >-
+          ${{ always() && !cancelled() && github.ref == 'refs/heads/main' &&
+              github.event_name == 'workflow_dispatch' && inputs.external_scheduler &&
+              !inputs.dual_preview && steps.checkout.outcome == 'success' &&
+              steps.bunny_gate.outputs.allowed == 'true' }}
         continue-on-error: true
         timeout-minutes: 4
         env:
@@ -442,6 +473,7 @@ jobs:
           ENABLED: ${{ vars.APEX_AAAA_DUAL_MODE == 'enabled' && vars.APEX_A_BACKUP_MODE == 'enabled' && vars.EXCLUSIVE_APEX_AAAA_OWNER == 'true' && vars.EXCLUSIVE_APEX_A_OWNER == 'true' }}
           ALLOWED: ${{ github.event.action == 'closed' || (vars.APEX_AAAA_MODE == 'apply' && vars.APEX_AAAA_PAUSED != 'true') }}
         run: |
+          printf 'APEX_SWITCH_RUNNER_READY_AT=%s\n' "$(date -u +%Y-%m-%dT%H:%M:%S.%NZ)" >> "$GITHUB_ENV"
           if [[ "$ENABLED" != "true" || "$ALLOWED" != "true" ]]; then
             echo "::error::This switch is blocked by the live controller configuration."
             exit 1
