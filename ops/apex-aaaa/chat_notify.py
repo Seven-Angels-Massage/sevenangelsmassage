@@ -748,6 +748,10 @@ def validate_saved(saved):
         raise NotificationError("Invalid saved notification state") from exc
 
 
+class ResponseTooLarge(NotificationError):
+    """The HTTP response exceeded the bounded read."""
+
+
 class NoRedirect(HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         return None
@@ -768,7 +772,7 @@ class Http:
             with response:
                 data = response.read(MAX_BYTES + 1)
                 if len(data) > MAX_BYTES:
-                    raise NotificationError("Notification response exceeded the size limit")
+                    raise ResponseTooLarge("Notification response exceeded the size limit")
                 return response.code, dict(response.headers), data
         except (OSError, URLError, ValueError) as exc:
             raise NotificationError("Notification transport unavailable") from exc

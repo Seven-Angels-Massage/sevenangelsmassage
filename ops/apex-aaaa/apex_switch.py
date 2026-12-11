@@ -356,25 +356,54 @@ def audit():
         summary.write(f"\n{message}\n")
 
 
+HISTORY_SCAN_LIMIT = 1000
+HISTORY_PAGE_SIZES = (20, 10, 5, 1)
+
+
+def check_scheduled_history(store, page_size):
+    unseen = {f"Apex switch #{number}" for number in ISSUES}
+    expected_total = None
+    for page in range(1, HISTORY_SCAN_LIMIT // page_size + 1):
+        result = store.get(
+            f"/actions/workflows/{chat.WORKFLOW_ID}/runs"
+            f"?event=issues&branch=main&per_page={page_size}&page={page}"
+        )
+        runs, total = result["workflow_runs"], result["total_count"]
+        offset = (page - 1) * page_size
+        if (type(total) is not int or total < offset
+                or (expected_total is not None and total != expected_total)
+                or not isinstance(runs, list) or len(runs) != min(page_size, total - offset)):
+            raise dns.ControllerError("Could not verify recent apex switch runs")
+        expected_total = total
+        for run in runs:
+            if not isinstance(run, dict) or not isinstance(run.get("display_title"), str):
+                raise dns.ControllerError("Could not verify recent apex switch runs")
+            name = run["display_title"]
+            if name in unseen:
+                if run.get("conclusion") != "success":
+                    print(f"::warning::{name} is pending or incomplete. Scheduled DNS writes are paused.")
+                    return False
+                unseen.remove(name)
+        if not unseen or offset + len(runs) >= total:
+            return True
+    raise dns.ControllerError("Could not verify recent apex switch runs")
+
+
 def scheduled_gate():
     """Do not turn a failed explicit request into a scheduled write retry."""
     guard_workflow()
     store = chat.GitHub(*gh_credentials())
-    unseen = {f"Apex switch #{number}" for number in ISSUES}
-    for page in range(1, 11):
-        result = store.get(f"/actions/workflows/{chat.WORKFLOW_ID}/runs?event=issues&branch=main&per_page=100&page={page}")
-        runs = result["workflow_runs"]
-        for run in runs:
-            name = run.get("display_title")
-            if name in unseen:
-                if run.get("conclusion") != "success":
-                    print(f"::warning::{name} is pending or incomplete. Scheduled DNS writes are paused.")
-                    return
-                unseen.remove(name)
-        if not unseen or page * 100 >= result["total_count"]:
+    for page_size in HISTORY_PAGE_SIZES:
+        try:
+            allowed = check_scheduled_history(store, page_size)
+        except chat.ResponseTooLarge:
+            # A page number is relative to its page size. Restart to avoid skipping runs.
+            if page_size == 1:
+                raise
+            continue
+        if allowed:
             ordinary.output("allowed", "true")
-            return
-    raise dns.ControllerError("Could not verify recent apex switch runs")
+        return
 
 
 if __name__ == "__main__":
