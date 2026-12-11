@@ -191,16 +191,18 @@ def public_checks(directory):
     protected = len(targets) == 2 and all(PROTECTED in t["A"] for t in targets.values())
     print(json.dumps({"api_equal": api_equal, "api_ttl_valid": api_ttl_valid, "protected_netlify": protected}))
     discovery = {}
+    trust_details = {}
     with ThreadPoolExecutor(max_workers=2) as pool:
         future = pool.submit(control.discover, discovery)
         try:
-            parent_ds = pub.trusted_ds()
+            parent_ds = pub.trusted_ds(trust_details)
         except pub.QUERY_ERRORS:
             parent_ds = None
         endpoints, trusted_cf = future.result()
     # The candidate verifies signatures against the authenticated parent DS.
     print(json.dumps({"parent_ds_quorum": parent_ds is not None,
                       "parent_ds_key_tags": sorted({ds.key_tag for ds in parent_ds or ()}),
+                      "parent_ds_resolver_details": trust_details,
                       "nameserver_discovery": discovery}), flush=True)
     jobs = [(host, address) for host, ips in endpoints.items() for address in ips]
     def probe(job):

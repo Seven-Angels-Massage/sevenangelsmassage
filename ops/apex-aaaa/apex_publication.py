@@ -1,5 +1,6 @@
 """Cryptographic publication verification for exact apex A and AAAA answers."""
 
+import base64
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 import json
@@ -19,7 +20,7 @@ import controller as control
 
 
 QUERY_ERRORS = (control.ControllerError, dns.exception.DNSException, httpx.HTTPError,
-                OSError, ValueError, TypeError)
+                OSError, ValueError, TypeError, ImportError)
 
 
 def unique_rrset(section, owner, kind, covers=rrtype.NONE):
@@ -31,25 +32,49 @@ def unique_rrset(section, owner, kind, covers=rrtype.NONE):
 
 
 def recursive(resolver, kind):
+    if resolver not in control.DOH_RESOLVERS:
+        raise control.ControllerError("Unapproved DoH resolver")
     question = dns.message.make_query(control.OWNER, kind, want_dnssec=True)
-    reply = dns.query.https(question, resolver, timeout=4, verify=True)
+    question.flags |= dns.flags.AD
+    wire = base64.urlsafe_b64encode(question.to_wire()).rstrip(b"=").decode("ascii")
+    # dnspython 2.9.2's optional DoH transport uses httpx2, not the
+    # installed httpx[http2]. Reuse the already exercised TLS HTTP/2
+    # DNS-message transport; all DNS parsing and signature validation
+    # remain in dnspython.
+    with httpx.Client(http2=True, verify=True, follow_redirects=False, trust_env=False,
+                      timeout=httpx.Timeout(4, connect=3)) as client:
+        response = client.get(resolver, params={"dns": wire},
+                              headers={"Accept": "application/dns-message"})
+    if response.status_code != 200:
+        raise control.ControllerError(f"DoH HTTP {response.status_code}")
+    if (len(response.content) > 65535 or
+            response.headers.get("content-type", "").split(";", 1)[0].strip().lower()
+            != "application/dns-message"):
+        raise control.ControllerError("Invalid DoH response envelope")
+    reply = dns.message.from_wire(response.content)
     control.checked_response(question, reply, authoritative=False)
     if not reply.flags & dns.flags.AD:
         raise control.ControllerError("Recursive DNSSEC authentication unavailable")
     return reply
 
 
-def trusted_ds():
+def trusted_ds(diagnostics=None):
     """Trust a matching DS RRset from two independent authenticated DoH peers."""
     def observe(resolver):
         try:
             reply = recursive(resolver, rrtype.DS)
-            return frozenset(unique_rrset(reply.answer, control.OWNER, rrtype.DS))
-        except QUERY_ERRORS:
-            return None
+            ds = frozenset(unique_rrset(reply.answer, control.OWNER, rrtype.DS))
+            return ds, {"authenticated": True, "key_tags": sorted({r.key_tag for r in ds})}
+        except QUERY_ERRORS as exc:
+            return None, {"authenticated": False, "reason": (
+                str(exc) if isinstance(exc, control.ControllerError) else type(exc).__name__)}
 
     with ThreadPoolExecutor(max_workers=len(control.DOH_RESOLVERS)) as pool:
-        votes = Counter(ds for ds in pool.map(observe, control.DOH_RESOLVERS) if ds)
+        observations = list(pool.map(observe, control.DOH_RESOLVERS))
+    if diagnostics is not None:
+        diagnostics.update({control.DOH_NAMES[resolver]: detail for resolver, (_, detail)
+                            in zip(control.DOH_RESOLVERS, observations)})
+    votes = Counter(ds for ds, _ in observations if ds)
     if not votes or votes.most_common(1)[0][1] < control.DISCOVERY_QUORUM:
         raise control.ControllerError("Parent DS authentication quorum unavailable")
     return votes.most_common(1)[0][0]
