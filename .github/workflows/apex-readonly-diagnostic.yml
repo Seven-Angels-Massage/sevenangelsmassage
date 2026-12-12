@@ -1,4 +1,4 @@
-name: SAM isolated WARP hot standby and synthetic storage benchmark
+name: SAM isolated native IPv6 alternate Linux runner diagnostic
 on:
   push:
     branches: [dns/apex-readonly-diagnostic-20261212]
@@ -8,322 +8,30 @@ concurrency:
   group: sam-apex-readonly-diagnostic-20261212
   cancel-in-progress: false
 jobs:
-  warp:
+  native:
     if: github.repository == 'Seven-Angels-Massage/sevenangelsmassage' && github.ref == 'refs/heads/dns/apex-readonly-diagnostic-20261212' && github.event_name == 'push'
     strategy:
       fail-fast: false
       matrix:
-        package: [cloudflare-mesh, cloudflare-warp]
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    steps:
-      - name: Benchmark isolated official WARP client and verified direct IPv6 curl
-        shell: bash
-        env:
-          WARP_PACKAGE: ${{ matrix.package }}
-        run: |
-          set -Eeuo pipefail
-          ms() { date +%s%3N; }
-          cleanup() {
-            if command -v warp-cli >/dev/null 2>&1; then
-              timeout 10 warp-cli --accept-tos disconnect >/dev/null 2>&1 || true
-              timeout 10 warp-cli --accept-tos registration delete >/dev/null 2>&1 || true
-            fi
-          }
-          trap cleanup EXIT
-          probe() {
-            local label="$1" host="$2" ip="$3"
-            local result code
-            set +e
-            result=$(curl -6 --noproxy '*' --connect-timeout 3 --max-time 6 --resolve "$host:443:[$ip]" -sS -o /dev/null -w 'HTTP=%{http_code} peer=%{remote_ip} TLS=%{ssl_verify_result} time_connect=%{time_connect} time_appconnect=%{time_appconnect} time_total=%{time_total}' "https://$host/" 2>/dev/null)
-            code=$?
-            set -e
-            printf 'PROBE %s exit=%s %s\n' "$label" "$code" "$result"
-            [ "$code" = 0 ] && [[ "$result" == *"peer=$ip "* ]] && [[ "$result" == *"TLS=0 "* ]]
-          }
-          probe baseline-cf one.one.one.one 2606:4700:4700::1111 || true
-          probe baseline-google dns.google 2001:4860:4860::8888 || true
-          cold=$(ms)
-          curl -fsSL --connect-timeout 10 --max-time 20 https://pkg.cloudflareclient.com/pubkey.gpg | sudo gpg --yes --dearmor --output /usr/share/keyrings/cloudflare-warp-archive-keyring.gpg
-          echo "deb [signed-by=/usr/share/keyrings/cloudflare-warp-archive-keyring.gpg] https://pkg.cloudflareclient.com/ $(lsb_release -cs) main" | sudo tee /etc/apt/sources.list.d/cloudflare-client.list >/dev/null
-          sudo timeout 120 apt-get update -qq
-          echo "WARP_APT_INDEX_MS=$(( $(ms) - cold ))"
-          sudo timeout 120 apt-get install -y --no-install-recommends "$WARP_PACKAGE"
-          echo "WARP_INSTALL_MS=$(( $(ms) - cold ))"
-          dpkg-query -W -f='WARP_PACKAGE_VERSION=${Version}\n' "$WARP_PACKAGE"
-          sudo systemctl start warp-svc
-          reg=$(ms)
-          timeout 25 warp-cli --accept-tos registration new >/dev/null
-          timeout 15 warp-cli --accept-tos mode warp+doh >/dev/null
-          echo "WARP_REGISTER_MS=$(( $(ms) - reg ))"
-          timeout 10 warp-cli --accept-tos tunnel protocol set MASQUE >/dev/null
-          connect=$(ms)
-          timeout 20 warp-cli --accept-tos connect >/dev/null
-          for i in $(seq 1 20); do
-            if timeout 4 warp-cli --accept-tos status | grep -Eq 'Status update: Connected|Status: Connected'; then break; fi
-            sleep 1
-          done
-          probe masque-cf one.one.one.one 2606:4700:4700::1111
-          probe masque-google dns.google 2001:4860:4860::8888
-          echo "WARP_COLD_READY_MS=$(( $(ms) - cold ))"
-          echo "WARP_FIRST_CONNECT_MS=$(( $(ms) - connect ))"
-          cat > /tmp/sam-warm-check.py <<'PY'
-          """Pinned, certificate-validated HTTPS compatibility for either public family."""
-          import ipaddress
-          import re
-          import subprocess
-          
-          from types import SimpleNamespace
-          
-          dns = SimpleNamespace(DOMAIN="sevenangelsmassage.com")
-          
-          
-          def https_ok(value):
-              try:
-                  ip = ipaddress.ip_address(value)
-                  if (not isinstance(value, str) or not ip.is_global or ip.is_multicast or
-                          getattr(ip, "ipv4_mapped", None) is not None or getattr(ip, "scope_id", None) is not None):
-                      return False
-                  target = f"[{ip.compressed}]" if ip.version == 6 else str(ip)
-                  response = subprocess.run(
-                      ["curl", "--disable", "--noproxy", "*", "--proto", "=https", "--tlsv1.2",
-                       "--silent", "--show-error", "--head", "--max-time", "5", "--connect-timeout", "3",
-                       "--resolve", f"{dns.DOMAIN}:443:{target}", "--dump-header", "-", "--output", "/dev/null",
-                       f"https://{dns.DOMAIN}/"], capture_output=True, text=True, timeout=6)
-                  if response.returncode:
-                      return False
-                  # A single final header block, with no duplicate security or redirect fields.
-                  blocks = [block.splitlines() for block in re.split(r"\r?\n\r?\n", response.stdout.strip()) if block]
-                  if len(blocks) != 1 or not re.fullmatch(r"HTTP/\S+\s+301(?:\s.*)?", blocks[0][0]):
-                      return False
-                  fields = {}
-                  for line in blocks[0][1:]:
-                      if ":" not in line or line[0].isspace():
-                          return False
-                      key, data = line.split(":", 1)
-                      fields.setdefault(key.lower(), []).append(data.strip())
-                  if fields.get("location") != [f"https://www.{dns.DOMAIN}/"]:
-                      return False
-                  sts = fields.get("strict-transport-security", [])
-                  if len(sts) != 1:
-                      return False
-                  directives = [part.strip().lower() for part in sts[0].split(";")]
-                  ages = [m[1] for part in directives if (m := re.fullmatch(r"max-age\s*=\s*(\d{1,12})", part))]
-                  return (len(ages) == 1 and sum(part.startswith("max-age") for part in directives) == 1
-                          and int(ages[0]) >= 31536000 and {"includesubdomains", "preload"} <= set(directives))
-              except (OSError, subprocess.SubprocessError, TypeError, ValueError):
-                  return False
-          
-          from time import monotonic, sleep
-          from concurrent.futures import ThreadPoolExecutor
-          # Previous measured public managed candidates, fixed only in this bounded diagnostic.
-          ips = ["2606:4700:3034::6815:4157","2606:4700:3035::ac43:bdb3","2400:52e0:1500::1095:1"]
-          def measure(ip):
-              start=monotonic()
-              return ip, https_ok(ip), round((monotonic()-start)*1000, 3)
-          def round_check(label):
-              start=monotonic()
-              with ThreadPoolExecutor(max_workers=3) as pool:
-                  results=list(pool.map(measure, ips))
-              passed=sum(ok for _,ok,_ in results)
-              print(f"SAM_WARM_ROUND {label} passed={passed}/3 ms={(monotonic()-start)*1000:.3f}", flush=True)
-              return passed == 3
-          import sys
-          count=int(sys.argv[1]) if len(sys.argv)>1 else 3
-          results=[]
-          for i in range(count):
-              results.append(round_check(i+1))
-              if i+1<count: sleep(5)
-          if not all(results): raise SystemExit(1)
-          PY
-          python3 /tmp/sam-warm-check.py 4
-          # Deliberately disconnect only the disposable test tunnel to measure recovery.
-          timeout 10 warp-cli --accept-tos disconnect >/dev/null
-          sleep 2
-          reconnect=$(ms)
-          timeout 20 warp-cli --accept-tos connect >/dev/null
-          for i in $(seq 1 20); do
-            if timeout 4 warp-cli --accept-tos status | grep -Eq 'Status update: Connected|Status: Connected'; then break; fi
-            sleep 1
-          done
-          probe recovered-cf one.one.one.one 2606:4700:4700::1111
-          probe recovered-google dns.google 2001:4860:4860::8888
-          echo "WARP_RECONNECT_READY_MS=$(( $(ms) - reconnect ))"
-          python3 /tmp/sam-warm-check.py 1
-  storage:
-    if: github.repository == 'Seven-Angels-Massage/sevenangelsmassage' && github.ref == 'refs/heads/dns/apex-readonly-diagnostic-20261212' && github.event_name == 'push'
-    permissions:
-      contents: write
-    runs-on: ubuntu-24.04
+        runner: [ubuntu-24.04-arm, ubuntu-26.04, ubuntu-26.04-arm]
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 2
     steps:
-      - name: Benchmark exact Store HTTP transport on one synthetic fixture only
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
+      - name: Check direct IPv6 without installing or configuring anything
         shell: bash
         run: |
           set -Eeuo pipefail
-          python3 - <<'PY'
-          """Non-expiring, keyless ordinary apex inventory on a dedicated state branch.
-          
-          Cloudflare manual records are authoritative while START is active. While STOP
-          is active, absence is expected and must never erase the saved inventory.
-          """
-          import base64
-          import binascii
-          import hashlib
-          from dataclasses import dataclass
-          import json
-          import os
-          import re
-          from time import monotonic
-          
-          import requests
-          
-          from types import SimpleNamespace
-          from datetime import datetime
-          class ControllerError(Exception): pass
-          chat=SimpleNamespace(REPOSITORY="Seven-Angels-Massage/sevenangelsmassage", parsed_time=lambda value: datetime.fromisoformat(value))
-          def validate_synthetic(journal):
-              assert all(r.get("comment") == "Synthetic test only" for r in journal["records"])
-          ordinary=SimpleNamespace(validate_journal=validate_synthetic)
-          
-          BRANCH = "dns/apex-storage-benchmark-20261212"
-          PATH = "ops/apex-aaaa/diagnostic-synthetic-ordinary-state.json"
-          URL = f"https://api.github.com/repos/{chat.REPOSITORY}/contents/{PATH}"
-          FLAG = "APEX_ORDINARY_DURABLE_STATE"
-          
-          
-          def enabled():
-              return os.getenv(FLAG) == "true"
-          
-          
-          def validate(records):
-              if not isinstance(records, list):
-                  raise ControllerError("Invalid durable ordinary inventory")
-              # Reuse the existing ownership, address and metadata validation.
-              ordinary.validate_journal({"phase": "paused", "closed_at": "2000-01-01T00:00:00Z",
-                                         "records": records})
-              return sorted(records, key=lambda row: row["content"])
-          
-          
-          def validate_state(payload):
-              if (not isinstance(payload, dict) or set(payload) !=
-                      {"version", "phase", "closed_at", "records", "retired"}
-                      or type(payload["version"]) is not int or payload["version"] != 3
-                      or payload["phase"] not in {"active", "paused"}):
-                  raise ControllerError("Invalid durable ordinary state; initialize version 3")
-              if payload["phase"] == "active":
-                  if payload["closed_at"] is not None:
-                      raise ControllerError("Active ordinary state has a STOP timestamp")
-              else:
-                  chat.parsed_time(payload["closed_at"])
-              records = validate(payload["records"])
-              retired = validate(payload["retired"])
-              if {r["content"] for r in records} & {r["content"] for r in retired}:
-                  raise ControllerError("Ordinary inventory overlaps pending removals")
-              return {**payload, "records": records, "retired": retired}
-          
-          
-          def initial(records):
-              """Bootstrap only from the separately verified active Cloudflare inventory."""
-              return validate_state({"version": 3, "phase": "active", "closed_at": None,
-                                     "records": records, "retired": []})
-          
-          
-          def encode(payload):
-              """Only normalized ordinary DNS rows and phase metadata; no secrets."""
-              return json.dumps(validate_state(payload), sort_keys=True, separators=(",", ":")).encode()
-          
-          
-          def decode(data):
-              # An encrypted v2 envelope is intentionally not interpreted as v3.
-              try:
-                  return validate_state(json.loads(data))
-              except (ValueError, TypeError, KeyError, UnicodeError):
-                  raise ControllerError("Invalid durable ordinary inventory JSON") from None
-          
-          
-          def blob_sha(data):
-              # Git object identity catches mismatched API bytes, not authorized edits.
-              return hashlib.sha1(f"blob {len(data)}\0".encode() + data, usedforsecurity=False).hexdigest()
-          
-          
-          class Store:
-              path = PATH
-              message = "Isolated synthetic inventory timing; no production state"
-              url = URL
-              encode = staticmethod(encode)
-              decode = staticmethod(decode)
-              validate_payload = staticmethod(validate_state)
-          
-              def __init__(self, session, token):
-                  if not token or any(c.isspace() for c in token):
-                      raise ControllerError("GitHub state credentials unavailable")
-                  self.session = session
-                  self.timings_ms = []
-                  self.headers = {"Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json",
-                                  "Cache-Control": "no-cache"}
-          
-              def request(self, method, **kwargs):
-                  started = monotonic()
-                  try:
-                      return self.session.request(method, self.url, headers=self.headers, timeout=(3, 8),
-                                                  allow_redirects=False, verify=True, **kwargs)
-                  except requests.RequestException:
-                      raise ControllerError("Ordinary state transport unconfirmed") from None
-                  finally:
-                      self.timings_ms.append({"method": method, "elapsed_ms": round((monotonic() - started) * 1000, 3)})
-          
-              def read(self):
-                  response = self.request("GET", params={"ref": BRANCH})
-                  if response.status_code != 200:
-                      raise ControllerError("Durable ordinary inventory unavailable; initialize and verify before activation")
-                  try:
-                      obj = response.json()
-                      sha = obj["sha"]
-                      if obj["type"] != "file" or obj["encoding"] != "base64" or not re.fullmatch(r"[a-f0-9]{40}", sha):
-                          raise ValueError()
-                      data = base64.b64decode("".join(obj["content"].splitlines()), validate=True)
-                      if blob_sha(data) != sha:
-                          raise ValueError()
-                  except (ValueError, TypeError, KeyError, binascii.Error):
-                      raise ControllerError("Invalid GitHub state response") from None
-                  return self.decode(data), sha
-          
-              def save(self, payload, revision):
-                  # Compare-and-swap. Never create a missing file, overwrite an unknown
-                  # version, or retry an ambiguous write on the DNS critical path.
-                  data = self.encode(payload)
-                  response = self.request("PUT", json={"message": self.message,
-                                          "branch": BRANCH, "sha": revision,
-                                          "content": base64.b64encode(data).decode()})
-                  if response.status_code != 200:
-                      raise ControllerError("Durable ordinary inventory update unconfirmed")
-                  after, new_revision = self.read()
-                  if after != self.validate_payload(payload) or new_revision != blob_sha(data):
-                      raise ControllerError("Durable ordinary inventory readback differs")
-                  return new_revision
-          
-          
-          
-          
-          # Exact Store transport with fixture-only validation adapter, fixed path/ref.
-          assert BRANCH == "dns/apex-storage-benchmark-20261212" and PATH == "ops/apex-aaaa/diagnostic-synthetic-ordinary-state.json"
-          assert os.environ["GITHUB_REF"] == "refs/heads/dns/apex-readonly-diagnostic-20261212"
-          expected = json.loads("{\"closed_at\":null,\"phase\":\"active\",\"records\":[{\"comment\":\"Synthetic test only\",\"content\":\"2001:4860:4860::8888\",\"name\":\"sevenangelsmassage.com\",\"proxied\":false,\"ttl\":900,\"type\":\"AAAA\"},{\"comment\":\"Synthetic test only\",\"content\":\"8.8.8.8\",\"name\":\"sevenangelsmassage.com\",\"proxied\":false,\"ttl\":900,\"type\":\"A\"}],\"retired\":[],\"version\":3}")
-          with requests.Session() as session:
-              store = Store(session, os.environ["GITHUB_TOKEN"])
-              initial, revision = store.read()
-              assert initial == expected and revision == "46a75b1d133b29dcbfacadc09d2c3d13b37e8548", "Unexpected synthetic baseline; no write"
-              print("STORAGE_INITIAL_GET_MS", store.timings_ms[-1]["elapsed_ms"], flush=True)
-              paused = {**initial, "phase":"paused", "closed_at":"2026-12-12T00:00:00Z"}
-              start=monotonic()
-              revision = store.save(paused, revision)
-              print("STORAGE_SYNTHETIC_STOP_MS", round((monotonic()-start)*1000,3), store.timings_ms[-2:], flush=True)
-              start=monotonic()
-              revision = store.save(initial, revision)
-              print("STORAGE_SYNTHETIC_START_MS", round((monotonic()-start)*1000,3), store.timings_ms[-2:], flush=True)
-              assert revision == blob_sha(encode(expected))
-              print("STORAGE_FIXTURE_RESTORED=1", flush=True)
-          PY
+          probe() {
+            local host="$1" ip="$2" result code
+            set +e
+            result=$(curl --disable --noproxy '*' -6 --connect-timeout 3 --max-time 5 --resolve "$host:443:[$ip]" -sS -o /dev/null -w 'HTTP=%{http_code} peer=%{remote_ip} TLS=%{ssl_verify_result} time_total=%{time_total}' "https://$host/" 2>/dev/null)
+            code=$?
+            set -e
+            echo "NATIVE_PROBE host=$host exit=$code $result"
+            [ "$code" = 0 ] && [[ "$result" == *"peer=$ip "* ]] && [[ "$result" == *"TLS=0 "* ]]
+          }
+          ok=0
+          probe one.one.one.one 2606:4700:4700::1111 && ok=$((ok+1)) || true
+          probe dns.google 2001:4860:4860::8888 && ok=$((ok+1)) || true
+          echo "NATIVE_IPV6_PASSED=$ok/2"
+          test "$ok" = 2
