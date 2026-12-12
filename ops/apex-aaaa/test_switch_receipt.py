@@ -107,7 +107,9 @@ class ReceiptTests(unittest.TestCase):
                 if not full_probe.wait(timeout=3):
                     raise AssertionError("Chat blocked operational observation")
 
-            def authoritative(targets, *, report, full):
+            def authoritative(targets, *, report, full, cloudflare_only, background_sample):
+                self.assertEqual(cloudflare_only, not full)
+                self.assertEqual(background_sample, full)
                 if full:
                     self.assertTrue(chat_started.wait(timeout=3))
                     full_probe.set()
@@ -124,7 +126,7 @@ class ReceiptTests(unittest.TestCase):
                 switch.monitor_publication()
             self.assertEqual(recursive.call_count, 2)
             self.assertEqual(len(messages), 2)
-            self.assertIn("STOP — Operationally Verified", messages[0])
+            self.assertIn("STOP — Cloudflare DNSSEC Verified", messages[0])
             self.assertIn("Full Authoritative Convergence", messages[1])
             self.assertIn("Full Authoritative Convergence", summary.read_text())
 

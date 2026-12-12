@@ -70,13 +70,15 @@ def validate_receipt(receipt, event, normalize):
     return targets
 
 
-def render_publication(receipt, stage, seconds, operational, run_url, now):
+def render_publication(receipt, stage, seconds, operational, run_url, now, *, cloudflare_gate=False):
     op = receipt["operation"]
     number, expected = op["issue"], op["state"]
     request = "START" if expected == "open" else "STOP"
     title = {
+        "cloudflare": ("🟢" if expected == "open" else "🟦") + f" {request} — Cloudflare DNSSEC Verified",
         "pending": "⏳ Authoritative Publication Pending",
-        "operational": ("🟢" if expected == "open" else "🟦") + f" {request} — Operationally Verified",
+        "operational": ("ℹ️ Background Three-Authority Observation" if cloudflare_gate else
+                        ("🟢" if expected == "open" else "🟦") + f" {request} — Operationally Verified"),
         "full": "✅ Full Authoritative Convergence",
         "warning": "⚠️ Authoritative Publication Delayed",
         "escalated": "🔴 Persistent DNS Inconsistency",
@@ -84,9 +86,13 @@ def render_publication(receipt, stage, seconds, operational, run_url, now):
         "target_changed": "⚠️ Publication Target Changed — Review Current State",
     }[stage]
     status = ("All four authoritative nameservers cryptographically verified" if stage == "full" else
+              "Hazel and Nick cryptographically verified; deSEC publication monitored in background" if stage == "cloudflare" else
+              "Hazel, Nick and deSEC NS1 cryptographically verified in a background sample; historical comparison only" if stage == "operational" and cloudflare_gate else
               "Observation no longer applies to the current issue" if stage == "superseded" else
               "Current provider API state differs from the original receipt; current publication is unverified" if stage == "target_changed" else
-              "Hazel, Nick and deSEC NS1 cryptographically verified; full convergence pending" if operational else
+              ("Hazel and Nick previously verified; full four-authority convergence pending" if cloudflare_gate else
+               "Hazel, Nick and deSEC NS1 cryptographically verified; full convergence pending") if operational else
+              "Cloudflare authoritative DNSSEC verification pending" if cloudflare_gate else
               "Operational authoritative publication pending")
     maximum = 15 if number == 32 else 30
     lines = [
@@ -99,8 +105,12 @@ def render_publication(receipt, stage, seconds, operational, run_url, now):
         f"Elapsed: {seconds:.3f} seconds from issue event",
         f"Both API readbacks verified at {op['api_verified_seconds']:.3f} seconds from issue event",
     ]
+    if stage == "cloudflare":
+        lines.append("Cloudflare foreground performance: " + (
+            "Within 10 seconds" if seconds <= 10 else "Exceeded 10 seconds") +
+            " (deSEC authoritative convergence not implied)")
     if stage == "operational":
-        lines.append("Performance: " + (
+        lines.append(("Historical three-authority timing: " if cloudflare_gate else "Performance: ") + (
             "10-second objective met" if seconds <= 10 else
             f"Within {maximum}-second interim limit" if seconds <= maximum else
             f"Exceeded {maximum}-second interim limit"))

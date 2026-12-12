@@ -1,14 +1,21 @@
 """Read-only publication timing and bounded delay notifications."""
 
 from time import monotonic, sleep
+from typing import NamedTuple
 
 
-def watch(probe, still_current, report, *, elapsed, clock=monotonic, wait=sleep, target_status=None, fast_until=None):
+class BackgroundSample(NamedTuple):
+    full: bool
+    legacy_operational: bool
+
+
+def watch(probe, still_current, report, *, elapsed, clock=monotonic, wait=sleep, target_status=None, fast_until=None, foreground_stage="operational"):
     """Observe up to the 300-second issue-event deadline and emit each stage once."""
     start = clock()
     warned = False
     pending = False
     operational = False
+    legacy_observed = False
 
     def age():
         return max(0, elapsed + clock() - start)
@@ -24,12 +31,17 @@ def watch(probe, still_current, report, *, elapsed, clock=monotonic, wait=sleep,
                 report("superseded", age(), operational)
                 return "superseded"
             operational = True
-            report("operational", observed_at, operational)
-        full = operational and probe(full=True)
+            report(foreground_stage, observed_at, operational)
+        sample = operational and probe(full=True)
+        full = sample.full if isinstance(sample, BackgroundSample) else sample
         current_age = age()
         if not still_current():
             report("superseded", current_age, operational)
             return "superseded"
+        if (isinstance(sample, BackgroundSample) and sample.legacy_operational
+                and not legacy_observed):
+            legacy_observed = True
+            report("operational", current_age, operational)
         if full:
             report("full", current_age, operational)
             return "full"
