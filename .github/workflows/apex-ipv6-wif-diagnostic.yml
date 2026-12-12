@@ -9,114 +9,69 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 3
     permissions:
+      contents: read
       id-token: write
-    env:
-      PROVIDER: projects/796339105798/locations/global/workloadIdentityPools/sam-apex-witness/providers/github-witness
-      INVOKER: sam-apex-witness-invoker@backup-proxy-483015.iam.gserviceaccount.com
-      WITNESS: https://sam-apex-ipv6-witness-796339105798.us-central1.run.app
     steps:
-      - name: Measure short-lived federation and IPv6 witness
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            ops/apex-aaaa/ipv6_witness.py
+            ops/apex-aaaa/witness_evidence.py
+          sparse-checkout-cone-mode: false
+      - name: Qualify the actual controller witness transport and admission helper
         shell: bash
         run: |
-          python3 - <<'PY'
+          PYTHONPATH=ops/apex-aaaa python3 -B - <<'PY'
           import json
-          import os
+          import socket
           import time
           import urllib.error
-          import urllib.parse
-          import urllib.request
+          import ipv6_witness as w
+          from witness_evidence import corroborates
 
-          provider = os.environ["PROVIDER"]
-          audience = "https://iam.googleapis.com/" + provider
-          service = os.environ["WITNESS"]
-
-          class NoRedirect(urllib.request.HTTPRedirectHandler):
-              def redirect_request(self, req, fp, code, msg, headers, newurl):
-                  return None
-
-          opener = urllib.request.build_opener(NoRedirect())
-
-          def request_json(endpoint, *, body=None, token=None, timeout=12):
-              headers = {"Accept": "application/json"}
-              if token is not None:
-                  headers["Authorization"] = "Bearer " + token
-              if body is not None:
-                  headers["Content-Type"] = "application/json"
-              req = urllib.request.Request(endpoint, data=None if body is None else json.dumps(body).encode(),
-                                           headers=headers, method="GET" if body is None else "POST")
-              start = time.perf_counter()
+          def request():
+              began = time.monotonic()
               try:
-                  with opener.open(req, timeout=timeout) as reply:
-                      return reply.status, json.load(reply), time.perf_counter() - start
-              except urllib.error.HTTPError as exc:
-                  return exc.code, {}, time.perf_counter() - start
+                  response = w.fetch()
+              except Exception as exc:
+                  # Never expose a URL, JWT, response body or authorization header.
+                  print(json.dumps({"request_error":type(exc).__name__,
+                                    "http":getattr(exc, "code", None)}), flush=True)
+                  raise
+              print(json.dumps({"auth_plus_probe_seconds":round(time.monotonic()-began,6),
+                                "instance":response.get("instance"),
+                                "server_ms":response.get("server_ms"),
+                                "curl_count":len(response.get("results", [])),
+                                "all_passed":response.get("passed")}), flush=True)
+              return response
 
-          def github_oidc(aud):
-              url = os.environ["ACTIONS_ID_TOKEN_REQUEST_URL"]
-              join = "&" if "?" in url else "?"
-              status, payload, secs = request_json(
-                  url + join + urllib.parse.urlencode({"audience": aud}),
-                  token=os.environ["ACTIONS_ID_TOKEN_REQUEST_TOKEN"])
-              if status != 200 or not payload.get("value"):
-                  raise RuntimeError("GitHub OIDC token request failed: HTTP " + str(status))
-              return payload["value"], secs
-
-          def exchange(jwt):
-              return request_json("https://sts.googleapis.com/v1/token", body={
-                  "audience": "//iam.googleapis.com/" + provider,
-                  "grantType": "urn:ietf:params:oauth:grant-type:token-exchange",
-                  "requestedTokenType": "urn:ietf:params:oauth:token-type:access_token",
-                  "scope": "https://www.googleapis.com/auth/cloud-platform",
-                  "subjectTokenType": "urn:ietf:params:oauth:token-type:jwt",
-                  "subjectToken": jwt,
-              })
-
-          def log(stage, status, secs, **fields):
-              print(json.dumps(dict(stage=stage, status=status, seconds=round(secs, 6), **fields), sort_keys=True), flush=True)
-
-          jwt, oidc = github_oidc(audience)
-          log("github_oidc", 200, oidc)
-          status, data, sts = exchange(jwt)
-          log("sts", status, sts)
-          assert status == 200 and data.get("access_token"), "STS exchange failed"
-          del jwt
-          sts_token = data["access_token"]
-          del data
-          target = urllib.parse.quote(os.environ["INVOKER"], safe="@.")
-          status, data, mint = request_json(
-              "https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/" + target + ":generateIdToken",
-              token=sts_token, body={"audience": service, "includeEmail": True})
-          log("generate_id_token", status, mint)
-          assert status == 200 and data.get("token"), "audience-specific ID token mint failed"
-          id_token = data["token"]
-          del data, sts_token
-          print(json.dumps({"auth_seconds": round(oidc+sts+mint, 6)}), flush=True)
-          for number in range(1, 4):
-              status, response, secs = request_json(service + "/probe", token=id_token, timeout=20)
-              results = response.get("results", [])
-              managed = [r for r in results if r.get("label") in ("cloudflare", "bunny")]
-              log("witness", status, secs, round=number, instance=response.get("instance"),
-                  age_ms=response.get("age_ms"), server_ms=response.get("server_ms"),
-                  result_count=len(results), all_passed=response.get("passed"),
-                  managed=[{"label": r.get("label"), "ip": r.get("ip"), "passed": r.get("passed"),
-                            "curl_ms": r.get("curl_ms")} for r in managed])
-              assert status == 200 and response.get("passed") is True and len(results) >= 4
-              assert {r.get("label") for r in managed} == {"cloudflare", "bunny"}
-              assert all(r.get("passed") is True and r.get("tls") is True and r.get("peer") is True
-                         and r.get("curl_exit") == 0 for r in results)
-              assert all(r.get("http") == 301
-                         and r.get("location") == "https://www.sevenangelsmassage.com/"
-                         for r in managed)
-              if number == 1:
-                  print(json.dumps({"auth_plus_first_request_seconds": round(oidc+sts+mint+secs, 6)}), flush=True)
-          del id_token
-          status, _, secs = request_json(service + "/probe")
-          log("anonymous_denial", status, secs)
-          assert status in (401, 403), "Anonymous request unexpectedly permitted"
-          jwt, _ = github_oidc("urn:sam:unapproved-diagnostic-audience")
-          status, _, secs = exchange(jwt)
-          del jwt
-          log("wrong_audience_denial", status, secs)
-          assert status in (400, 401, 403), "Wrong audience unexpectedly accepted"
-          print("KEYLESS_WITNESS_DIAGNOSTIC_PASS", flush=True)
+          witness = w.ParallelWitness(request=request)
+          assert witness._ready.wait(w.BUDGET), "witness deadline exceeded"
+          response = witness._response
+          assert response and response.get("passed") is True, "witness request failed"
+          cf = next(s["values"] for s in response["discovery"] if s["label"]=="cloudflare")
+          bunny = next(s["values"] for s in response["discovery"] if s["label"]=="bunny")
+          assert witness.matches("cloudflare", cf) and witness.matches("bunny", bunny)
+          assert not witness.matches("cloudflare", cf + ["2001:4860:4860::8888"])
+          assert witness.validate_cloudflare(cf, lambda _: False,
+                                              no_route=lambda _: False) == "AAAA_HTTPS_HOLD"
+          route = {ip:w.no_local_ipv6_route(ip) for ip in cf}
+          if all(route.values()):
+              assert witness.validate_cloudflare(cf, lambda _: False) is None
+              actual = "native curl accepted only on confirmed absent local route"
+          else:
+              actual = "local route present; no absent-route claim"
+          print(json.dumps({"kernel_no_route":route,"route_gate":actual,
+                            "witness_cloudflare":cf,"witness_bunny":bunny}), flush=True)
+          try:
+              local = sorted({row[4][0] for row in
+                              socket.getaddrinfo("www.sevenangelsmassage.com", 443,
+                                                 socket.AF_INET6, socket.SOCK_STREAM)})
+              print(json.dumps({"runner_recursive_cloudflare":local,
+                                "sets_match":corroborates("cloudflare",local,response),
+                                "note":"recursive observation only, not trusted DNS quorum"}),flush=True)
+          except OSError:
+              print("Runner recursive observation unavailable; not controller admission.",flush=True)
+          print("CONTROLLER_WITNESS_TRANSPORT_PASS",flush=True)
           PY
