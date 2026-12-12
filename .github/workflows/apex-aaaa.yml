@@ -1,6 +1,10 @@
 name: deSEC apex AAAA controller
 run-name: >-
-  ${{ github.event_name == 'issues' && format('Apex switch #{0}', github.event.issue.number) || 'Apex DNS reconciliation' }}
+  ${{ github.event_name == 'issues' &&
+      format('Apex switch #{0} {1} {2}', github.event.issue.number,
+             github.event.action == 'closed' && 'STOP' || 'START',
+             github.event.issue.closed_at || github.event.issue.updated_at) ||
+      'Apex DNS reconciliation' }}
 
 on:
   push:
@@ -47,19 +51,27 @@ permissions:
   contents: read
   issues: read
 
+env:
+  APEX_DISTRIBUTED_STOP_PRIORITY: ${{ vars.APEX_DISTRIBUTED_STOP_PRIORITY }}
+  APEX_ORDINARY_DURABLE_STATE: ${{ vars.APEX_ORDINARY_DURABLE_STATE }}
+
 jobs:
   controller:
     if: >-
       github.repository == 'Seven-Angels-Massage/sevenangelsmassage' &&
       github.event.repository.private == false &&
-      !(github.event_name == 'workflow_dispatch' && inputs.bunny_watch) &&
+      !(github.event_name == 'workflow_dispatch' && (inputs.bunny_watch || inputs.dual_preview)) &&
       github.event_name != 'issues' &&
-      (github.event_name == 'push' || vars.APEX_AAAA_PAUSED != 'true' || (github.event_name == 'workflow_dispatch' && inputs.dual_preview))
+      (github.event_name == 'push' || vars.APEX_AAAA_PAUSED != 'true')
     permissions:
-      contents: read
+      # Dedicated keyless ordinary state branch; required only for opt-in durable mode.
+      contents: write
       issues: read
       # Retain only two sanitized notification-state artifacts after upload.
       actions: write
+      # Candidate only: the witness opt-in is disabled until a separately
+      # authorized main-workflow federation policy is installed.
+      id-token: write
     concurrency:
       group: sevenangelsmassage-desec-apex-aaaa
       cancel-in-progress: false
@@ -97,6 +109,7 @@ jobs:
         id: ordinary_prepare
         if: >-
           github.ref == 'refs/heads/main' &&
+          vars.APEX_ORDINARY_DURABLE_STATE != 'true' &&
           (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.external_scheduler && !inputs.dual_preview)) &&
           steps.switch_gate.outputs.allowed == 'true' &&
           vars.APEX_AAAA_DUAL_MODE == 'enabled' && vars.APEX_A_BACKUP_MODE == 'enabled' &&
@@ -129,7 +142,7 @@ jobs:
         timeout-minutes: 2
         env: *ordinary_env
         run: python -u ops/apex-aaaa/ordinary_apex.py apply
-      - name: Observe or apply the AAAA decision
+      - name: Observe or apply the apex decision
         id: dns
         if: >-
           github.event_name != 'push' &&
@@ -139,6 +152,16 @@ jobs:
         env:
           PYTHONUNBUFFERED: "1"
           DNS_STATE_PATH: ${{ runner.temp }}/apex-aaaa-reconcile/state.json
+          IPV4_STATE_PATH: ${{ runner.temp }}/apex-ipv4-backup/state.json
+          DESEC_APEX_ATOMIC_ENABLED: ${{ vars.DESEC_APEX_ATOMIC_ENABLED }}
+          DESEC_APEX_ATOMIC_ROUTINE_ENABLED: ${{ vars.DESEC_APEX_ATOMIC_ROUTINE_ENABLED }}
+          APEX_IPV6_WITNESS_ENABLED: ${{ github.ref == 'refs/heads/main' && github.event_name != 'push' && !inputs.dual_preview && vars.APEX_IPV6_WITNESS_ENABLED == 'true' }}
+          DESEC_APEX_BULK_TOKEN: ${{ github.ref == 'refs/heads/main' && vars.DESEC_APEX_ATOMIC_ROUTINE_ENABLED == 'true' && !inputs.dual_preview && secrets.DESEC_APEX_BULK_TOKEN || '' }}
+          DESEC_APEX_A_TOKEN: ${{ github.ref == 'refs/heads/main' && vars.DESEC_APEX_ATOMIC_ROUTINE_ENABLED == 'true' && !inputs.dual_preview && secrets.DESEC_APEX_A_TOKEN || '' }}
+          GOOGLE_CHAT_WEBHOOK_URL: ${{ github.ref == 'refs/heads/main' && vars.DESEC_APEX_ATOMIC_ROUTINE_ENABLED == 'true' && !inputs.dual_preview && secrets.GOOGLE_CHAT_APEX_AAAA_WEBHOOK || '' }}
+          # Durable preparation runs inside the joined controller, retaining its original admission conditions.
+          ORDINARY_PREPARATION_ALLOWED: ${{ github.ref == 'refs/heads/main' && vars.APEX_ORDINARY_DURABLE_STATE == 'true' && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && !inputs.dual_preview && (inputs.external_scheduler || inputs.apply))) && steps.switch_gate.outputs.allowed == 'true' && vars.APEX_AAAA_DUAL_MODE == 'enabled' && vars.APEX_A_BACKUP_MODE == 'enabled' && vars.EXCLUSIVE_APEX_AAAA_OWNER == 'true' && vars.EXCLUSIVE_APEX_A_OWNER == 'true' && vars.DESEC_APEX_ATOMIC_ROUTINE_ENABLED == 'true' && vars.APEX_AAAA_MODE == 'apply' }}
+          ORDINARY_PREPARATION_SAFE: ${{ vars.APEX_ORDINARY_DURABLE_STATE != 'true' && ((github.event_name == 'workflow_dispatch' && !inputs.external_scheduler) || (steps.ordinary_prepare.outcome == 'success' && (steps.ordinary_prepare.outputs.active != 'true' || steps.ordinary_apply.outcome == 'success'))) }}
           GITHUB_TOKEN: ${{ github.token }}
           DESEC_APEX_AAAA_TOKEN: ${{ github.ref == 'refs/heads/main' && secrets.DESEC_APEX_AAAA_TOKEN || '' }}
           EXCLUSIVE_APEX_AAAA_OWNER: ${{ vars.EXCLUSIVE_APEX_AAAA_OWNER }}
@@ -158,11 +181,19 @@ jobs:
             controller="ops/apex-aaaa/dual_controller.py"
           fi
           if [[ "$APPLY_REQUESTED" == "true" ]]; then
+            if [[ "$APEX_ORDINARY_DURABLE_STATE" == "true" && ( "$ORDINARY_PREPARATION_ALLOWED" != "true" || "$DESEC_APEX_ATOMIC_ROUTINE_ENABLED" != "true" ) ]]; then
+              echo "Durable ordinary inventory or atomic routine prerequisites unavailable."
+              exit 1
+            fi
             if [[ "$GITHUB_REF" != "refs/heads/main" ]]; then
               echo "Live writes are restricted to the main branch."
               exit 1
             fi
-            python "$controller" --apply --result-file "$result_file"
+            if [[ "$DESEC_APEX_ATOMIC_ROUTINE_ENABLED" == "true" ]]; then
+              python -u ops/apex-aaaa/routine_atomic.py --aaaa-result-file "$result_file" --a-result-file "$RUNNER_TEMP/apex-a-result.json"
+            else
+              python "$controller" --apply --result-file "$result_file"
+            fi
           else
             python "$controller" --result-file "$result_file"
           fi
@@ -253,8 +284,27 @@ jobs:
           EXCLUSIVE_APEX_A_OWNER: ${{ vars.EXCLUSIVE_APEX_A_OWNER }}
           APEX_A_BACKUP_MODE: ${{ vars.APEX_A_BACKUP_MODE }}
           IPV4_STATE_PATH: ${{ runner.temp }}/apex-ipv4-backup/state.json
+          DESEC_APEX_ATOMIC_ROUTINE_ENABLED: ${{ vars.DESEC_APEX_ATOMIC_ROUTINE_ENABLED }}
+          ATOMIC_ROUTINE_OUTCOME: ${{ steps.dns.outcome }}
+          ATOMIC_PERSIST_IPV4: ${{ steps.dns.outputs.persist_ipv4 }}
+          ATOMIC_PERSIST_IPV4_OWNERSHIP: ${{ steps.dns.outputs.persist_ipv4_ownership }}
         shell: bash
         run: |
+          if [[ "$DESEC_APEX_ATOMIC_ROUTINE_ENABLED" == "true" ]]; then
+            # Report and persist the combined controller's A result; never write twice.
+            if [[ "$ATOMIC_PERSIST_IPV4" == "true" ]]; then
+              echo 'persist_ipv4=true' >> "$GITHUB_OUTPUT"
+              if [[ "$ATOMIC_PERSIST_IPV4_OWNERSHIP" == "true" ]]; then
+                echo 'persist_ipv4_ownership=true' >> "$GITHUB_OUTPUT"
+              fi
+            fi
+            [[ "$ATOMIC_ROUTINE_OUTCOME" == "success" && -f "$RUNNER_TEMP/apex-a-result.json" ]]
+            exit $?
+          fi
+          if [[ "$APEX_ORDINARY_DURABLE_STATE" == "true" ]]; then
+            echo "Durable mode prohibits split IPv4 writer."
+            exit 1
+          fi
           args=(--apply --result-file "$RUNNER_TEMP/apex-a-result.json")
           python -u ops/apex-aaaa/apex_ipv4.py "${args[@]}"
       - name: Save verified IPv4 backup checkpoint
@@ -412,12 +462,42 @@ jobs:
           GOOGLE_CHAT_WEBHOOK_URL: ${{ secrets.GOOGLE_CHAT_APEX_AAAA_WEBHOOK }}
         uses: ./ops/apex-aaaa/bunny-action
 
+  dual-preview:
+    name: Read-only apex dual-provider preview
+    # Observes credentials and public DNS only. Do not acquire the DNS writer
+    # group or let conflicting dispatch inputs turn a preview into a writer.
+    if: >-
+      github.repository == 'Seven-Angels-Massage/sevenangelsmassage' &&
+      github.event.repository.private == false &&
+      github.event_name == 'workflow_dispatch' && inputs.dual_preview
+    permissions:
+      contents: read
+      issues: read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+          sparse-checkout: ops/apex-aaaa
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.12"
+      - run: python -m pip install --disable-pip-version-check --no-input -r ops/apex-aaaa/requirements.txt
+      - name: Observe dual-provider credentials and DNS
+        env:
+          PYTHONUNBUFFERED: "1"
+          GITHUB_TOKEN: ${{ github.token }}
+          CLOUDFLARE_APEX_AAAA_TOKEN: ${{ github.ref == 'refs/heads/main' && secrets.CLOUDFLARE_APEX_AAAA_TOKEN || '' }}
+          DESEC_APEX_AAAA_TOKEN: ${{ github.ref == 'refs/heads/main' && secrets.DESEC_APEX_AAAA_TOKEN || '' }}
+        run: python -u ops/apex-aaaa/dual_controller.py --result-file "$RUNNER_TEMP/apex-aaaa-result.json"
+
   bunny-watch:
     name: Reconcile Bunny apex addresses in Cloudflare
     if: >-
       github.repository == 'Seven-Angels-Massage/sevenangelsmassage' &&
       github.ref == 'refs/heads/main' &&
-      (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.bunny_watch))
+      (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && !inputs.dual_preview && inputs.bunny_watch))
     permissions:
       contents: read
       issues: read
@@ -458,15 +538,20 @@ jobs:
       github.ref == 'refs/heads/main' && github.event_name == 'issues' &&
       contains(fromJSON('[4,25,32]'), github.event.issue.number)
     permissions:
-      contents: read
+      # Opt-in durable ordinary inventory writes are restricted in code to the state branch.
+      contents: write
       issues: read
       actions: read
+      # Only managed START uses the witness environment below; no calls on STOP/ordinary.
+      id-token: write
     concurrency:
       group: sevenangelsmassage-desec-apex-aaaa
       cancel-in-progress: false
       queue: max
     runs-on: ubuntu-24.04
     timeout-minutes: 5
+    outputs:
+      publication-artifact-id: ${{ steps.publication_target.outputs.artifact-id }}
     steps:
       - name: Check switch configuration
         env:
@@ -493,7 +578,7 @@ jobs:
         run: python -m pip install --disable-pip-version-check --no-input -r ops/apex-aaaa/requirements.txt
       - name: Prepare ordinary apex recovery journal for STOP
         id: prepare
-        if: github.event.issue.number == 32 && github.event.action == 'closed'
+        if: vars.APEX_ORDINARY_DURABLE_STATE != 'true' && github.event.issue.number == 32 && github.event.action == 'closed'
         env:
           GITHUB_TOKEN: ${{ github.token }}
           CLOUDFLARE_APEX_AAAA_TOKEN: ${{ secrets.CLOUDFLARE_APEX_AAAA_TOKEN }}
@@ -520,11 +605,103 @@ jobs:
           DESEC_APEX_AAAA_TOKEN: ${{ secrets.DESEC_APEX_AAAA_TOKEN }}
           ORDINARY_STATE_PATH: ${{ runner.temp }}/ordinary-apex-switch/state.json
           APEX_SWITCH_TARGET_PATH: ${{ runner.temp }}/apex-switch-target.json
+          APEX_IPV6_WITNESS_ENABLED: ${{ vars.APEX_IPV6_WITNESS_ENABLED == 'true' && github.event.action != 'closed' && contains(fromJSON('[4,25]'), github.event.issue.number) }}
+          DESEC_APEX_ATOMIC_ENABLED: ${{ vars.DESEC_APEX_ATOMIC_ENABLED }}
+          DESEC_APEX_BULK_TOKEN: ${{ secrets.DESEC_APEX_BULK_TOKEN }}
         run: python -u ops/apex-aaaa/apex_switch.py apply
-      - name: Check authoritative A and AAAA publication
+      - name: Save verified apex switch targets
+        id: publication_target
         if: steps.apply.outputs.applied == 'true'
-        continue-on-error: true
-        timeout-minutes: 1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: apex-switch-publication-target-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/apex-switch-target.json
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 1
+
+  publication-early:
+    name: Start apex DNSSEC observer in parallel
+    if: >-
+      github.repository == 'Seven-Angels-Massage/sevenangelsmassage' &&
+      github.ref == 'refs/heads/main' && github.event_name == 'issues' &&
+      contains(fromJSON('[4,25,32]'), github.event.issue.number) &&
+      github.run_attempt == 1
+    outputs:
+      receipt-ready: ${{ steps.handoff.outputs.receipt_ready }}
+    permissions:
+      contents: read
+      actions: read
+      issues: read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 9
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+          sparse-checkout: ops/apex-aaaa
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: ops/apex-aaaa/requirements.txt
+      - run: python -m pip install --disable-pip-version-check --no-input -r ops/apex-aaaa/requirements.txt
+      - name: Wait briefly for this run's verified API receipt
+        id: handoff
         env:
-          APEX_SWITCH_TARGET_PATH: ${{ runner.temp }}/apex-switch-target.json
-        run: python -u ops/apex-aaaa/apex_switch.py audit
+          APEX_SWITCH_TARGET_PATH: ${{ runner.temp }}/apex-switch-publication/apex-switch-target.json
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python -u ops/apex-aaaa/apex_switch.py wait-publication-receipt
+      - name: Monitor authoritative publication and notify on delays
+        if: steps.handoff.outputs.receipt_ready == 'true'
+        timeout-minutes: 6
+        env:
+          APEX_SWITCH_TARGET_PATH: ${{ runner.temp }}/apex-switch-publication/apex-switch-target.json
+          GITHUB_TOKEN: ${{ github.token }}
+          CLOUDFLARE_APEX_AAAA_TOKEN: ${{ secrets.CLOUDFLARE_APEX_AAAA_TOKEN }}
+          DESEC_APEX_A_TOKEN: ${{ secrets.DESEC_APEX_A_TOKEN }}
+          DESEC_APEX_AAAA_TOKEN: ${{ secrets.DESEC_APEX_AAAA_TOKEN }}
+          APEX_PUBLICATION_CHAT_ENABLED: ${{ vars.APEX_PUBLICATION_CHAT_ENABLED }}
+          GOOGLE_CHAT_WEBHOOK_URL: ${{ vars.APEX_PUBLICATION_CHAT_ENABLED == 'true' && github.run_attempt == 1 && secrets.GOOGLE_CHAT_APEX_AAAA_WEBHOOK || '' }}
+        run: python -u ops/apex-aaaa/apex_switch.py monitor
+
+  publication:
+    name: Verify apex DNSSEC publication
+    needs: [switch, publication-early]
+    if: >-
+      !cancelled() && needs.switch.result == 'success' &&
+      needs.switch.outputs.publication-artifact-id != '' &&
+      (needs.publication-early.result != 'success' || needs.publication-early.outputs.receipt-ready != 'true')
+    permissions:
+      contents: read
+      actions: read
+      issues: read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+          sparse-checkout: ops/apex-aaaa
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: ops/apex-aaaa/requirements.txt
+      - run: python -m pip install --disable-pip-version-check --no-input -r ops/apex-aaaa/requirements.txt
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          artifact-ids: ${{ needs.switch.outputs.publication-artifact-id }}
+          path: ${{ runner.temp }}/apex-switch-publication
+          merge-multiple: true
+      - name: Monitor authoritative publication and notify on delays
+        timeout-minutes: 6
+        env:
+          APEX_SWITCH_TARGET_PATH: ${{ runner.temp }}/apex-switch-publication/apex-switch-target.json
+          GITHUB_TOKEN: ${{ github.token }}
+          CLOUDFLARE_APEX_AAAA_TOKEN: ${{ secrets.CLOUDFLARE_APEX_AAAA_TOKEN }}
+          DESEC_APEX_A_TOKEN: ${{ secrets.DESEC_APEX_A_TOKEN }}
+          DESEC_APEX_AAAA_TOKEN: ${{ secrets.DESEC_APEX_AAAA_TOKEN }}
+          APEX_PUBLICATION_CHAT_ENABLED: ${{ vars.APEX_PUBLICATION_CHAT_ENABLED == 'true' && needs.publication-early.outputs.receipt-ready != 'true' }}
+          GOOGLE_CHAT_WEBHOOK_URL: ${{ vars.APEX_PUBLICATION_CHAT_ENABLED == 'true' && needs.publication-early.outputs.receipt-ready != 'true' && github.run_attempt == 1 && secrets.GOOGLE_CHAT_APEX_AAAA_WEBHOOK || '' }}
+        run: python -u ops/apex-aaaa/apex_switch.py monitor

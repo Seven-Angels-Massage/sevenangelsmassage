@@ -1,22 +1,37 @@
 """Apply an explicit apex issue switch before checking DNS publication."""
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
+from copy import deepcopy
 from dataclasses import dataclass
 import json
 import os
 from pathlib import Path
-from time import monotonic
+from time import monotonic, sleep
+
+import requests
 
 import apex_ipv4 as ipv4
+from apex_priority import ISSUES, guard_mutation, issue_runs, read_event, run_issue, writer_settled
+import apex_publication as publication
 import bunny_cloudflare
 import bunny_watch
 import chat_notify as chat
 import controller as dns
 import dual_controller as cloudflare
 import ordinary_apex as ordinary
+import ordinary_state
+import managed_discovery
+import ipv6_witness
+from desec_atomic import prepare_atomic, BULK_URL
+from desec_bulk_transport import BulkTransport, BulkAPIError
+from publication_watch import watch
+from publication_handoff import Handoff
 import reconcile_state as ipv6
+from provider_settlement import readback_matches
+from switch_atomic_adapter import AtomicUpdateError, apply_verified_switch
+from switch_receipt import make_receipt, validate_receipt, render_publication
 
 
-ISSUES = {4: dns.MAINTENANCE_ISSUE_ID, 25: bunny_cloudflare.ISSUE_ID, 32: ordinary.ISSUE_ID}
 MANAGED = {
     4: {"A": cloudflare.MANAGED_A_COMMENT, "AAAA": cloudflare.MANAGED_AAAA_COMMENT},
     25: bunny_cloudflare.COMMENTS,
@@ -77,33 +92,61 @@ def plan_switch(number, state, rows, snapshots, *, journal=None, desired=None, h
         if kind == "A" and ordinary.NETLIFY_ADDRESS not in current:
             raise dns.ControllerError("The protected Netlify record is missing from deSEC")
         changes = {ip for ip in selected if ip in target and target[ip]["type"] == kind}
-        values = current - owned if state.state == "closed" else current | changes
+        if state.state == "closed":
+            values = current - owned
+        elif number == ordinary.ISSUE_NUMBER:
+            # Retired ordinary addresses are verified prior ownership; never
+            # remove a currently live address belonging to another group.
+            retired = set(history) - target.keys() - {ordinary.NETLIFY_ADDRESS}
+            values = (current - retired) | changes
+        else:
+            values = current | changes
         targets[kind] = VALIDATE[kind](sorted(values))
         # Keep unrelated Cloudflare records and respect the signed apex set limits.
         VALIDATE[kind](sorted(ip for ip, row in target.items() if row["type"] == kind))
     return Plan(batch, target, targets)
 
 
-def apply_once(cf, clients, before, snapshots, plan, read_control, expected):
+def apply_once(cf, clients, before, snapshots, plan, read_control, expected, *, bulk_token=None,
+               wait=sleep, parallel_ordinary=False, bulk_transport=None):
     """Recheck all preconditions, then submit each destination once."""
+    def check_pending_intent():
+        # Exceptional uncertainty only; no additional healthy-path API calls.
+        current = read_control()
+        if not dns.same_issue_revision(current, expected):
+            raise dns.ControllerError("Switch superseded; abandon obsolete settlement retry")
+        guard_mutation()
+
     with ThreadPoolExecutor(max_workers=4) as pool:
-        revisions = {kind: pool.submit(api.snapshot) for kind, api in clients.items()}
+        # Atomic switches use the single combined apex collection read;
+        # legacy paths retain their existing scoped readers.
+        combined = pool.submit(bulk_transport.snapshot_pair) if bulk_transport else None
+        revisions = {} if combined else {kind: pool.submit(api.snapshot) for kind, api in clients.items()}
         cf_revision = pool.submit(ordinary.inventory, cf)
         control = pool.submit(read_control)
-        if (control.result() != expected or cf_revision.result() != before
+        if (not dns.same_issue_revision(control.result(), expected) or cf_revision.result() != before
+                or (combined is not None and combined.result() != snapshots)
                 or any(job.result() != snapshots[kind] for kind, job in revisions.items())):
             raise dns.ControllerError("Apex records or the issue changed before the switch write")
 
         def apply_cloudflare():
+            uncertain = False
             if any(plan.cloudflare_batch.values()):
                 try:
                     cf.request("POST", payload=plan.cloudflare_batch)
                 except cloudflare.CFError as exc:
                     if not exc.uncertain:
                         raise
-            after = {ip: row for ip, (_, row) in ordinary.inventory(cf).items()}
-            if after != plan.cloudflare_target:
-                raise dns.ControllerError("Cloudflare API state differs from the switch target")
+                    uncertain = True
+            def read_cloudflare():
+                return {ip: row for ip, (_, row) in ordinary.inventory(cf).items()}
+
+            if not readback_matches(read_cloudflare, lambda rows: rows == plan.cloudflare_target,
+                                    uncertain=uncertain, read_error=dns.ControllerError, wait=wait,
+                                    before_retry=check_pending_intent):
+                detail = ("Cloudflare write settlement remains unknown" if uncertain else
+                          "Cloudflare API state differs from the switch target")
+                raise dns.ControllerError(detail)
 
         def apply_desec(kind, api):
             target = plan.desec_targets[kind]
@@ -114,13 +157,52 @@ def apply_once(cf, clients, before, snapshots, plan, read_control, expected):
             item = {"subname": "", "type": kind, "records": list(target)}
             if target:
                 item["ttl"] = TTL
+            uncertain = False
             try:
                 api.request("PATCH", dns.API_BULK, [item])
             except dns.ApiError as exc:
                 if not exc.uncertain:
                     raise
-            if not dns.matches(api.snapshot(), target, TTL):
-                raise dns.ControllerError("deSEC API state differs from the switch target")
+                uncertain = True
+            if not readback_matches(api.snapshot, lambda current: dns.matches(current, target, TTL),
+                                    uncertain=uncertain, read_error=dns.ControllerError, wait=wait,
+                                    before_retry=check_pending_intent):
+                detail = ("deSEC write settlement remains unknown" if uncertain else
+                          "deSEC API state differs from the switch target")
+                raise dns.ControllerError(detail)
+
+        if parallel_ordinary:
+            if bulk_token is None:
+                raise dns.ControllerError("Parallel ordinary switching requires atomic bulk credentials")
+            with (nullcontext(None) if bulk_transport else requests.Session()) as session:
+                transport = bulk_transport or BulkTransport(bulk_token, session, requests.RequestException)
+                # Prepare both family payloads and validate all snapshots before
+                # dispatching either independent provider transaction.
+                commit = prepare_atomic(
+                    request=transport.request, bulk_url=BULK_URL,
+                    readers={kind: client.snapshot for kind, client in clients.items()},
+                    read_pair=transport.snapshot_pair if bulk_transport else None,
+                    initial=snapshots, targets=plan.desec_targets, ttl=TTL,
+                    api_error=BulkAPIError, guard=lambda: dns.same_issue_revision(read_control(), expected),
+                    read_error=dns.ControllerError, wait=wait, settlement_guard=check_pending_intent)
+                final_cf = pool.submit(ordinary.inventory, cf)
+                final_control = pool.submit(read_control)
+                if not dns.same_issue_revision(final_control.result(), expected) or final_cf.result() != before:
+                    raise dns.ControllerError("Ordinary source or control changed before parallel writes")
+                writes = {"Cloudflare": pool.submit(apply_cloudflare),
+                          "deSEC": pool.submit(commit)}
+                outcomes = {}
+                for provider, job in writes.items():
+                    try:
+                        job.result()
+                        status = "API verified"
+                    except (AtomicUpdateError, dns.ControllerError) as exc:
+                        status = f"Unconfirmed ({exc})"
+                    if provider == "Cloudflare":
+                        outcomes[provider] = status
+                    else:
+                        outcomes.update({"deSEC A": status, "deSEC AAAA": status})
+                return outcomes
 
         # Do not publish to deSEC if Cloudflare rejected the batch. Only
         # mirror the selected change after confirming the source API accepted it.
@@ -130,6 +212,22 @@ def apply_once(cf, clients, before, snapshots, plan, read_control, expected):
             return {"Cloudflare": f"Unconfirmed ({exc})",
                     "deSEC A": "Not attempted", "deSEC AAAA": "Not attempted"}
         outcomes = {"Cloudflare": "API verified"}
+        if bulk_token is not None:
+            try:
+                # Reuse the combined connection throughout the atomic switch.
+                with (nullcontext(None) if bulk_transport else requests.Session()) as session:
+                    apply_verified_switch(clients=clients, snapshots=snapshots, plan=plan,
+                                          inventory=lambda: ordinary.inventory(cf),
+                                          read_control=read_control, expected=expected,
+                                          token=bulk_token, session=session,
+                                          transport_error=requests.RequestException, ttl=TTL, wait=wait,
+                                          transport=bulk_transport)
+            except (AtomicUpdateError, dns.ControllerError) as exc:
+                outcomes.update({"deSEC A": f"Unconfirmed ({exc})",
+                                 "deSEC AAAA": f"Unconfirmed ({exc})"})
+            else:
+                outcomes.update({"deSEC A": "API verified", "deSEC AAAA": "API verified"})
+            return outcomes
         writes = {f"deSEC {kind}": pool.submit(apply_desec, kind, api)
                   for kind, api in clients.items()}
         for provider, job in writes.items():
@@ -139,6 +237,49 @@ def apply_once(cf, clients, before, snapshots, plan, read_control, expected):
             except dns.ControllerError as exc:
                 outcomes[provider] = f"Unconfirmed ({exc})"
         return outcomes
+
+
+def retry_switch(cf, clients, before, snapshots, plan, read_control, expected, *,
+                 replan, bulk_token, parallel_ordinary=False, attempts=3, wait=sleep,
+                 bulk_transport=None):
+    """Bounded retries of current intent, never replay a stale Cloudflare batch.
+
+    The workflow holds the shared writer lock until each actual request
+    returns or times out. A lost response is not proof of server cancellation.
+    Re-read both APIs and rebuild the plan; if already applied, no new write.
+    """
+    for attempt in range(attempts):
+        current = read_control()
+        if not dns.same_issue_revision(current, expected):
+            raise dns.ControllerError("Switch superseded; no further mutation")
+        try:
+            results = apply_once(cf, clients, before, snapshots, plan, read_control, expected,
+                                 bulk_token=bulk_token, parallel_ordinary=parallel_ordinary, wait=wait,
+                                 bulk_transport=bulk_transport)
+        except (dns.ControllerError, AtomicUpdateError) as exc:
+            if attempt == attempts - 1:
+                raise
+            results = {"APIs": f"Unconfirmed ({exc})"}
+        if all(status == "API verified" for status in results.values()):
+            return results, plan
+        # Don't hammer permanent authentication failures or rate limits.
+        if attempt == attempts - 1 or any(
+                any(code in status for code in ("HTTP 401", "HTTP 403", "HTTP 429", "HTTP_401", "HTTP_403", "HTTP_429"))
+                for status in results.values()):
+            return results, plan
+        print(f"API operation unconfirmed; re-read and reconcile (attempt {attempt + 2}/{attempts}).", flush=True)
+        current = read_control()
+        if not dns.same_issue_revision(current, expected):
+            raise dns.ControllerError("Switch superseded; no retry")
+        guard_mutation()
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            cf_read = pool.submit(ordinary.inventory, cf)
+            combined = pool.submit(bulk_transport.snapshot_pair) if bulk_transport else None
+            reads = {} if combined else {kind: pool.submit(api.snapshot) for kind, api in clients.items()}
+            before = cf_read.result()
+            snapshots = combined.result() if combined else {kind: job.result() for kind, job in reads.items()}
+        plan = replan(before, snapshots)
+    raise AssertionError("unreachable")
 
 
 def gh_credentials():
@@ -156,11 +297,51 @@ def bunny_state():
     return store.restore()[0] or bunny_watch.empty()
 
 
-def candidates(number, read_state):
+def candidates(number, *, token):
+    if number not in MANAGED:
+        raise dns.ControllerError("Unexpected managed START group")
+    witness = ipv6_witness.start_if_enabled()
     if number == 25:
-        return bunny_watch.start_candidates(bunny_state(), chat.utcnow())
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        results = {kind: pool.submit(read_state, kind) for kind in VALIDATE}
+        answers = bunny_watch.start_candidates(bunny_state(), chat.utcnow())
+        # A US witness cannot replace Bunny's location-sensitive Manila
+        # authoritative evidence or the established multi-region checks.
+        if witness and answers.get("AAAA") and witness.matches("bunny", answers["AAAA"]):
+            print("Bunny AAAA START: independent exact-set native curl corroborated", flush=True)
+        return answers
+    # Both family validators consume one complete live apex listing, and
+    # both have the identical www CNAME eligibility requirement. The two
+    # independent GETs overlap, using separate HTTP sessions.
+    with requests.Session() as apex_session, requests.Session() as source_session, ThreadPoolExecutor(max_workers=2) as pool:
+        api = cloudflare.Cloudflare(token, session=apex_session, read_attempts=1)
+        source_api = cloudflare.Cloudflare(token, session=source_session, read_attempts=1)
+        a_api = ipv4.CloudflareA(token, session=apex_session, read_attempts=1)
+        apex = pool.submit(api.list_name, dns.DOMAIN)
+        source = pool.submit(source_api.source_ready)
+        rows = apex.result()
+        v4 = a_api.apex_snapshot(rows=rows)
+        v6 = api.apex_snapshot(rows=rows)
+        if not (source.result() and v4.ready and v6.ready):
+            raise cloudflare.CFError("CF_CONFIG_GUARD")
+    # Share only this START's first nameserver discovery, not source answers
+    # or HTTPS results. Subsequent discovery retries and family observations
+    # stay independent. Do not cache discovery across events.
+    def discover_first():
+        diagnostics = {}
+        endpoints, trusted = dns.discover(diagnostics, include_desec=False)
+        return endpoints, trusted, diagnostics
+
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        bootstrap = pool.submit(discover_first)
+
+        def shared_discovery(diagnostics):
+            endpoints, trusted, observed = bootstrap.result()
+            diagnostics.update(deepcopy(observed))
+            return endpoints.copy(), trusted
+
+        results = {kind: pool.submit(cloudflare_source, kind, True,
+                                     initial_discovery=shared_discovery,
+                                     **({"witness": witness} if kind == "AAAA" and witness else {}))
+                   for kind in VALIDATE}
         answers = {}
         for kind, job in results.items():
             action, values, reason = job.result()
@@ -171,14 +352,32 @@ def candidates(number, read_state):
         return answers
 
 
-def cloudflare_source(kind, ready):
+def cloudflare_source(kind, ready, *, initial_discovery=None, witness=None):
     if not ready:
         return "hold", (), "Cloudflare www source configuration is unavailable"
     if kind == "A":
         state, _ = ipv4.Store(*gh_credentials()).restore()
-        return ipv4.observe(state or ipv4.empty(), chat.utcnow())[:3]
-    state, _ = ipv6.Store(*gh_credentials()).restore()
-    return cloudflare.observe_managed_source(state or ipv6.empty(), chat.utcnow(), {})
+        action, addresses, reason, rounds = ipv4.observe(
+            state or ipv4.empty(), chat.utcnow(), allow_closed_history=True, explicit_start=True,
+            initial_discovery=initial_discovery)
+        validation = ipv4.validate_ipv4_candidate if rounds == 1 else None
+    else:
+        state, _ = ipv6.Store(*gh_credentials()).restore()
+        diagnostics = {}
+        def validate(values):
+            return witness.validate_cloudflare(values, cloudflare.https_ok)
+        action, addresses, reason = cloudflare.observe_managed_source(
+            state or ipv6.empty(), chat.utcnow(), diagnostics, allow_closed_history=True, explicit_start=True,
+            initial_discovery=initial_discovery,
+            **({"validate_candidate": validate} if witness else {}))
+        validation = (validate if witness else cloudflare.validate_aaaa_candidate) if diagnostics.get("fast_path") else None
+    # An explicit START may restore previously known IPs that have since
+    # changed HTTPS behavior. The routine unchanged fast path is unaffected.
+    if action == "sync" and validation is not None:
+        error = validation(addresses)
+        if error:
+            return "hold", (), error
+    return action, addresses, reason
 
 
 def historical_addresses(number):
@@ -196,19 +395,6 @@ def historical_addresses(number):
                     history.update(saved["desec_managed"] or ())
         return history
     return set()
-
-
-def read_event():
-    event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text(encoding="utf-8"))
-    issue = event["issue"]
-    number = issue["number"]
-    action = event["action"]
-    if (action not in ("closed", "reopened") or ISSUES.get(number) != issue["id"]
-            or "pull_request" in issue):
-        raise dns.ControllerError("Unexpected apex switch event")
-    expected = "closed" if action == "closed" else "open"
-    event_time = chat.parsed_time(issue["closed_at"] if action == "closed" else issue["updated_at"])
-    return number, expected, issue["closed_at"], event_time
 
 
 def ordinary_journal(number, token, state, close_time, api, *, prepare):
@@ -237,32 +423,90 @@ def ordinary_journal(number, token, state, close_time, api, *, prepare):
     return saved
 
 
-def authoritative(targets, *, report=False):
-    names = (*dns.CF_NS, *dns.DESEC_NS)
-    endpoints, trusted = dns.discover()
-    if not trusted or any(not endpoints.get(name) for name in names):
-        return None
+def authoritative(targets, *, report=False, full=True):
+    names = (*dns.CF_NS, *(dns.DESEC_NS if full else dns.DESEC_NS[:1]))
+    with ThreadPoolExecutor(max_workers=1) as anchor_pool:
+        parent = anchor_pool.submit(publication.trusted_ds)
+        endpoints, trusted = dns.discover(include_deferred=full)
+        if not trusted or any(not endpoints.get(name) for name in names):
+            print("Required authoritative nameserver discovery was inconclusive.", flush=True)
+            return False
 
-    def probe(item):
-        kind, name, ip = item
-        expected = targets["cloudflare" if name in dns.CF_NS else "desec"][kind]
-        answer, signed = cloudflare.probe(ip, dns.OWNER, rrtype=kind)
-        state = "healthy" if expected else "nodata"
-        return {"type": kind, "nameserver": name, "endpoint": ip, "records": answer.records,
-                "signed": signed, "verified": signed and answer.state == state and answer.records == expected}
+        def probe(item):
+            name, ip = item
+            expected = targets["cloudflare" if name in dns.CF_NS else "desec"]
+            return [{"nameserver": name, "endpoint": ip, **row}
+                    for row in publication.at_endpoint(ip, parent.result, expected, VALIDATE, TTL)]
 
-    jobs = [(kind, name, ip) for kind in VALIDATE for name in names for ip in endpoints[name]]
-    with ThreadPoolExecutor(max_workers=min(24, len(jobs))) as pool:
-        results = list(pool.map(probe, jobs))
+        # The discovered endpoint reads do not need to wait for the DS
+        # quorum transport. Only their cryptographic verification does.
+        jobs = [(name, ip) for name in names for ip in endpoints[name]]
+        with ThreadPoolExecutor(max_workers=min(12, len(jobs))) as pool:
+            results = [row for endpoint in pool.map(probe, jobs) for row in endpoint]
     if report:
         print(json.dumps({"authoritative_results": results}, sort_keys=True), flush=True)
-    return all(row["verified"] for row in results)
+    return (len(results) == len(jobs) * len(VALIDATE)
+            and all(row["verified"] for row in results))
 
 
 def guard_workflow():
     if (os.getenv("GITHUB_REPOSITORY") != chat.REPOSITORY or os.getenv("GITHUB_REF") != "refs/heads/main"
             or os.getenv("GITHUB_WORKFLOW_REF") != f"{chat.REPOSITORY}/{chat.WORKFLOW_PATH}@refs/heads/main"):
         raise dns.ControllerError("Apex switches require the existing main workflow")
+
+
+def durable_prerequisites(bulk_token):
+    if (not bulk_token or os.getenv("APEX_DISTRIBUTED_STOP_PRIORITY") != "true"
+            or os.getenv("DESEC_APEX_ATOMIC_ENABLED") != "true"):
+        raise dns.ControllerError("Durable ordinary switching requires distributed priority and atomic mode")
+
+
+def ordinary_tick(*, emit_output=True):
+    """Learn manual values and return the initial rows only if CF was not mutated."""
+    guard_workflow()
+    if (not ordinary_state.enabled() or os.getenv("GITHUB_EVENT_NAME") not in {"schedule", "workflow_dispatch"}
+            or os.getenv("DESEC_APEX_ATOMIC_ROUTINE_ENABLED") != "true"):
+        raise dns.ControllerError("Durable ordinary routine is not enabled")
+    guard_mutation()
+    token = os.environ["CLOUDFLARE_APEX_AAAA_TOKEN"]
+    bulk_token = os.getenv("DESEC_APEX_BULK_TOKEN")
+    durable_prerequisites(bulk_token)
+    cf = cloudflare.Cloudflare(token, read_attempts=1)
+    state = read_issue(ordinary.ISSUE_NUMBER)
+    read_control = lambda: read_issue(ordinary.ISSUE_NUMBER)
+    with requests.Session() as session, ThreadPoolExecutor(max_workers=2) as pool:
+        store = ordinary_state.store(session)
+        reading = pool.submit(store.read)
+        rows = cf.list_name(dns.DOMAIN)
+        before = ordinary.inventory_rows(rows)
+        saved = reading.result()
+        prepared = ordinary_state.prepare(store, saved, before, state, read_control)
+        withdraw = state.state == "closed" and bool(ordinary.ordinary(before))
+        if withdraw or prepared.retired:
+            # Use one dedicated deSEC session for every read and write of
+            # both families. Keep the GitHub storage connection independent.
+            with requests.Session() as bulk_session:
+                transport = BulkTransport(bulk_token, bulk_session, requests.RequestException)
+                snapshots = transport.snapshot_pair()
+                if withdraw:
+                    # Learn manually re-added records before withdrawing them atomically.
+                    plan = plan_switch(ordinary.ISSUE_NUMBER, state, before, snapshots,
+                                       journal=prepared.journal(state), history=prepared.retired)
+                    outcomes = apply_once(cf, {}, before, snapshots, plan, read_control, state,
+                                          bulk_token=bulk_token, parallel_ordinary=True,
+                                          bulk_transport=transport)
+                    if any(status != "API verified" for status in outcomes.values()):
+                        raise dns.ControllerError("Routine ordinary withdrawal unconfirmed; no further routine writes")
+                    desec_addresses = {ip for values in plan.desec_targets.values() for ip in values}
+                else:
+                    # Existing routine controller mirrors the current live baseline.
+                    # Keep removal ownership until an actual deSEC read proves it gone.
+                    desec_addresses = {ip for snap in snapshots.values() if snap for ip in snap.records}
+            ordinary_state.prune_retired(store, prepared, desec_addresses, state, read_control)
+    if emit_output:
+        ordinary.output("safe", "true")
+    # Never reuse a pre-withdrawal snapshot for managed reconciliation.
+    return None if withdraw else rows
 
 
 def switch(step):
@@ -275,42 +519,88 @@ def switch(step):
         print("A newer issue state superseded this request.", flush=True)
         ordinary.output("superseded", "true")
         return
+    if step == "apply" and expected == "open":
+        guard_mutation()
+    bulk_token = None
+    if step == "apply" and os.getenv("DESEC_APEX_ATOMIC_ENABLED") == "true":
+        bulk_token = os.getenv("DESEC_APEX_BULK_TOKEN", "")
+        if not bulk_token or any(character.isspace() for character in bulk_token):
+            raise dns.ControllerError("Atomic mode requires dedicated bulk credentials")
+    durable = number == ordinary.ISSUE_NUMBER and ordinary_state.enabled()
+    if step == "apply" and ordinary_state.enabled():
+        durable_prerequisites(bulk_token)
     token = os.environ["CLOUDFLARE_APEX_AAAA_TOKEN"]
     cf = cloudflare.Cloudflare(token, read_attempts=1)
     if step == "prepare":
         ordinary_journal(number, token, state, close_time, cf, prepare=True)
         return
 
+    # Keep the GitHub inventory and deSEC connections separate, reusing each
+    # throughout the switch. No eligibility tests are added.
+    with (requests.Session() if durable else nullcontext()) as state_session, (
+            requests.Session() if bulk_token else nullcontext()) as bulk_session:
+        transport = (BulkTransport(bulk_token, bulk_session, requests.RequestException)
+                     if bulk_token else None)
+        return apply_switch(number, expected, close_time, event_time, state, cf, token,
+                            bulk_token, durable, state_session, bulk_transport=transport)
+
+
+def apply_switch(number, expected, close_time, event_time, state, cf, token,
+                 bulk_token, durable, state_session, *, bulk_transport=None):
     started = monotonic()
     apply_started_at = chat.utcnow()
     runner_ready_at = os.environ.get("APEX_SWITCH_RUNNER_READY_AT")
-    a = ipv4.DeSECA(os.environ["DESEC_APEX_A_TOKEN"], read_attempts=1)
-    aaaa = dns.DeSEC(os.environ["DESEC_APEX_AAAA_TOKEN"], read_attempts=1)
-    clients = {"A": a, "AAAA": aaaa}
-
-    def source(kind):
-        api = cloudflare.Cloudflare(token, read_attempts=1) if kind == "AAAA" else ipv4.CloudflareA(token, read_attempts=1)
-        return cloudflare_source(kind, api.snapshot().ready)
+    # The dedicated bulk credential is sufficient for atomic switches;
+    # initialize legacy per-family clients only in non-atomic mode.
+    clients = {} if bulk_transport else {
+        "A": ipv4.DeSECA(os.environ["DESEC_APEX_A_TOKEN"], read_attempts=1),
+        "AAAA": dns.DeSEC(os.environ["DESEC_APEX_AAAA_TOKEN"], read_attempts=1)}
 
     with ThreadPoolExecutor(max_workers=4) as pool:
+        durable_store = ordinary_state.store(state_session) if durable else None
         cf_read = pool.submit(ordinary.inventory, cf)
-        reads = {kind: pool.submit(api.snapshot) for kind, api in clients.items()}
-        evidence = (pool.submit(ordinary_journal, number, token, state, close_time, cf, prepare=False)
+        combined = pool.submit(bulk_transport.snapshot_pair) if bulk_transport else None
+        reads = {} if combined else {kind: pool.submit(api.snapshot) for kind, api in clients.items()}
+        evidence = (pool.submit(durable_store.read) if durable else
+                    pool.submit(ordinary_journal, number, token, state, close_time, cf, prepare=False)
                     if number == ordinary.ISSUE_NUMBER else None)
-        managed = (pool.submit(candidates, number, source)
+        managed = (pool.submit(managed_discovery.run, "switch", {"number": number})
+                   if expected == "open" and number in MANAGED and managed_discovery.enabled()
+                   else pool.submit(candidates, number, token=token)
                    if expected == "open" and number in MANAGED else None)
         before = cf_read.result()
-        snapshots = {kind: job.result() for kind, job in reads.items()}
-    journal = evidence.result() if evidence else None
+        snapshots = combined.result() if combined else {kind: job.result() for kind, job in reads.items()}
+        journal = evidence.result() if evidence else None
+        if durable:
+            prepared = ordinary_state.prepare(durable_store, journal, before, state,
+                                               lambda: read_issue(number), explicit=True)
+            journal = prepared.journal(state)
     desired = managed.result() if managed else None
-    history = ()
+    history = prepared.retired if durable else ()
     # Live Cloudflare ownership identifies every record in the normal case.
     # Historical evidence is necessary only for deSEC-only records on STOP.
     desec_only = {ip for snapshot in snapshots.values() if snapshot for ip in snapshot.records} - before.keys()
     if expected == "closed" and number in MANAGED and desec_only:
         history = historical_addresses(number)
     plan = plan_switch(number, state, before, snapshots, journal=journal, desired=desired, history=history)
-    outcomes = apply_once(cf, clients, before, snapshots, plan, lambda: read_issue(number), state)
+    try:
+        if bulk_token:
+            # Capture ownership before a partial Cloudflare removal so retry
+            # can remove a deSEC-only remainder without deleting strangers.
+            retry_history = set(history)
+            if expected == "closed" and number in MANAGED:
+                retry_history.update(ip for ip, (_, row) in before.items()
+                                     if row.get("comment") == MANAGED[number][row["type"]])
+            outcomes, plan = retry_switch(
+                cf, clients, before, snapshots, plan, lambda: read_issue(number), state,
+                replan=lambda rows, current: plan_switch(number, state, rows, current,
+                            journal=journal, desired=desired, history=retry_history),
+                bulk_token=bulk_token, parallel_ordinary=durable, bulk_transport=bulk_transport)
+        else:
+            outcomes = apply_once(cf, clients, before, snapshots, plan, lambda: read_issue(number), state,
+                                  bulk_token=bulk_token, parallel_ordinary=durable)
+    except AtomicUpdateError as exc:
+        raise dns.ControllerError(str(exc)) from None
     report = {
         "issue": number, "request": "START" if expected == "open" else "STOP",
         "apply_elapsed_seconds": round(monotonic() - started, 3),
@@ -333,48 +623,219 @@ def switch(step):
             summary.write(f"- {provider} · {status}\n")
     if any(status != "API verified" for status in outcomes.values()):
         raise dns.ControllerError("Switch incomplete. Live API results above show what was verified.")
+    if durable and expected == "open":
+        # Never admit exact subtraction while a START is incomplete. Mark
+        # active only after both provider readbacks and a new issue check.
+        ordinary_state.finish_start(durable_store, prepared, state, lambda: read_issue(number))
+    if durable:
+        timings = getattr(durable_store, "timings_ms", [])
+        if timings:
+            # Storage timings are diagnostic, never an eligibility check.
+            metrics = {"ordinary_storage_http_ms": timings,
+                       "seconds_from_issue_event_after_storage": round((chat.utcnow() - event_time).total_seconds(), 3)}
+            print(json.dumps(metrics, sort_keys=True), flush=True)
+            with Path(os.environ["GITHUB_STEP_SUMMARY"]).open("a", encoding="utf-8") as summary:
+                summary.write("\nOrdinary storage timings: " + json.dumps(metrics, sort_keys=True) + "\n")
     targets = {
         "cloudflare": {kind: sorted(ip for ip, row in plan.cloudflare_target.items()
                                     if row["type"] == kind) for kind in VALIDATE},
         "desec": plan.desec_targets,
     }
-    Path(os.environ["APEX_SWITCH_TARGET_PATH"]).write_text(json.dumps(targets), encoding="utf-8")
+    previous = {
+        "cloudflare": {kind: sorted(ip for ip, (_, row) in before.items()
+                                    if row["type"] == kind) for kind in VALIDATE},
+        "desec": {kind: list(snapshot.records) if snapshot else []
+                  for kind, snapshot in snapshots.items()},
+    }
+    receipt = make_receipt(targets, previous, number, expected, event_time,
+                           report["seconds_from_issue_event"])
+    Path(os.environ["APEX_SWITCH_TARGET_PATH"]).write_text(json.dumps(receipt), encoding="utf-8")
     ordinary.output("applied", "true")
 
 
-def audit():
-    targets = json.loads(Path(os.environ["APEX_SWITCH_TARGET_PATH"]).read_text(encoding="utf-8"))
-    result = authoritative({provider: {kind: VALIDATE[kind](records) for kind, records in groups.items()}
-                            for provider, groups in targets.items()}, report=True)
+def publication_targets():
+    receipt = json.loads(Path(os.environ["APEX_SWITCH_TARGET_PATH"]).read_text(encoding="utf-8"))
+    return validate_receipt(receipt, read_event(), VALIDATE)
+
+
+def audit(*, full=False):
+    targets = publication_targets()
+    result = authoritative(targets, report=True, full=full)
     _, _, _, event_time = read_event()
     elapsed = round((chat.utcnow() - event_time).total_seconds(), 3)
-    message = ("A and AAAA verified on all four authoritative nameservers." if result else
-               "API changes verified. Authoritative publication is pending or could not be verified.")
-    message += f" First authoritative check: {elapsed} seconds from the issue event."
+    scope = "Full authoritative convergence" if full else "Operational authoritative publication"
+    status = "cryptographically verified" if result else "pending or unverified"
+    message = f"{scope} {status}. Check completed {elapsed} seconds from the issue event."
     print(message, flush=True)
     with Path(os.environ["GITHUB_STEP_SUMMARY"]).open("a", encoding="utf-8") as summary:
         summary.write(f"\n{message}\n")
+    if full:
+        publication.report_recursive(targets, VALIDATE)
+
+
+def publication_api_target_status(targets, cf, clients):
+    """Read-only comparison of the historical receipt with the current APIs."""
+    try:
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            cf_read = pool.submit(ordinary.inventory, cf)
+            ds_reads = {kind: pool.submit(api.snapshot) for kind, api in clients.items()}
+            rows = cf_read.result()
+            states = {kind: job.result() for kind, job in ds_reads.items()}
+        current_cf = {kind: VALIDATE[kind]([ip for ip, (_, row) in rows.items()
+                                             if row["type"] == kind]) for kind in VALIDATE}
+        same = (current_cf == targets["cloudflare"] and all(
+            dns.matches(states[kind], targets["desec"][kind], TTL) for kind in VALIDATE))
+        return "current" if same else "changed"
+    except (dns.ControllerError, OSError, ValueError, KeyError, TypeError):
+        return "unknown"
+
+
+def desec_publication_timing(api, observed_at):
+    """Domain timestamps are diagnostic only, not proof of apex settlement."""
+    try:
+        domain = api.request("GET", dns.API_DOMAIN)
+        if not isinstance(domain, dict) or domain.get("name") != dns.DOMAIN:
+            raise dns.ControllerError("Unexpected domain timing response")
+        times = {k: chat.parsed_time(domain[k]) for k in ("published", "touched")}
+        if times["published"] > times["touched"]:
+            raise dns.ControllerError("Invalid deSEC domain timestamps")
+        return {"status": "observed", "published": times["published"].isoformat(),
+                "touched": times["touched"].isoformat(), "observed_at": observed_at().isoformat(),
+                "scope": "whole-zone diagnostic; not proof of apex publication or settlement"}
+    except (dns.ControllerError, chat.NotificationError, KeyError, ValueError, TypeError, OSError):
+        return {"status": "unavailable", "scope": "whole-zone diagnostic"}
+
+
+def publication_event_current(event):
+    number, expected, close_time, event_time = event
+    state = read_issue(number)
+    if state.state == "unknown":
+        raise dns.ControllerError("Current publication issue state is unavailable")
+    if expected == "closed":
+        return state.state == expected and state.closed_at == close_time
+    return state.state == expected and chat.parsed_time(state.updated_at) == event_time
+
+
+def wait_publication_receipt():
+    """Start a read-only observer independently; fall back to the dependent job."""
+    guard_workflow()
+    event = read_event()
+    try:
+        store = chat.GitHub(*gh_credentials(), http=chat.Http(timeout=3))
+        handoff = Handoff(store, os.environ["GITHUB_RUN_ID"], os.environ["GITHUB_RUN_ATTEMPT"],
+                          os.environ["GITHUB_SHA"])
+        receipt = handoff.wait(lambda: publication_event_current(event))
+        if receipt is None:
+            print("Early publication handoff not available; use dependent observer.")
+            return
+        validate_receipt(receipt, event, VALIDATE)
+    except (chat.NotificationError, dns.ControllerError, TypeError, KeyError, ValueError):
+        print("::warning::Early publication handoff unverified; use dependent observer.")
+        return
+    target = Path(os.environ["APEX_SWITCH_TARGET_PATH"])
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(json.dumps(receipt), encoding="utf-8")
+    ordinary.output("receipt_ready", "true")
+
+
+def monitor_publication():
+    guard_workflow()
+    number, expected, close_time, event_time = read_event()
+    receipt = json.loads(Path(os.environ["APEX_SWITCH_TARGET_PATH"]).read_text(encoding="utf-8"))
+    targets = validate_receipt(receipt, (number, expected, close_time, event_time), VALIDATE)
+    run_id = os.environ["GITHUB_RUN_ID"]
+    if not run_id.isdecimal():
+        raise dns.ControllerError("Unexpected publication workflow run identifier")
+    run_url = f"https://github.com/{chat.REPOSITORY}/actions/runs/{run_id}"
+    webhook = os.getenv("GOOGLE_CHAT_WEBHOOK_URL")
+    chat_enabled = (os.getenv("APEX_PUBLICATION_CHAT_ENABLED") == "true"
+                    and os.getenv("GITHUB_RUN_ATTEMPT") == "1")
+    http = chat.Http()
+
+    def still_current():
+        return publication_event_current((number, expected, close_time, event_time))
+
+    def target_status():
+        # Existing scoped credentials; this observer invokes only API reads.
+        # No API queries are added to the successful DNSSEC fast path.
+        try:
+            cf = cloudflare.Cloudflare(os.environ["CLOUDFLARE_APEX_AAAA_TOKEN"], read_attempts=1)
+            clients = {"A": ipv4.DeSECA(os.environ["DESEC_APEX_A_TOKEN"], read_attempts=1),
+                       "AAAA": dns.DeSEC(os.environ["DESEC_APEX_AAAA_TOKEN"], read_attempts=1)}
+            return publication_api_target_status(targets, cf, clients)
+        except (dns.ControllerError, KeyError):
+            return "unknown"
+
+    # Neither Chat transport nor recursive visibility may hold the DNSSEC probe loop.
+    def deliver(message):
+        if not webhook:
+            print("::warning::Publication Google Chat webhook is missing.", flush=True)
+            return
+        try:
+            # The sender runs asynchronously; an intervening STOP can supersede
+            # an earlier queued START message before the webhook request.
+            if chat.deliver({"message": message}, webhook, http, authorized=still_current) is False:
+                print("Publication notification skipped: event superseded.", flush=True)
+                return
+            print("Publication Google Chat delivery acknowledged.", flush=True)
+        except (chat.NotificationError, dns.ControllerError):
+            print("::warning::Publication Google Chat delivery could not be confirmed.", flush=True)
+
+    def timing():
+        try:
+            return desec_publication_timing(
+                ipv4.DeSECA(os.environ["DESEC_APEX_A_TOKEN"], read_attempts=1), chat.utcnow)
+        except (dns.ControllerError, KeyError):
+            return {"status": "unavailable", "scope": "whole-zone diagnostic"}
+
+    with ThreadPoolExecutor(max_workers=1) as notices, ThreadPoolExecutor(max_workers=2) as background:
+        recursive = None
+        domain_timing = background.submit(timing)
+
+        def report(stage, seconds, operational):
+            nonlocal recursive
+            message = render_publication(receipt, stage, seconds, operational, run_url, chat.utcnow())
+            print(json.dumps({"publication_stage": stage, "seconds_from_issue_event": round(seconds, 3),
+                              "operational_observed": operational}), flush=True)
+            with Path(os.environ["GITHUB_STEP_SUMMARY"]).open("a", encoding="utf-8") as summary:
+                summary.write("\n" + message + "\n")
+            if chat_enabled and stage != "superseded":
+                notices.submit(deliver, message)
+            if stage == "operational":
+                recursive = background.submit(publication.report_recursive, targets, VALIDATE)
+
+        result = watch(lambda *, full: authoritative(targets, report=True, full=full),
+                       still_current, report, elapsed=(chat.utcnow() - event_time).total_seconds(),
+                       target_status=target_status, fast_until=15 if number == 32 else 30)
+        if result not in {"superseded", "target_changed"}:
+            # Refresh recursive visibility at the final observation, even if the
+            # early background sample preceded full authoritative convergence.
+            if recursive is not None:
+                recursive.result()
+            publication.report_recursive(targets, VALIDATE)
+        metric = domain_timing.result()
+        print(json.dumps({"desec_domain_timing": metric}, sort_keys=True), flush=True)
+        with Path(os.environ["GITHUB_STEP_SUMMARY"]).open("a", encoding="utf-8") as summary:
+            summary.write("\n deSEC whole-zone timing (not proof of apex settlement): "
+                          + json.dumps(metric, sort_keys=True) + "\n")
 
 
 def scheduled_gate():
     """Do not turn a failed explicit request into a scheduled write retry."""
     guard_workflow()
+    guard_mutation()
     store = chat.GitHub(*gh_credentials())
-    unseen = {f"Apex switch #{number}" for number in ISSUES}
-    for page in range(1, 11):
-        result = store.get(f"/actions/workflows/{chat.WORKFLOW_ID}/runs?event=issues&branch=main&per_page=100&page={page}")
-        runs = result["workflow_runs"]
-        for run in runs:
-            name = run.get("display_title")
-            if name in unseen:
-                if run.get("conclusion") != "success":
-                    print(f"::warning::{name} is pending or incomplete. Scheduled DNS writes are paused.")
-                    return
-                unseen.remove(name)
-        if not unseen or page * 100 >= result["total_count"]:
-            ordinary.output("allowed", "true")
-            return
-    raise dns.ControllerError("Could not verify recent apex switch runs")
+    unseen = set(ISSUES)
+    for run in issue_runs(store.get):
+        number = run_issue(run.get("display_title"))
+        if number in unseen:
+            if run.get("conclusion") != "success" and not writer_settled(run, store.get):
+                print(f"::warning::Apex switch #{number} is pending or incomplete. Scheduled DNS writes are paused.")
+                return
+            unseen.remove(number)
+        if not unseen:
+            break
+    ordinary.output("allowed", "true")
 
 
 if __name__ == "__main__":
@@ -384,11 +845,19 @@ if __name__ == "__main__":
         command = sys.argv[1]
         if command == "gate":
             scheduled_gate()
-        elif command == "audit":
-            audit()
-        elif command in {"prepare", "apply"}:
+        elif command == "ordinary-tick":
+            ordinary_tick()
+        elif command == "wait-publication-receipt":
+            wait_publication_receipt()
+        elif command == "monitor":
+            monitor_publication()
+        elif command in {"audit", "audit-full"}:
+            audit(full=command == "audit-full")
+        elif command == "apply":
+            switch(command)
+        elif command == "prepare":
             switch(command)
         else:
             raise dns.ControllerError("Unknown apex switch command")
-    except (dns.ControllerError, chat.NotificationError, OSError, ValueError, KeyError, IndexError) as exc:
+    except (dns.ControllerError, AtomicUpdateError, chat.NotificationError, OSError, ValueError, KeyError, IndexError) as exc:
         raise SystemExit(f"Apex switch held · {exc}") from None

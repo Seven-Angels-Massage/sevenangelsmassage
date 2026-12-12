@@ -566,6 +566,13 @@ class NotificationTests(unittest.TestCase):
 
 
 class TransportTests(unittest.TestCase):
+    def test_publication_retry_stops_when_new_control_supersedes_it(self):
+        http = FakeHttp([(503, {}, b"")])
+        authorized = iter([True, False])
+        self.assertIs(n.deliver({"message": "test-only"}, HOOK, http, lambda _: None,
+                                authorized=lambda: next(authorized)), False)
+        self.assertEqual(len(http.calls), 1)
+
     def test_400_diagnostics_are_allowlisted_and_do_not_retry_invalid_requests(self):
         actual = result()
         event = n.build_event(n.classify(actual, "success"), None, actual, "123", 1, NOW, 0)

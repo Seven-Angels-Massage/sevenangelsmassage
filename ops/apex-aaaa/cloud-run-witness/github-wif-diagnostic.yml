@@ -1,0 +1,80 @@
+name: SAM isolated IPv6 witness keyless diagnostic
+on:
+  push:
+    branches: [diagnostics/apex-ipv6-wif-20261213]
+    paths: [".github/workflows/apex-ipv6-wif-diagnostic.yml"]
+permissions: {}
+jobs:
+  qualify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            ops/apex-aaaa/ipv6_witness.py
+            ops/apex-aaaa/witness_evidence.py
+          sparse-checkout-cone-mode: false
+      - name: Qualify final controller witness transport and admission helper
+        shell: bash
+        run: |
+          PYTHONPATH=ops/apex-aaaa python3 -B - <<'PY'
+          import json
+          import socket
+          import time
+          import urllib.error
+          import ipv6_witness as w
+          from witness_evidence import corroborates
+          import os
+          assert w.identity_profile(os.environ) == (w.PROVIDER, w.INVOKER), "diagnostic context did not select isolated trust"
+          print("DIAGNOSTIC_IDENTITY_PROFILE_PASS", flush=True)
+
+          def request():
+              began = time.monotonic()
+              try:
+                  response = w.fetch()
+              except Exception as exc:
+                  # Never expose a URL, JWT, response body or authorization header.
+                  print(json.dumps({"request_error":type(exc).__name__,
+                                    "http":getattr(exc, "code", None)}), flush=True)
+                  raise
+              print(json.dumps({"auth_plus_probe_seconds":round(time.monotonic()-began,6),
+                                "instance":response.get("instance"),
+                                "server_ms":response.get("server_ms"),
+                                "curl_count":len(response.get("results", [])),
+                                "all_passed":response.get("passed")}), flush=True)
+              return response
+
+          witness = w.ParallelWitness(request=request)
+          assert witness._ready.wait(w.BUDGET), "witness deadline exceeded"
+          response = witness._response
+          assert response and response.get("passed") is True, "witness request failed"
+          cf = next(s["values"] for s in response["discovery"] if s["label"]=="cloudflare")
+          bunny = next(s["values"] for s in response["discovery"] if s["label"]=="bunny")
+          assert witness.matches("cloudflare", cf) and witness.matches("bunny", bunny)
+          assert not witness.matches("cloudflare", cf + ["2001:4860:4860::8888"])
+          assert witness.validate_cloudflare(cf, lambda _: False,
+                                              no_route=lambda _: False) == "AAAA_HTTPS_HOLD"
+          route = {ip:w.no_local_ipv6_route(ip) for ip in cf}
+          if all(route.values()):
+              assert witness.validate_cloudflare(cf, lambda _: False) is None
+              actual = "native curl accepted only on confirmed absent local route"
+          else:
+              actual = "local route present; no absent-route claim"
+          print(json.dumps({"kernel_no_route":route,"route_gate":actual,
+                            "witness_cloudflare":cf,"witness_bunny":bunny}), flush=True)
+          try:
+              local = sorted({row[4][0] for row in
+                              socket.getaddrinfo("www.sevenangelsmassage.com", 443,
+                                                 socket.AF_INET6, socket.SOCK_STREAM)})
+              print(json.dumps({"runner_recursive_cloudflare":local,
+                                "sets_match":corroborates("cloudflare",local,response),
+                                "note":"recursive observation only, not trusted DNS quorum"}),flush=True)
+          except OSError:
+              print("Runner recursive observation unavailable; not controller admission.",flush=True)
+          print("CONTROLLER_WITNESS_TRANSPORT_PASS",flush=True)
+          PY

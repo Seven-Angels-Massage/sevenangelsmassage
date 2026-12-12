@@ -93,6 +93,7 @@ DUAL_REASONS = {
     "DUAL_CONTROL_HOLD": "Maintenance or ownership guard did not permit reconciliation",
     "DUAL_AAAA_OWNERSHIP_HOLD": "Legacy managed apex AAAA rows still require the managed comment",
     "DUAL_INTERNAL_ERROR": "Controller execution failed; inspect the linked run",
+    "AAAA_HTTPS_HOLD": "Cloudflare IPv6 candidate failed direct HTTPS or redirect verification",
     "A_HTTPS_HOLD": "Cloudflare IPv4 candidate failed direct HTTPS or redirect verification",
     "A_CREDENTIALS_MISSING": "Apex A reconciliation credentials unavailable",
 }
@@ -162,7 +163,7 @@ def integer(value, minimum=0, maximum=10**18):
 
 
 def canonical_records(values, rrtype="AAAA"):
-    if not isinstance(values, (list, tuple)) or len(values) > 32:
+    if not isinstance(values, (list, tuple)):
         raise NotificationError("Invalid notification address set")
     records = set()
     address_type = ipaddress.IPv4Address if rrtype == "A" else ipaddress.IPv6Address
@@ -173,7 +174,8 @@ def canonical_records(values, rrtype="AAAA"):
             address = address_type(value)
         except ValueError as exc:
             raise NotificationError("Invalid notification address set") from exc
-        if not address.is_global or getattr(address, "ipv4_mapped", None) is not None:
+        if (not address.is_global or address.is_multicast or getattr(address, "ipv4_mapped", None) is not None
+                or getattr(address, "scope_id", None) is not None):
             raise NotificationError("Invalid notification address set")
         records.add(str(address))
     return sorted(records)
@@ -944,7 +946,7 @@ def chat_error_detail(body):
     return "; ".join(dict.fromkeys(labels))
 
 
-def deliver(event, webhook, http, sleep=time.sleep):
+def deliver(event, webhook, http, sleep=time.sleep, *, authorized=None):
     parsed, pairs = webhook_url(webhook)
     # Incoming webhooks rejected requestId in the live diagnostic run. Use the
     # documented key/token URL. Event IDs still deduplicate our saved queue;
@@ -952,6 +954,8 @@ def deliver(event, webhook, http, sleep=time.sleep):
     url = urlunsplit((parsed.scheme, parsed.netloc, parsed.path, urlencode(pairs), ""))
     payload = json.dumps({"text": event["message"]}, ensure_ascii=False).encode()
     for attempt in range(3):
+        if authorized is not None and not authorized():
+            return False
         body = b""
         try:
             status, _, body = http.request("POST", url, {"Content-Type": "application/json; charset=UTF-8"}, payload)

@@ -172,7 +172,7 @@ class BunnyWatcherTests(unittest.TestCase):
         with (patch.object(watcher, "discover", side_effect=source) as lookup,
               patch.object(watcher, "probe", side_effect=lambda _, ip: "fail" if ip == ipv6_a else "pass") as health):
             result = watcher.start_candidates(watcher.empty(), watcher.chat.utcnow())
-        self.assertEqual(result, {"A": [ipv4], "AAAA": [ipv6_b]})
+        self.assertEqual(result, {"A": [ipv4], "AAAA": sorted([ipv6_b, "2400:52e0:1a00::1093:1"])})
         self.assertEqual(lookup.call_count, 6)
         self.assertEqual({call.args[1] for call in health.call_args_list}, {ipv4, ipv6_a, ipv6_b, "2400:52e0:1a00::1093:1"})
 
@@ -211,7 +211,7 @@ class BunnyWatcherTests(unittest.TestCase):
             return {sources[resolver] if rrtype == "A" else ipv6}
 
         for healthy, expected in (
-                ({ipv4[1], ipv4[2], ipv6}, {"A": [ipv4[1]], "AAAA": [ipv6]}),
+                ({ipv4[1], ipv4[2], ipv6}, {"A": sorted([ipv4[1], ipv4[2]]), "AAAA": [ipv6]}),
                 ({ipv4[1], ipv6}, {"AAAA": [ipv6]})):
             with self.subTest(healthy=healthy), patch.object(watcher, "discover", side_effect=source), patch.object(
                     watcher, "probe", side_effect=lambda _, ip: "pass" if ip in healthy else "fail"):
@@ -265,6 +265,28 @@ class BunnyWatcherTests(unittest.TestCase):
                     self.assertIn("Removed: " + (", ".join(alert.removed) or "None"), message)
                     self.assertNotIn("API change", message)
 
+
+    def test_unchanged_bunny_checkpoint_is_not_rewritten_until_daily_refresh(self):
+        now = datetime(2026, 12, 12, tzinfo=timezone.utc)
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            env = {"GITHUB_TOKEN": "github-test", "GITHUB_REPOSITORY_ID": "123",
+                   "CLOUDFLARE_APEX_AAAA_TOKEN": "cloudflare-test",
+                   "STATE_PATH": str(root / "state.json"), "GITHUB_OUTPUT": str(root / "out")}
+            github = Mock()
+            with (patch.dict(watcher.os.environ, env, clear=True),
+                  patch("sys.argv", ["bunny_watch.py"]),
+                  patch.object(watcher.chat, "utcnow", return_value=now),
+                  patch.object(watcher.chat, "GitHub", return_value=github),
+                  patch.object(watcher, "production_cycle", return_value=({}, [], [], "closed", None))):
+                github.restore.return_value = (watcher.empty(), now - timedelta(minutes=1))
+                watcher.main()
+                self.assertFalse((root / "state.json").exists())
+                self.assertEqual((root / "out").read_text(), "persist_state=false\n")
+                github.restore.return_value = (watcher.empty(), now - timedelta(days=1))
+                watcher.main()
+                self.assertTrue((root / "state.json").exists())
+                self.assertTrue((root / "out").read_text().endswith("persist_state=true\n"))
 
     def test_delivery_retries_the_saved_google_chat_message(self):
         ip = "169.150.207.216"

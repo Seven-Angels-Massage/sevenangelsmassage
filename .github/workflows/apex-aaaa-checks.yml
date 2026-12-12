@@ -97,7 +97,12 @@ jobs:
     permissions:
       contents: read
     concurrency:
-      group: sevenangelsmassage-desec-apex-aaaa
+      # Only explicit token preparation can mutate deSEC policy. Routine
+      # GET-only audits must not keep apex START/STOP in the DNS writer queue.
+      group: >-
+        ${{ (github.event_name == 'workflow_dispatch' && inputs.prepare_token) &&
+            'sevenangelsmassage-desec-apex-aaaa' ||
+            'sevenangelsmassage-apex-read-only-token-audit' }}
       cancel-in-progress: false
       queue: max
     runs-on: ubuntu-24.04

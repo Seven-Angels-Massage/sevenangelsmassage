@@ -66,7 +66,7 @@ def validate(saved):
         if records is not None and (not isinstance(records, list) or n.canonical_records(records) != records):
             raise n.NotificationError("Invalid reconciliation IPv6 set")
     known = saved["known_desec"]
-    if (not isinstance(known, list) or len(known) > 64
+    if (not isinstance(known, list)
             or any(not isinstance(ip, str) or n.canonical_records([ip]) != [ip] for ip in known)
             or sorted(set(known)) != known):
         raise n.NotificationError("Invalid known deSEC IPv6 history")
