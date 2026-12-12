@@ -66,3 +66,27 @@ ordinary switching. The independent DNSSEC monitor remains unchanged.
 
 The independent WWW failover VM/coordinator is out of scope. No changes
 to its credentials, endpoints, policies or resources are required.
+
+## Candidate active sink executor
+
+`ordinary_fanout.py` now implements the two independent sink calls, with
+concurrent submission from the same validated Cloudflare snapshot. A
+durable reservation must precede either call. Each verifies exact readback
+and records its own outcome; only independently persisted verified outcomes
+can complete the intent. A storage failure does not cancel the mirror and
+a mirror failure does not cancel storage. An uncertain outcome keeps the
+reservation and previously owned deletion evidence unresolved. Unchanged
+targets must be no-ops in the eventual adapters.
+
+This executor is called only by fixture tests. Its adapter contract does NOT
+establish actual durable ownership yet, and has no live provider credentials,
+API entry point, or routine workflow hookup. Before production integration,
+implement and qualify the concrete apex-only durable coordinator, the two
+real sink adapters (joined atomic A/AAAA deSEC writer), crash/uncertain-write
+recovery and verified independent ordinary ownership. Do not bypass the
+existing production STOP/START fence or add a competing writer.
+
+The pinned prior draft qualified on the free running Northflank container
+with 14 targeted tests and 150 fixture previews (25 per switch), without
+network access during fixture execution. This is planner CPU timing only,
+not provider mutation or DNS publication timing.
