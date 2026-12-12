@@ -24,6 +24,7 @@ import time
 from typing import Callable
 
 import dns.exception
+import dns.edns
 import dns.flags
 import dns.message
 import dns.name
@@ -215,8 +216,9 @@ def checked_response(query, response, authoritative: bool = True):
     return response
 
 
-def exchange(address: str, rrtype: str, timeout: float = DNS_TIMEOUT):
-    query = dns.message.make_query(OWNER, rrtype, want_dnssec=True)
+def exchange(address: str, rrtype: str, timeout: float = DNS_TIMEOUT, *, nsid=False):
+    options = [dns.edns.NSIDOption(b"")] if nsid else None
+    query = dns.message.make_query(OWNER, rrtype, want_dnssec=True, options=options)
     query.flags &= ~dns.flags.RD
     # TCP is also attempted on UDP timeout: a runner with blocked UDP must not
     # mistake healthy authoritative DNS for an outage.
