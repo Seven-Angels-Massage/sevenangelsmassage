@@ -67,7 +67,9 @@ jobs:
               token = os.environ['GITHUB_TOKEN']
               staged = os.environ['CUTOVER_MODE'] == 'stage'
               git = bootstrap.Git(requests.Session(), token)
+              print('SAM_PHASE ruleset',flush=True)
               assert git.check_main() == EXPECTED
+              print('SAM_PHASE state_absence',flush=True)
               git.check_absent()
               def controls():
                   states = [git.request('GET', '/issues/'+str(i), 200) for i in (4,25,32)]
@@ -77,18 +79,22 @@ jobs:
                   state = git.request('GET', '/actions/workflows/433965164', 200)['state']
                   assert state == ('disabled_manually' if staged else 'active')
               admission()
+              print('SAM_PHASE controls',flush=True)
               before_controls = controls()
               cf = ReadOnlyCloudflare(os.environ['CLOUDFLARE_APEX_AAAA_TOKEN'],read_attempts=1)
               a = ReadOnlyA(os.environ['DESEC_APEX_BULK_TOKEN'],read_attempts=1)
               aaaa = ReadOnlyAAAA(os.environ['DESEC_APEX_BULK_TOKEN'],read_attempts=1)
               get = lambda: bootstrap.read_snapshot(cf, {'A':a,'AAAA':aaaa}, ordinary.control)
+              print('SAM_PHASE first_snapshot',flush=True)
               first,targets = get()
+              print('SAM_PHASE second_snapshot',flush=True)
               second,again = get()
               assert first == second and targets == again
               assert '75.2.60.5' in targets['A']
               evidence={}
               with ThreadPoolExecutor(max_workers=2) as pool:
                   f = pool.submit(dns.discover, evidence)
+                  print('SAM_PHASE signed_ds',flush=True)
                   ds = pub.trusted_ds()
                   endpoints, trusted_cf = f.result()
               assert trusted_cf and ds
@@ -98,12 +104,16 @@ jobs:
               def query(pair):
                   return pub.at_endpoint(pair[1], lambda: ds, targets, validators, dual_controller.TTL)
               with ThreadPoolExecutor(max_workers=min(16,len(pairs))) as pool:
+                  print('SAM_PHASE authority_checks',flush=True)
                   answers = list(pool.map(query,pairs))
               assert all({r['type'] for r in rows} == {'A','AAAA'} and all(r['verified'] for r in rows) for rows in answers)
+              print('SAM_PHASE final_snapshot',flush=True)
               final,last = get()
               assert final == first and last == targets and controls() == before_controls
               admission()
+              print('SAM_PHASE ruleset',flush=True)
               assert git.check_main() == EXPECTED
+              print('SAM_PHASE state_absence',flush=True)
               git.check_absent()
               records=[r for _,r in ordinary.ordinary(first[2]).values()]
               payload=ordinary_state.initial(records)
@@ -115,7 +125,7 @@ jobs:
                   f.write('staged='+str(staged).lower()+'\n')
           try: main()
           except Exception as e:
-              print('SAM_PRECUTOVER_HELD',type(e).__name__)
+              print('SAM_PRECUTOVER_HELD',type(e).__name__,str(e) if isinstance(e,dns.ControllerError) else '')
               raise SystemExit(1) from None
           PY
   object:
@@ -152,8 +162,10 @@ jobs:
               git=bootstrap.Git(requests.Session(),os.environ['GITHUB_TOKEN'])
               assert git.check_main()=='9436feb36ecb778285e8adae7fabc5776efc7e72'
               assert git.request('GET','/actions/workflows/433965164',200)['state']=='disabled_manually'
+              print('SAM_PHASE state_absence',flush=True)
               git.check_absent()
               commit=git.create_objects({state.PATH:data})
+              print('SAM_PHASE state_absence',flush=True)
               git.check_absent()
               print('SAM_ROOT_OBJECT_STAGED',commit,state.blob_sha(data),'NO_REF_CREATED')
           except Exception as e:
