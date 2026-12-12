@@ -6,6 +6,7 @@ from concurrent.futures import ThreadPoolExecutor
 import json
 
 import dns.dnssec
+import dns.edns
 import dns.exception
 import dns.flags
 import dns.message
@@ -169,6 +170,12 @@ def verify_answer(reply, kind, keys, normalize, ttl):
     return normalize([item.address for item in record])
 
 
+def response_nsid(reply):
+    """Bounded, unsigned server identity metadata for distribution diagnostics."""
+    values = [option.nsid for option in reply.options if isinstance(option, dns.edns.NSIDOption)]
+    return values[0].hex() if len(values) == 1 and 0 < len(values[0]) <= 64 else None
+
+
 def at_endpoint(address, parent_ds, targets, validators, ttl):
     """Fetch fresh DNSKEY/A/AAAA in parallel; trust nothing before validation.
 
@@ -180,7 +187,7 @@ def at_endpoint(address, parent_ds, targets, validators, ttl):
 
     def read(kind):
         try:
-            return control.exchange(address, kind), None
+            return control.exchange(address, kind, nsid=True), None
         except QUERY_ERRORS as exc:
             return None, exc
 
@@ -205,8 +212,13 @@ def at_endpoint(address, parent_ds, targets, validators, ttl):
                 return rejected(kind, error)
             try:
                 records = verify_answer(reply, code, keys, validators[kind], ttl)
-                return {"type": kind, "records": records, "signed": True,
-                        "verified": records == targets[kind]}
+                row = {"type": kind, "records": records, "signed": True,
+                       "verified": records == targets[kind]}
+                # NSIDs may differ per query on distributed/anycast backends.
+                # They are diagnostic only and never a DNSSEC trust input.
+                if (nsid := response_nsid(reply)) is not None:
+                    row["observed_nsid_hex"] = nsid
+                return row
             except QUERY_ERRORS as exc:
                 return rejected(kind, exc)
 

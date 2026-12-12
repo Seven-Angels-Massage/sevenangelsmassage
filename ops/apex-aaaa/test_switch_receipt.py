@@ -125,10 +125,62 @@ class ReceiptTests(unittest.TestCase):
                   patch.object(switch, "authoritative", side_effect=authoritative)):
                 switch.monitor_publication()
             self.assertEqual(recursive.call_count, 2)
-            self.assertEqual(len(messages), 2)
-            self.assertIn("STOP — Cloudflare DNSSEC Verified", messages[0])
-            self.assertIn("Full Authoritative Convergence", messages[1])
+            self.assertEqual(len(messages), 3)
+            self.assertIn("STOP — Both APIs Verified", messages[0])
+            self.assertIn("STOP — Cloudflare DNSSEC Verified", messages[1])
+            self.assertIn("Full Authoritative Convergence", messages[2])
             self.assertIn("Full Authoritative Convergence", summary.read_text())
+
+    def test_ordinary_notification_uses_only_verified_receipt_not_dns_probes(self):
+        for state in ("open", "closed"):
+            with self.subTest(state=state), TemporaryDirectory() as directory:
+                data = receipt()
+                data["operation"].update(issue=32, state=state)
+                path, summary = Path(directory) / "receipt.json", Path(directory) / "summary.md"
+                path.write_text(json.dumps(data))
+                env = {"APEX_SWITCH_TARGET_PATH": str(path), "GITHUB_STEP_SUMMARY": str(summary),
+                       "GITHUB_RUN_ID": "123", "GITHUB_RUN_ATTEMPT": "1",
+                       "APEX_PUBLICATION_CHAT_ENABLED": "true", "GOOGLE_CHAT_WEBHOOK_URL": "test-only"}
+                event = (32, state, EVENT[2] if state == "closed" else None, NOW)
+                with (patch.dict(os.environ, env, clear=True), patch.object(switch, "guard_workflow"),
+                      patch.object(switch, "read_event", return_value=event),
+                      patch.object(switch, "publication_event_current", return_value=True),
+                      patch.object(switch, "authoritative") as authoritative,
+                      patch.object(switch, "watch") as watch,
+                      patch.object(switch, "desec_publication_timing") as timing,
+                      patch.object(switch, "publication_api_target_status") as api,
+                      patch.object(switch.publication, "report_recursive") as recursive,
+                      patch.object(switch.chat, "deliver") as deliver):
+                    switch.monitor_publication()
+                for probe in (authoritative, watch, timing, api, recursive):
+                    probe.assert_not_called()
+                deliver.assert_called_once()
+                message = deliver.call_args.args[0]["message"]
+                self.assertIn(("START" if state == "open" else "STOP") + " — Both APIs Verified", message)
+                self.assertIn("Elapsed: 3.500 seconds from issue event", message)
+                self.assertNotIn("Operationally Verified", message)
+                self.assertIn("independent DNSSEC monitoring remains active", message)
+                self.assertIn("Both APIs Verified", summary.read_text())
+
+    def test_superseded_receipt_cannot_send_api_success_or_probe(self):
+        with TemporaryDirectory() as directory:
+            path, summary = Path(directory) / "receipt.json", Path(directory) / "summary.md"
+            path.write_text(json.dumps(receipt()))
+            env = {"APEX_SWITCH_TARGET_PATH": str(path), "GITHUB_STEP_SUMMARY": str(summary),
+                   "GITHUB_RUN_ID": "123", "GITHUB_RUN_ATTEMPT": "1",
+                   "APEX_PUBLICATION_CHAT_ENABLED": "true", "GOOGLE_CHAT_WEBHOOK_URL": "test-only"}
+            with (patch.dict(os.environ, env, clear=True), patch.object(switch, "guard_workflow"),
+                  patch.object(switch, "read_event", return_value=EVENT),
+                  patch.object(switch, "publication_event_current", return_value=False),
+                  patch.object(switch, "watch") as watch,
+                  patch.object(switch, "desec_publication_timing") as timing,
+                  patch.object(switch.chat, "deliver") as deliver):
+                switch.monitor_publication()
+            watch.assert_not_called()
+            timing.assert_not_called()
+            deliver.assert_not_called()
+            self.assertIn("Switch Superseded", summary.read_text())
+            self.assertNotIn("Both APIs Verified", summary.read_text())
 
     def test_api_target_recheck_read_only_matches_or_detects_drift(self):
         targets = validate_receipt(receipt(), EVENT, switch.VALIDATE)

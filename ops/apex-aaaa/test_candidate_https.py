@@ -233,7 +233,7 @@ class CandidateTests(TestCase):
         def discovered(_, family, __, resolver, **kw):
             return answers[resolver] if family == "A" else {v6}
         with patch.object(bunny, "discover", side_effect=discovered), patch.object(
-                bunny, "probe", side_effect=lambda _, ip: "fail" if ip == a3 else "pass"):
+                bunny, "probe", side_effect=lambda _, ip, **kw: "fail" if ip == a3 else "pass"):
             self.assertEqual(bunny.start_candidates(bunny.empty(), chat.utcnow()), {"AAAA": [v6]})
         with patch.object(bunny, "discover", side_effect=discovered), patch.object(
                 bunny, "probe", return_value="pass"):

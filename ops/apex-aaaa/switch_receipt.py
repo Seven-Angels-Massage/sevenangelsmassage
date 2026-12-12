@@ -75,6 +75,7 @@ def render_publication(receipt, stage, seconds, operational, run_url, now, *, cl
     number, expected = op["issue"], op["state"]
     request = "START" if expected == "open" else "STOP"
     title = {
+        "api": ("🟢" if expected == "open" else "🟦") + f" {request} — Both APIs Verified",
         "cloudflare": ("🟢" if expected == "open" else "🟦") + f" {request} — Cloudflare DNSSEC Verified",
         "pending": "⏳ Authoritative Publication Pending",
         "operational": ("ℹ️ Background Three-Authority Observation" if cloudflare_gate else
@@ -85,7 +86,12 @@ def render_publication(receipt, stage, seconds, operational, run_url, now, *, cl
         "superseded": "ℹ️ Observation Only — Switch Superseded",
         "target_changed": "⚠️ Publication Target Changed — Review Current State",
     }[stage]
-    status = ("All four authoritative nameservers cryptographically verified" if stage == "full" else
+    status = (("Ordinary DNS write/readback complete; independent DNSSEC monitoring remains active"
+               if number == 32 else
+               "DNS write/readback complete; Cloudflare DNSSEC verification pending" if cloudflare_gate else
+               "DNS write/readback complete; authoritative publication is monitored independently")
+              if stage == "api" else
+              "All four authoritative nameservers cryptographically verified" if stage == "full" else
               "Hazel and Nick cryptographically verified; deSEC publication monitored in background" if stage == "cloudflare" else
               "Hazel, Nick and deSEC NS1 cryptographically verified in a background sample; historical comparison only" if stage == "operational" and cloudflare_gate else
               "Observation no longer applies to the current issue" if stage == "superseded" else
@@ -105,6 +111,10 @@ def render_publication(receipt, stage, seconds, operational, run_url, now, *, cl
         f"Elapsed: {seconds:.3f} seconds from issue event",
         f"Both API readbacks verified at {op['api_verified_seconds']:.3f} seconds from issue event",
     ]
+    if stage == "api":
+        lines.append("API performance: " + (
+            "Within 10 seconds" if seconds <= 10 else "Exceeded 10 seconds") +
+            (" (ordinary API completion)" if number == 32 else " (not authoritative publication verification)"))
     if stage == "cloudflare":
         lines.append("Cloudflare foreground performance: " + (
             "Within 10 seconds" if seconds <= 10 else "Exceeded 10 seconds") +

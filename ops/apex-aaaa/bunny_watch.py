@@ -39,6 +39,8 @@ FAMILIES = {"A": 4, "AAAA": 6}
 SURVEY_INTERVAL = timedelta(minutes=10)
 VERIFICATION_MAX_AGE = timedelta(minutes=5)
 PROBE_HOURLY_LIMIT = 250
+ROUTINE_POLL_SECONDS = 2.0
+START_POLL_SECONDS = 0.7  # Above the provider’s documented 500 ms minimum.
 
 
 @dataclass(frozen=True)
@@ -84,7 +86,7 @@ def read_json(http, url, payload=None, headers=None):
     return None
 
 
-def measure(http, kind, target, options, regions):
+def measure(http, kind, target, options, regions, *, poll_interval=ROUTINE_POLL_SECONDS):
     payload = {
         "type": kind, "target": target, "limit": len(regions),
         "locations": [{"magic": region} for region in regions],
@@ -95,12 +97,30 @@ def measure(http, kind, target, options, regions):
     if not isinstance(ident, str) or not re.fullmatch(r"[A-Za-z0-9]{1,64}", ident):
         return []
     deadline = time.monotonic() + 28
+    etag = None
     while time.monotonic() < deadline:
-        result = read_json(http, GLOBALPING + "/" + ident)
-        if isinstance(result, dict) and result.get("status") == "finished":
-            return [row["result"] for row in result.get("results", [])
-                    if isinstance(row, dict) and isinstance(row.get("result"), dict)]
-        time.sleep(2)
+        try:
+            headers = {"If-None-Match": etag} if etag else None
+            status, response_headers, body = http.request("GET", GLOBALPING + "/" + ident, headers)
+            # An exhausted allowance is not a reason to poll more aggressively.
+            if status == 429:
+                return []
+            if 200 <= status < 300:
+                result = chat.decode_json(body)
+                if isinstance(result, dict) and result.get("status") == "finished":
+                    return [row["result"] for row in result.get("results", [])
+                            if isinstance(row, dict) and isinstance(row.get("result"), dict)]
+                if isinstance(result, dict) and result.get("status") == "in-progress":
+                    etag = next((value for key, value in response_headers.items()
+                                 if key.lower() == "etag"), None)
+                else:
+                    etag = None
+            elif status != 304:
+                etag = None
+        except chat.NotificationError:
+            pass
+        # Wait after the response, not on a fixed request schedule.
+        time.sleep(max(0.5, poll_interval))
     return []
 
 
@@ -117,8 +137,10 @@ def public_ip(value, version=None):
     return None
 
 
-def discover(http, rrtype, regions=REGIONS, resolver=BUNNY_AUTHORITIES[0], *, evidence=False):
-    results = measure(http, "dns", SOURCE, {"query": {"type": rrtype}, "resolver": resolver}, regions)
+def discover(http, rrtype, regions=REGIONS, resolver=BUNNY_AUTHORITIES[0], *, evidence=False,
+             poll_interval=ROUTINE_POLL_SECONDS):
+    results = measure(http, "dns", SOURCE, {"query": {"type": rrtype}, "resolver": resolver}, regions,
+                      poll_interval=poll_interval)
     observations = [source_answer(result, rrtype) for result in results]
     if evidence:
         return observations[0] if len(observations) == 1 else None
@@ -182,10 +204,10 @@ def redirect_result(result, ip):
     return "fail"
 
 
-def probe(http, ip):
+def probe(http, ip, *, poll_interval=ROUTINE_POLL_SECONDS):
     rows = measure(http, "http", ip, {"protocol": "HTTPS", "request": {
         "host": APEX, "method": "HEAD", "path": "/",
-    }}, ("Asia", "Europe"))
+    }}, ("Asia", "Europe"), poll_interval=poll_interval)
     results = [redirect_result(row, ip) for row in rows]
     if len(results) < 2 or "unknown" in results:
         return "unknown"
@@ -287,13 +309,16 @@ def start_candidates(state, now):
     """Check explicit START in parallel, without running the periodic survey."""
     budget = ProbeBudget(state["probe_minutes"], now)
 
+    started = time.monotonic()
+
     def query(rrtype, resolver):
         if budget.reserve(1):
-            return discover(chat.Http(timeout=16), rrtype, ("Manila",), resolver, evidence=True)
+            return discover(chat.Http(timeout=16), rrtype, ("Manila",), resolver, evidence=True,
+                            poll_interval=START_POLL_SECONDS)
         return None
 
     def check(ip):
-        return probe(chat.Http(timeout=16), ip) if budget.reserve(2) else "unknown"
+        return probe(chat.Http(timeout=16), ip, poll_interval=START_POLL_SECONDS) if budget.reserve(2) else "unknown"
 
     with ThreadPoolExecutor(max_workers=PROBES_PER_RUN) as pool:
         requests = {rrtype: [pool.submit(query, rrtype, resolver) for resolver in BUNNY_AUTHORITIES]
@@ -308,6 +333,8 @@ def start_candidates(state, now):
             if reason:
                 print(f"Bunny {rrtype} START held · {reason}", flush=True)
             candidates[rrtype] = values, rotating
+        dns_finished = time.monotonic()
+        print(f"Bunny START DNS discovery elapsed · {dns_finished - started:.3f}s", flush=True)
         if not all(values for values, _ in candidates.values()):
             return {}
 
@@ -329,6 +356,7 @@ def start_candidates(state, now):
                 print(f"Bunny {rrtype} START verified · {', '.join(addresses)}", flush=True)
                 continue
             print(f"Bunny {rrtype} START held · HTTPS results {json.dumps(checks, sort_keys=True)}", flush=True)
+    print(f"Bunny START HTTPS verification elapsed · {time.monotonic() - dns_finished:.3f}s", flush=True)
     return verified
 
 

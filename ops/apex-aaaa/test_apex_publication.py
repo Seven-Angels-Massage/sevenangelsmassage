@@ -5,6 +5,7 @@ from unittest.mock import patch
 
 from cryptography.hazmat.primitives.asymmetric import ec
 import dns.dnssec
+import dns.edns
 import dns.flags
 import dns.message
 import dns.rdatatype as rrtype
@@ -64,11 +65,55 @@ class PublicationTests(unittest.TestCase):
         address = dns.rrset.from_text(ZONE, 900, "IN", "A", ADDRESS)
         responses = {"DNSKEY": self.reply("DNSKEY", self.signed(self.keys, ksk=True)),
                      "A": self.reply("A", self.signed(address)), "AAAA": self.denial()}
-        with patch.object(control, "exchange", side_effect=lambda _, kind: responses[kind]) as query:
+        with patch.object(control, "exchange", side_effect=lambda _, kind, **kw: responses[kind]) as query:
             result = publication.at_endpoint("192.0.2.1", lambda: {self.ds},
                 {"A": (ADDRESS,), "AAAA": ()}, switch.VALIDATE, switch.TTL)
         self.assertEqual(query.call_count, 3)
+        self.assertTrue(all(call.kwargs == {"nsid": True} for call in query.call_args_list))
         self.assertTrue(all(row["verified"] for row in result))
+
+
+    def test_nsid_identifies_stale_signed_answer_without_changing_verdict(self):
+        stale = dns.rrset.from_text(ZONE, 900, "IN", "A", "8.8.8.8")
+        a = self.reply("A", self.signed(stale))
+        a.use_edns(options=[dns.edns.NSIDOption(b"backend-1")])
+        aaaa = self.denial()
+        responses = {"DNSKEY": self.reply("DNSKEY", self.signed(self.keys, ksk=True)),
+                     "A": a, "AAAA": aaaa}
+        with patch.object(control, "exchange", side_effect=lambda _, kind, **kw: responses[kind]) as exchange:
+            rows = publication.at_endpoint("192.0.2.1", lambda: {self.ds},
+                {"A": (ADDRESS,), "AAAA": ()}, switch.VALIDATE, switch.TTL)
+        self.assertEqual(exchange.call_count, 3)
+        self.assertTrue(rows[0]["signed"])
+        self.assertFalse(rows[0]["verified"])
+        self.assertEqual(rows[0]["observed_nsid_hex"], b"backend-1".hex())
+        self.assertTrue(rows[1]["verified"])
+        self.assertNotIn("observed_nsid_hex", rows[1])
+
+    def test_nsid_option_is_requested_only_when_explicitly_enabled(self):
+        def udp(query, *args, **kwargs):
+            response = dns.message.make_response(query)
+            response.flags |= dns.flags.AA
+            return response
+        with patch.object(control.dns.query, "udp", side_effect=udp) as transport:
+            control.exchange("192.0.2.1", "A")
+            control.exchange("192.0.2.1", "AAAA", nsid=True)
+        normal, observed = [call.args[0] for call in transport.call_args_list]
+        self.assertEqual(normal.options, ())
+        self.assertEqual(len(observed.options), 1)
+        self.assertIsInstance(observed.options[0], dns.edns.NSIDOption)
+        self.assertEqual(observed.options[0].nsid, b"")
+        self.assertTrue(normal.ednsflags & dns.flags.DO)
+        self.assertTrue(observed.ednsflags & dns.flags.DO)
+
+    def test_nsid_ambiguous_or_oversized_is_ignored(self):
+        reply = self.reply("A")
+        for options in ([dns.edns.NSIDOption(b"x" * 65)],
+                        [dns.edns.NSIDOption(b"a"), dns.edns.NSIDOption(b"b")],
+                        [dns.edns.NSIDOption(b"a"), dns.edns.NSIDOption(b"")],
+                        [dns.edns.NSIDOption(b"")]):
+            reply.use_edns(options=options)
+            self.assertIsNone(publication.response_nsid(reply))
 
     def test_endpoint_fetches_all_three_records_while_parent_authentication_is_pending(self):
         address = dns.rrset.from_text(ZONE, 900, "IN", "A", ADDRESS)
@@ -76,7 +121,7 @@ class PublicationTests(unittest.TestCase):
                      "A": self.reply("A", self.signed(address)), "AAAA": self.denial()}
         arrived = Barrier(4)
 
-        def exchange(_, kind):
+        def exchange(_, kind, **kw):
             arrived.wait(timeout=3)
             return responses[kind]
 
@@ -100,7 +145,7 @@ class PublicationTests(unittest.TestCase):
         endpoints = {name: (f"192.0.2.{n}",) for n, name in enumerate(names, 1)}
         target = {"A": (ADDRESS,), "AAAA": ()}
 
-        def exchange(_, kind):
+        def exchange(_, kind, **kw):
             queried.set()
             return responses[kind]
 
@@ -123,7 +168,7 @@ class PublicationTests(unittest.TestCase):
                      "A": self.reply("A", self.signed(address)), "AAAA": self.denial()}
         for failure in ("parent", "key"):
             with self.subTest(failure=failure):
-                def exchange(_, kind):
+                def exchange(_, kind, **kw):
                     if kind == "DNSKEY" and failure == "key":
                         raise control.ControllerError("DNSKEY unavailable")
                     return responses[kind]
@@ -142,7 +187,7 @@ class PublicationTests(unittest.TestCase):
         responses = {"DNSKEY": self.reply("DNSKEY", self.signed(self.keys, ksk=True)),
                      "AAAA": self.denial()}
 
-        def exchange(_, kind):
+        def exchange(_, kind, **kw):
             if kind == "A":
                 raise OSError("test timeout")
             return responses[kind]

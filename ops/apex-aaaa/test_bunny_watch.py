@@ -9,6 +9,76 @@ import bunny_watch as watcher
 
 
 class BunnyWatcherTests(unittest.TestCase):
+
+    def test_measurement_fast_poll_reuses_etag_and_handles_304(self):
+        http = Mock()
+        result = {"status": "finished", "results": [{"result": {"status": "finished"}}]}
+        http.request.side_effect = [
+            (202, {}, b'{"id":"test123"}'),
+            (200, {"ETag": '"first"'}, b'{"status":"in-progress"}'),
+            (304, {}, b''),
+            (200, {}, json.dumps(result).encode()),
+        ]
+        with patch.object(watcher.time, "sleep") as wait:
+            self.assertEqual(watcher.measure(http, "dns", watcher.SOURCE, {}, ("Manila",),
+                                             poll_interval=watcher.START_POLL_SECONDS),
+                             [{"status": "finished"}])
+        self.assertEqual([call.args[0] for call in wait.call_args_list], [0.7, 0.7])
+        self.assertEqual(http.request.call_args_list[2].args[2], {"If-None-Match": '"first"'})
+        self.assertEqual(http.request.call_args_list[3].args[2], {"If-None-Match": '"first"'})
+
+    def test_measurement_poll_rate_limited_is_inconclusive_without_retry(self):
+        for responses in (
+            [(429, {}, b'{}')],
+            [(202, {}, b'{"id":"test123"}'), (429, {}, b'{}')],
+        ):
+            with self.subTest(responses=responses):
+                http = Mock()
+                http.request.side_effect = responses
+                with patch.object(watcher.time, "sleep") as wait:
+                    self.assertEqual(watcher.measure(http, "dns", watcher.SOURCE, {}, ("Manila",),
+                                                     poll_interval=0.7), [])
+                wait.assert_not_called()
+                self.assertEqual(http.request.call_count, len(responses))
+
+    def test_measurement_polling_latency_with_identical_remote_completion(self):
+        # Deterministic simulated remote completion at two different polling phases.
+        def run(interval, ready):
+            elapsed = 0.0
+            http = Mock()
+            def request(method, url, headers=None, body=None):
+                if method == "POST":
+                    return 202, {}, b'{"id":"test123"}'
+                if elapsed >= ready:
+                    return 200, {}, b'{"status":"finished","results":[{"result":{"status":"finished"}}]}'
+                return 200, {"ETag": '"waiting"'}, b'{"status":"in-progress"}'
+            def sleep(seconds):
+                nonlocal elapsed
+                elapsed += seconds
+            http.request.side_effect = request
+            with (patch.object(watcher.time, "monotonic", side_effect=lambda: elapsed),
+                  patch.object(watcher.time, "sleep", side_effect=sleep)):
+                verdict = watcher.measure(http, "dns", watcher.SOURCE, {}, ("Manila",),
+                                          poll_interval=interval)
+            return verdict, elapsed
+
+        for ready, slow_expected, fast_expected in ((1.8, 2.0, 2.1), (2.01, 4.0, 2.1)):
+            ordinary, ordinary_time = run(watcher.ROUTINE_POLL_SECONDS, ready)
+            fast, fast_time = run(watcher.START_POLL_SECONDS, ready)
+            self.assertEqual(ordinary, fast)
+            self.assertAlmostEqual(ordinary_time, slow_expected)
+            self.assertAlmostEqual(fast_time, fast_expected)
+
+    def test_measurement_polling_minimum_and_unchanged_routine_interval(self):
+        for requested, expected in ((watcher.ROUTINE_POLL_SECONDS, 2.0), (0.1, 0.5)):
+            http = Mock()
+            http.request.side_effect = [(202, {}, b'{"id":"test123"}'),
+                                        (200, {}, b'{"status":"in-progress"}'),
+                                        (200, {}, b'{"status":"finished","results":[]}')]
+            with patch.object(watcher.time, "sleep") as wait:
+                watcher.measure(http, "dns", watcher.SOURCE, {}, ("Manila",), poll_interval=requested)
+            wait.assert_called_once_with(expected)
+
     def test_pins_actual_peer_and_checks_hsts_preload(self):
         ip = "2400:52e0:1500::1094:1"
         response = {
@@ -128,7 +198,7 @@ class BunnyWatcherTests(unittest.TestCase):
             self.assertEqual(watcher.discover(http, "AAAA", ("Manila",), watcher.BUNNY_AUTHORITIES[1]), {ip})
         query.assert_called_once_with(http, "dns", watcher.SOURCE,
                                       {"query": {"type": "AAAA"}, "resolver": watcher.BUNNY_AUTHORITIES[1]},
-                                      ("Manila",))
+                                      ("Manila",), poll_interval=watcher.ROUTINE_POLL_SECONDS)
         for flags in ("qr rd ra", "qr aa tc"):
             with patch.object(watcher, "measure", return_value=[{**response, "rawOutput": f";; flags: {flags};"}]):
                 self.assertEqual(watcher.discover(http, "AAAA"), set())
@@ -164,16 +234,19 @@ class BunnyWatcherTests(unittest.TestCase):
             ("AAAA", third): {"2400:52e0:1a00::1093:1"},
         }
 
-        def source(_, rrtype, regions, resolver, *, evidence):
+        def source(_, rrtype, regions, resolver, *, evidence, poll_interval):
             self.assertEqual(regions, ("Manila",))
             self.assertTrue(evidence)
+            self.assertEqual(poll_interval, watcher.START_POLL_SECONDS)
             return answers[rrtype, resolver]
 
         with (patch.object(watcher, "discover", side_effect=source) as lookup,
-              patch.object(watcher, "probe", side_effect=lambda _, ip: "fail" if ip == ipv6_a else "pass") as health):
+              patch.object(watcher, "probe", side_effect=lambda _, ip, **kw: "fail" if ip == ipv6_a else "pass") as health):
             result = watcher.start_candidates(watcher.empty(), watcher.chat.utcnow())
         self.assertEqual(result, {"A": [ipv4], "AAAA": sorted([ipv6_b, "2400:52e0:1a00::1093:1"])})
         self.assertEqual(lookup.call_count, 6)
+        self.assertTrue(all(call.kwargs["poll_interval"] == watcher.START_POLL_SECONDS
+                            for call in health.call_args_list))
         self.assertEqual({call.args[1] for call in health.call_args_list}, {ipv4, ipv6_a, ipv6_b, "2400:52e0:1a00::1093:1"})
 
     def test_start_holds_before_https_with_negative_or_too_few_replies(self):
@@ -182,7 +255,7 @@ class BunnyWatcherTests(unittest.TestCase):
         for reply in (set(), None):
             with self.subTest(reply=reply):
 
-                def source(_, rrtype, regions, resolver, *, evidence):
+                def source(_, rrtype, regions, resolver, *, evidence, poll_interval):
                     if rrtype == "A":
                         return {"169.150.207.217"}
                     return {first: {ipv6}, second: reply, third: None}[resolver]
@@ -207,14 +280,14 @@ class BunnyWatcherTests(unittest.TestCase):
         ipv6 = "2400:52e0:1500::1022:1"
         sources = dict(zip(watcher.BUNNY_AUTHORITIES, ipv4))
 
-        def source(_, rrtype, regions, resolver, *, evidence):
+        def source(_, rrtype, regions, resolver, *, evidence, poll_interval):
             return {sources[resolver] if rrtype == "A" else ipv6}
 
         for healthy, expected in (
                 ({ipv4[1], ipv4[2], ipv6}, {"A": sorted([ipv4[1], ipv4[2]]), "AAAA": [ipv6]}),
                 ({ipv4[1], ipv6}, {"AAAA": [ipv6]})):
             with self.subTest(healthy=healthy), patch.object(watcher, "discover", side_effect=source), patch.object(
-                    watcher, "probe", side_effect=lambda _, ip: "pass" if ip in healthy else "fail"):
+                    watcher, "probe", side_effect=lambda _, ip, **kw: "pass" if ip in healthy else "fail"):
                 self.assertEqual(watcher.start_candidates(watcher.empty(), watcher.chat.utcnow()), expected)
 
     def test_start_omits_a_family_if_all_new_ipv6_probes_are_unverified(self):
@@ -222,7 +295,7 @@ class BunnyWatcherTests(unittest.TestCase):
         ipv6 = "2400:52e0:1500::1030:1"
         with (patch.object(watcher, "discover", side_effect=lambda _, kind, *a, **kw:
                            {ipv4 if kind == "A" else ipv6}),
-              patch.object(watcher, "probe", side_effect=lambda _, ip: "pass" if ip == ipv4 else "unknown")):
+              patch.object(watcher, "probe", side_effect=lambda _, ip, **kw: "pass" if ip == ipv4 else "unknown")):
             result = watcher.start_candidates(watcher.empty(), watcher.chat.utcnow())
         self.assertEqual(result, {"A": [ipv4]})
 
