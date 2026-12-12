@@ -4,6 +4,7 @@ on:
     branches: [dns/apex-readonly-diagnostic-20261212]
 permissions:
   contents: read
+  issues: read
 concurrency:
   group: sam-apex-readonly-diagnostic-20261212
   cancel-in-progress: false
@@ -93,4 +94,64 @@ jobs:
               except Exception:
                   print("UNVERIFIED: credential, transport, response or inventory mismatch")
                   raise SystemExit(1) from None
+          PY
+
+      - name: Ordinary inventory initialization prerequisites — read-only
+        env:
+          CF_READ_TOKEN: ${{ secrets.CLOUDFLARE_APEX_AAAA_TOKEN }}
+          DESEC_READ_TOKEN: ${{ secrets.DESEC_APEX_BULK_TOKEN }}
+          GITHUB_TOKEN: ${{ github.token }}
+          PYTHONPATH: ops/apex-aaaa
+        run: |
+          python -u - <<'PY'
+          import os, json, ssl
+          from urllib.request import Request, build_opener, HTTPSHandler, ProxyHandler
+          from urllib.error import HTTPError
+          from concurrent.futures import ThreadPoolExecutor
+          from apex_readonly_diag import NoRedirect, cloudflare_inventory, desec_inventory
+          BASE = 'https://api.github.com/repos/Seven-Angels-Massage/sevenangelsmassage'
+          def get(path, absent=False):
+              opener = build_opener(ProxyHandler({}), NoRedirect(), HTTPSHandler(context=ssl.create_default_context()))
+              req = Request(BASE + path, method='GET', headers={'Accept':'application/vnd.github+json',
+                  'Authorization':'Bearer '+os.environ['GITHUB_TOKEN']})
+              try:
+                  with opener.open(req, timeout=10) as resp:
+                      return json.load(resp)
+              except HTTPError as err:
+                  if absent and err.code == 404:
+                      return None
+                  raise
+          def main():
+              # Minimal bootstrap prerequisite checks; never creates a branch or key.
+              with ThreadPoolExecutor(max_workers=5) as pool:
+                  cf = pool.submit(cloudflare_inventory, os.environ['CF_READ_TOKEN'])
+                  ds = pool.submit(desec_inventory, os.environ['DESEC_READ_TOKEN'])
+                  state = pool.submit(get, '/issues/32')
+                  main = pool.submit(get, '/branches/main')
+                  rule = pool.submit(get, '/rulesets/29334046')
+                  branch = main.result(); policy = rule.result(); issue = state.result()
+                  cf_data = cf.result(); ds_data = ds.result()
+              protected = (branch.get('protected') is True and policy.get('enforcement') == 'active'
+                  and policy.get('target') == 'branch'
+                  and policy.get('conditions',{}).get('ref_name') == {'exclude': [], 'include': ['refs/heads/main']}
+                  and {'update','deletion','non_fast_forward'} <= {r.get('type') for r in policy.get('rules',[])}
+                  and policy.get('bypass_actors') == [{'actor_id':5,'actor_type':'RepositoryRole','bypass_mode':'always'}])
+              absent = get('/git/ref/heads/dns/ordinary-apex-state', absent=True) is None
+              agreement = all(cf_data['families'][k]['records'] == ds_data['families'][k]['records']
+                              and cf_data['families'][k]['ttl'] == ds_data['families'][k]['ttl']
+                              and cf_data['families'][k]['dns_only'] for k in ('A','AAAA'))
+              current = get('/issues/32')
+              active = issue.get('state') == 'open' and issue.get('closed_at') is None and current.get('state') == 'open' and current.get('updated_at') == issue.get('updated_at')
+              print('Bootstrap prerequisites: main_ruleset=%s state_branch_absent=%s issue32_START=%s provider_inventory_equal=%s' % (protected, absent, active, agreement))
+              if not (protected and absent and active and agreement):
+                  raise SystemExit(1)
+              print('PASS: read-only storage initialization prerequisites; no state or credentials created')
+          try:
+              main()
+          except HTTPError as err:
+              print('UNVERIFIED bootstrap prerequisite GET HTTP', err.code)
+              raise SystemExit(1) from None
+          except Exception:
+              print('UNVERIFIED bootstrap prerequisite transport or response')
+              raise SystemExit(1) from None
           PY
