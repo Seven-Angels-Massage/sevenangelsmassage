@@ -1,4 +1,4 @@
-name: SAM apex synthetic parallel handoff diagnostic
+name: SAM apex alternate hosted IPv6 diagnostic
 on:
   push:
     branches: [dns/apex-readonly-diagnostic-20261212]
@@ -8,142 +8,29 @@ concurrency:
   group: sam-apex-readonly-diagnostic-20261212
   cancel-in-progress: false
 jobs:
-  synthetic-producer:
+  ipv6:
     if: github.repository == 'Seven-Angels-Massage/sevenangelsmassage' && github.ref == 'refs/heads/dns/apex-readonly-diagnostic-20261212' && github.event_name == 'push'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 3
-    steps:
-      - name: Create synthetic receipt (no DNS operations)
-        run: |
-          python -c 'import os,json,pathlib; pathlib.Path(os.environ["RUNNER_TEMP"],"apex-switch-target.json").write_text(json.dumps({"diagnostic":"read-only synthetic","run":os.environ["GITHUB_RUN_ID"]}))'
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with:
-          name: apex-switch-publication-target-attempt-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/apex-switch-target.json
-          retention-days: 1
-          if-no-files-found: error
-      - name: Leave producer running briefly
-        run: sleep 15
-  synthetic-observer:
-    if: github.repository == 'Seven-Angels-Massage/sevenangelsmassage' && github.ref == 'refs/heads/dns/apex-readonly-diagnostic-20261212' && github.event_name == 'push'
-    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-slim, macos-latest, windows-latest]
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 4
-    permissions:
-      contents: read
-      actions: read
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
-        with:
-          persist-credentials: false
-          sparse-checkout: ops/apex-aaaa
-      - name: Verify run-bound synthetic artifact via read-only API
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-          PYTHONPATH: ops/apex-aaaa
+      - name: Direct IPv6 only curl with certificate verification
+        shell: bash
         run: |
-          python -u - <<'PY'
-          """Read-only, run/attempt-bound handoff to an already-started publication observer."""
-          import hashlib
-          import io
-          import re
-          import zipfile
-          from time import monotonic, sleep
-          from urllib.parse import urlencode, urlsplit
-          
-          import chat_notify as chat
-          
-          PREFIX = "apex-switch-publication-target-attempt-"
-          FILE = "apex-switch-target.json"
-          
-          
-          class Handoff:
-              def __init__(self, store, run_id, attempt, sha, *, branch="main"):
-                  if (not re.fullmatch(r"[1-9][0-9]{0,19}", run_id)
-                          or not re.fullmatch(r"[1-9][0-9]{0,8}", attempt)
-                          or not re.fullmatch(r"[a-f0-9]{40}", sha)):
-                      raise chat.NotificationError("Invalid publication handoff identity")
-                  self.store = store
-                  self.run_id = int(run_id)
-                  self.name = PREFIX + attempt
-                  self.sha = sha
-                  self.branch = branch
-          
-              def find(self):
-                  path = f"/actions/runs/{self.run_id}/artifacts?" + urlencode({"name": self.name, "per_page": 2})
-                  result = self.store.get(path)
-                  if (not isinstance(result, dict) or type(result.get("total_count")) is not int
-                          or not isinstance(result.get("artifacts"), list)
-                          or result["total_count"] != len(result["artifacts"])
-                          or result["total_count"] > 1):
-                      raise chat.NotificationError("Publication artifact is ambiguous or incomplete")
-                  if not result["artifacts"]:
-                      return None
-                  artifact = result["artifacts"][0]
-                  if not isinstance(artifact, dict):
-                      raise chat.NotificationError("Invalid publication artifact metadata")
-                  origin = artifact.get("workflow_run")
-                  if (not isinstance(origin, dict) or origin.get("id") != self.run_id
-                          or origin.get("repository_id") != self.store.repository_id
-                          or origin.get("head_repository_id") != self.store.repository_id
-                          or origin.get("head_branch") != self.branch or origin.get("head_sha") != self.sha
-                          or artifact.get("name") != self.name or artifact.get("expired") is not False
-                          or not chat.integer(artifact.get("id"), 1)
-                          or not chat.integer(artifact.get("size_in_bytes"), 1, chat.MAX_BYTES)
-                          or not isinstance(artifact.get("digest"), str)
-                          or not re.fullmatch(r"sha256:[a-f0-9]{64}", artifact["digest"])):
-                      raise chat.NotificationError("Publication artifact identity or digest unverified")
-                  return artifact
-          
-              def download(self, artifact):
-                  status, headers, body = self.store.http.request(
-                      "GET", chat.API + f"/actions/artifacts/{artifact['id']}/zip", self.store.headers)
-                  if status in {302, 307}:
-                      location = next((v for k, v in headers.items() if k.lower() == "location"), "")
-                      try:
-                          parsed = urlsplit(location)
-                          host = parsed.hostname or ""
-                          if (parsed.scheme != "https" or parsed.username or parsed.password or parsed.port
-                                  or not (host.endswith(".blob.core.windows.net") or host.endswith(".githubusercontent.com"))):
-                              raise ValueError()
-                      except ValueError:
-                          raise chat.NotificationError("Untrusted publication artifact download redirect") from None
-                      # Never forward GitHub credentials to the signed download URL.
-                      status, _, body = self.store.http.request("GET", location, {})
-                  if (status != 200 or len(body) != artifact["size_in_bytes"]
-                          or "sha256:" + hashlib.sha256(body).hexdigest() != artifact["digest"]):
-                      raise chat.NotificationError("Publication artifact download or digest unverified")
-                  try:
-                      with zipfile.ZipFile(io.BytesIO(body)) as archive:
-                          members = archive.infolist()
-                          if (len(members) != 1 or members[0].filename != FILE
-                                  or members[0].is_dir() or members[0].file_size > chat.MAX_BYTES):
-                              raise chat.NotificationError("Invalid publication artifact archive")
-                          return chat.decode_json(archive.read(members[0]))
-                  except (zipfile.BadZipFile, RuntimeError, OSError) as exc:
-                      raise chat.NotificationError("Invalid publication artifact archive") from exc
-          
-              def wait(self, still_current, *, seconds=25, clock=monotonic, pause=sleep):
-                  deadline = clock() + seconds
-                  while still_current():
-                      artifact = self.find()
-                      if artifact is not None:
-                          receipt = self.download(artifact)
-                          return receipt if still_current() else None
-                      remaining = deadline - clock()
-                      if remaining <= 0:
-                          break
-                      pause(min(2, remaining))
-                  # The independent observer must never block the writer indefinitely.
-                  return None
-          if __name__ == "__main__":
-              import os
-              start = monotonic()
-              store = chat.GitHub(os.environ["GITHUB_TOKEN"], os.environ["GITHUB_REPOSITORY_ID"], http=chat.Http(timeout=3))
-              handoff = Handoff(store, os.environ["GITHUB_RUN_ID"], os.environ["GITHUB_RUN_ATTEMPT"], os.environ["GITHUB_SHA"], branch=os.environ["GITHUB_REF_NAME"])
-              receipt = handoff.wait(lambda: True, seconds=40)
-              assert receipt == {"diagnostic": "read-only synthetic", "run": os.environ["GITHUB_RUN_ID"]}, "Synthetic handoff receipt unavailable or incorrect"
-              print("PASS_HANDOFF elapsed_seconds=%.3f" % (monotonic() - start), flush=True)
-              jobs = store.get("/actions/runs/" + os.environ["GITHUB_RUN_ID"] + "/jobs?filter=latest&per_page=10")
-              producer = next(job for job in jobs["jobs"] if job["name"] == "synthetic-producer")
-              print("PRODUCER_STATUS", producer["status"], flush=True)
-          PY
+          for endpoint in cloudflare google; do
+            if [ "$endpoint" = cloudflare ]; then
+              hostname=one.one.one.one
+              ip=2606:4700:4700::1111
+            else
+              hostname=dns.google
+              ip=2001:4860:4860::8888
+            fi
+            if curl -6 --noproxy '*' --connect-timeout 4 --max-time 8 --resolve "$hostname:443:[$ip]" -sS -o /dev/null -w "HTTP=%{http_code} peer=%{remote_ip} TLS=%{ssl_verify_result}\n" "https://$hostname/"; then
+              printf 'IPV6_RESULT %s PASS\n' "$endpoint"
+            else
+              printf 'IPV6_RESULT %s NO_DIRECT_TLS\n' "$endpoint"
+            fi
+          done
