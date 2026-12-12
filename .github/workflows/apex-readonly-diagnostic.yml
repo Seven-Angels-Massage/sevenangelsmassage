@@ -1,4 +1,4 @@
-name: SAM isolated headless WARP daemon recovery
+name: SAM isolated WARP network separation
 on:
   push:
     branches: [dns/apex-readonly-diagnostic-20261212]
@@ -8,66 +8,44 @@ concurrency:
   group: sam-apex-readonly-diagnostic-20261212
   cancel-in-progress: false
 jobs:
-  warp:
+  isolated-warp:
     if: github.repository == 'Seven-Angels-Massage/sevenangelsmassage' && github.ref == 'refs/heads/dns/apex-readonly-diagnostic-20261212' && github.event_name == 'push'
-    strategy:
-      fail-fast: false
-      matrix:
-        package: [cloudflare-mesh]
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 8
     steps:
-      - name: Benchmark isolated official WARP client and verified direct IPv6 curl
+      - name: Compare host routes and independently isolated IPv6 curl
         shell: bash
-        env:
-          WARP_PACKAGE: ${{ matrix.package }}
         run: |
           set -Eeuo pipefail
-          ms() { date +%s%3N; }
           cleanup() {
-            if command -v warp-cli >/dev/null 2>&1; then
-              timeout 10 warp-cli --accept-tos disconnect >/dev/null 2>&1 || true
-              timeout 10 warp-cli --accept-tos registration delete >/dev/null 2>&1 || true
-            fi
+            docker exec sam-warp-isolated timeout 8 warp-cli --accept-tos disconnect >/dev/null 2>&1 || true
+            docker exec sam-warp-isolated timeout 8 warp-cli --accept-tos registration delete >/dev/null 2>&1 || true
+            docker rm -f sam-warp-isolated >/dev/null 2>&1 || true
           }
           trap cleanup EXIT
-          probe() {
-            local label="$1" host="$2" ip="$3"
-            local result code
-            set +e
-            result=$(curl -6 --noproxy '*' --connect-timeout 3 --max-time 6 --resolve "$host:443:[$ip]" -sS -o /dev/null -w 'HTTP=%{http_code} peer=%{remote_ip} TLS=%{ssl_verify_result} time_connect=%{time_connect} time_appconnect=%{time_appconnect} time_total=%{time_total}' "https://$host/" 2>/dev/null)
-            code=$?
-            set -e
-            printf 'PROBE %s exit=%s %s\n' "$label" "$code" "$result"
-            [ "$code" = 0 ] && [[ "$result" == *"peer=$ip "* ]] && [[ "$result" == *"TLS=0 "* ]]
+          snapshot() {
+            ip -4 route show default
+            ip -6 route show default
+            ip rule show
+            ip -6 rule show
+            sha256sum /etc/resolv.conf
           }
-          probe baseline-cf one.one.one.one 2606:4700:4700::1111 || true
-          probe baseline-google dns.google 2001:4860:4860::8888 || true
-          cold=$(ms)
-          curl -fsSL --connect-timeout 10 --max-time 20 https://pkg.cloudflareclient.com/pubkey.gpg | sudo gpg --yes --dearmor --output /usr/share/keyrings/cloudflare-warp-archive-keyring.gpg
-          echo "deb [signed-by=/usr/share/keyrings/cloudflare-warp-archive-keyring.gpg] https://pkg.cloudflareclient.com/ $(lsb_release -cs) main" | sudo tee /etc/apt/sources.list.d/cloudflare-client.list >/dev/null
-          sudo timeout 120 apt-get update -qq
-          echo "WARP_APT_INDEX_MS=$(( $(ms) - cold ))"
-          sudo timeout 120 apt-get install -y --no-install-recommends "$WARP_PACKAGE"
-          echo "WARP_INSTALL_MS=$(( $(ms) - cold ))"
-          dpkg-query -W -f='WARP_PACKAGE_VERSION=${Version}\n' "$WARP_PACKAGE"
-          sudo systemctl start warp-svc
-          reg=$(ms)
-          timeout 25 warp-cli --accept-tos registration new >/dev/null
-          timeout 15 warp-cli --accept-tos mode warp+doh >/dev/null
-          echo "WARP_REGISTER_MS=$(( $(ms) - reg ))"
-          timeout 10 warp-cli --accept-tos tunnel protocol set MASQUE >/dev/null
-          connect=$(ms)
-          timeout 20 warp-cli --accept-tos connect >/dev/null
-          for i in $(seq 1 20); do
-            if timeout 4 warp-cli --accept-tos status | grep -Eq 'Status update: Connected|Status: Connected'; then break; fi
-            sleep 1
-          done
-          probe masque-cf one.one.one.one 2606:4700:4700::1111
-          probe masque-google dns.google 2001:4860:4860::8888
-          echo "WARP_COLD_READY_MS=$(( $(ms) - cold ))"
-          echo "WARP_FIRST_CONNECT_MS=$(( $(ms) - connect ))"
-          cat > /tmp/sam-warm-check.py <<'PY'
+          snapshot > /tmp/host-before
+          hostprobe() {
+            curl --disable -4 --noproxy '*' --connect-timeout 3 --max-time 5 --resolve 'one.one.one.one:443:1.1.1.1' -fsS -o /dev/null -w 'HOST_IPV4 peer=%{remote_ip} TLS=%{ssl_verify_result} ms=%{time_total}\n' https://one.one.one.one/
+          }
+          hostprobe
+          curl --disable -6 --noproxy '*' --connect-timeout 3 --max-time 5 --resolve 'one.one.one.one:443:[2606:4700:4700::1111]' -fsS -o /dev/null https://one.one.one.one/ && echo HOST_NATIVE_IPV6=available || echo HOST_NATIVE_IPV6=unavailable
+          mkdir -p /tmp/sam-warp-build
+          cd /tmp/sam-warp-build
+          cat > Dockerfile <<'DOCKER'
+          FROM ubuntu:24.04
+          RUN apt-get update -qq && apt-get install -y --no-install-recommends ca-certificates curl gnupg iproute2 python3 dbus && rm -rf /var/lib/apt/lists/*
+          RUN curl -fsSL --connect-timeout 10 --max-time 20 https://pkg.cloudflareclient.com/pubkey.gpg | gpg --batch --dearmor -o /usr/share/keyrings/cloudflare-warp-archive-keyring.gpg && echo 'deb [signed-by=/usr/share/keyrings/cloudflare-warp-archive-keyring.gpg] https://pkg.cloudflareclient.com/ noble main' > /etc/apt/sources.list.d/cloudflare-client.list && apt-get update -qq && apt-get install -y --no-install-recommends cloudflare-mesh && rm -rf /var/lib/apt/lists/*
+          COPY check.py /opt/check.py
+          CMD ["bash","-c","mkdir -p /run/dbus; dbus-daemon --system --fork; exec warp-svc"]
+          DOCKER
+          cat > check.py <<'PY'
           """Pinned, certificate-validated HTTPS compatibility for either public family."""
           import ipaddress
           import re
@@ -136,33 +114,32 @@ jobs:
               if i+1<count: sleep(5)
           if not all(results): raise SystemExit(1)
           PY
-          python3 /tmp/sam-warm-check.py 1
-          # Restart only the ephemeral WARP daemon; do not issue connect or register.
-          restart=$(ms)
-          sudo timeout 15 systemctl restart warp-svc
-          auto=0
+          docker build -t sam-warp-isolation-test .
+          docker run -d --name sam-warp-isolated --cap-add NET_ADMIN --device /dev/net/tun --sysctl net.ipv6.conf.all.disable_ipv6=0 --sysctl net.ipv6.conf.default.disable_ipv6=0 --network bridge sam-warp-isolation-test
+          dx() { docker exec sam-warp-isolated "$@"; }
           for i in $(seq 1 15); do
-            if timeout 4 warp-cli --accept-tos status | grep -Eq 'Status update: Connected|Status: Connected'; then
-              cf_ok=0; google_ok=0
-              probe restart-cf one.one.one.one 2606:4700:4700::1111 && cf_ok=1 || true
-              probe restart-google dns.google 2001:4860:4860::8888 && google_ok=1 || true
-              if [ "$cf_ok" = 1 ] && [ "$google_ok" = 1 ]; then auto=1; break; fi
-            fi
+            if dx timeout 3 warp-cli --accept-tos status; then break; fi
             sleep 1
           done
-          echo "WARP_DAEMON_AUTORECOVERY=$auto elapsed_ms=$(( $(ms) - restart ))"
-          if [ "$auto" = 1 ]; then
-            python3 /tmp/sam-warm-check.py 1
-          else
-            # Show whether explicit background reconnection restores route with same registration.
-            reconnect=$(ms)
-            timeout 15 warp-cli --accept-tos connect >/dev/null
-            for i in $(seq 1 20); do
-              if timeout 4 warp-cli --accept-tos status | grep -Eq 'Status update: Connected|Status: Connected'; then break; fi
-              sleep 1
-            done
-            probe recovered-cf one.one.one.one 2606:4700:4700::1111
-            probe recovered-google dns.google 2001:4860:4860::8888
-            echo "WARP_DAEMON_EXPLICIT_RECOVERY_MS=$(( $(ms) - reconnect ))"
-            python3 /tmp/sam-warm-check.py 1
-          fi
+          dx dpkg-query -W cloudflare-mesh
+          if ! dx timeout 25 warp-cli --accept-tos registration new; then docker logs --tail 50 sam-warp-isolated; exit 1; fi
+          dx timeout 15 warp-cli --accept-tos mode warp+doh
+          dx timeout 10 warp-cli --accept-tos tunnel protocol set MASQUE
+          dx timeout 15 warp-cli --accept-tos connect
+          for i in $(seq 1 20); do
+            if dx timeout 4 warp-cli --accept-tos status | grep -Eq 'Status update: Connected|Status: Connected'; then break; fi
+            sleep 1
+          done
+          dx timeout 8 curl --disable -6 --noproxy '*' --connect-timeout 3 --max-time 6 --resolve 'one.one.one.one:443:[2606:4700:4700::1111]' -fsS -o /dev/null -w 'WARP_IPV6_CF peer=%{remote_ip} TLS=%{ssl_verify_result} elapsed=%{time_total}\n' https://one.one.one.one/
+          dx timeout 8 curl --disable -6 --noproxy '*' --connect-timeout 3 --max-time 6 --resolve 'dns.google:443:[2001:4860:4860::8888]' -fsS -o /dev/null -w 'WARP_IPV6_GOOGLE peer=%{remote_ip} TLS=%{ssl_verify_result} elapsed=%{time_total}\n' https://dns.google/
+          dx python3 /opt/check.py 3 &
+          probe_pid=$!
+          for i in 1 2 3; do hostprobe; sleep 2; done
+          wait "$probe_pid"
+          snapshot > /tmp/host-during
+          diff -u /tmp/host-before /tmp/host-during
+          echo HOST_NETWORK_POLICY_UNCHANGED=PASS
+          cleanup
+          snapshot > /tmp/host-after
+          diff -u /tmp/host-before /tmp/host-after
+          echo HOST_NETWORK_AFTER_CLEANUP=PASS
