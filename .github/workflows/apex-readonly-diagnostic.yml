@@ -1,4 +1,4 @@
-name: SAM isolated native IPv6 alternate Linux runner diagnostic
+name: SAM isolated headless WARP daemon recovery
 on:
   push:
     branches: [dns/apex-readonly-diagnostic-20261212]
@@ -8,30 +8,161 @@ concurrency:
   group: sam-apex-readonly-diagnostic-20261212
   cancel-in-progress: false
 jobs:
-  native:
+  warp:
     if: github.repository == 'Seven-Angels-Massage/sevenangelsmassage' && github.ref == 'refs/heads/dns/apex-readonly-diagnostic-20261212' && github.event_name == 'push'
     strategy:
       fail-fast: false
       matrix:
-        runner: [ubuntu-24.04-arm, ubuntu-26.04, ubuntu-26.04-arm]
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 2
+        package: [cloudflare-mesh]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
     steps:
-      - name: Check direct IPv6 without installing or configuring anything
+      - name: Benchmark isolated official WARP client and verified direct IPv6 curl
         shell: bash
+        env:
+          WARP_PACKAGE: ${{ matrix.package }}
         run: |
           set -Eeuo pipefail
+          ms() { date +%s%3N; }
+          cleanup() {
+            if command -v warp-cli >/dev/null 2>&1; then
+              timeout 10 warp-cli --accept-tos disconnect >/dev/null 2>&1 || true
+              timeout 10 warp-cli --accept-tos registration delete >/dev/null 2>&1 || true
+            fi
+          }
+          trap cleanup EXIT
           probe() {
-            local host="$1" ip="$2" result code
+            local label="$1" host="$2" ip="$3"
+            local result code
             set +e
-            result=$(curl --disable --noproxy '*' -6 --connect-timeout 3 --max-time 5 --resolve "$host:443:[$ip]" -sS -o /dev/null -w 'HTTP=%{http_code} peer=%{remote_ip} TLS=%{ssl_verify_result} time_total=%{time_total}' "https://$host/" 2>/dev/null)
+            result=$(curl -6 --noproxy '*' --connect-timeout 3 --max-time 6 --resolve "$host:443:[$ip]" -sS -o /dev/null -w 'HTTP=%{http_code} peer=%{remote_ip} TLS=%{ssl_verify_result} time_connect=%{time_connect} time_appconnect=%{time_appconnect} time_total=%{time_total}' "https://$host/" 2>/dev/null)
             code=$?
             set -e
-            echo "NATIVE_PROBE host=$host exit=$code $result"
+            printf 'PROBE %s exit=%s %s\n' "$label" "$code" "$result"
             [ "$code" = 0 ] && [[ "$result" == *"peer=$ip "* ]] && [[ "$result" == *"TLS=0 "* ]]
           }
-          ok=0
-          probe one.one.one.one 2606:4700:4700::1111 && ok=$((ok+1)) || true
-          probe dns.google 2001:4860:4860::8888 && ok=$((ok+1)) || true
-          echo "NATIVE_IPV6_PASSED=$ok/2"
-          test "$ok" = 2
+          probe baseline-cf one.one.one.one 2606:4700:4700::1111 || true
+          probe baseline-google dns.google 2001:4860:4860::8888 || true
+          cold=$(ms)
+          curl -fsSL --connect-timeout 10 --max-time 20 https://pkg.cloudflareclient.com/pubkey.gpg | sudo gpg --yes --dearmor --output /usr/share/keyrings/cloudflare-warp-archive-keyring.gpg
+          echo "deb [signed-by=/usr/share/keyrings/cloudflare-warp-archive-keyring.gpg] https://pkg.cloudflareclient.com/ $(lsb_release -cs) main" | sudo tee /etc/apt/sources.list.d/cloudflare-client.list >/dev/null
+          sudo timeout 120 apt-get update -qq
+          echo "WARP_APT_INDEX_MS=$(( $(ms) - cold ))"
+          sudo timeout 120 apt-get install -y --no-install-recommends "$WARP_PACKAGE"
+          echo "WARP_INSTALL_MS=$(( $(ms) - cold ))"
+          dpkg-query -W -f='WARP_PACKAGE_VERSION=${Version}\n' "$WARP_PACKAGE"
+          sudo systemctl start warp-svc
+          reg=$(ms)
+          timeout 25 warp-cli --accept-tos registration new >/dev/null
+          timeout 15 warp-cli --accept-tos mode warp+doh >/dev/null
+          echo "WARP_REGISTER_MS=$(( $(ms) - reg ))"
+          timeout 10 warp-cli --accept-tos tunnel protocol set MASQUE >/dev/null
+          connect=$(ms)
+          timeout 20 warp-cli --accept-tos connect >/dev/null
+          for i in $(seq 1 20); do
+            if timeout 4 warp-cli --accept-tos status | grep -Eq 'Status update: Connected|Status: Connected'; then break; fi
+            sleep 1
+          done
+          probe masque-cf one.one.one.one 2606:4700:4700::1111
+          probe masque-google dns.google 2001:4860:4860::8888
+          echo "WARP_COLD_READY_MS=$(( $(ms) - cold ))"
+          echo "WARP_FIRST_CONNECT_MS=$(( $(ms) - connect ))"
+          cat > /tmp/sam-warm-check.py <<'PY'
+          """Pinned, certificate-validated HTTPS compatibility for either public family."""
+          import ipaddress
+          import re
+          import subprocess
+          
+          from types import SimpleNamespace
+          
+          dns = SimpleNamespace(DOMAIN="sevenangelsmassage.com")
+          
+          
+          def https_ok(value):
+              try:
+                  ip = ipaddress.ip_address(value)
+                  if (not isinstance(value, str) or not ip.is_global or ip.is_multicast or
+                          getattr(ip, "ipv4_mapped", None) is not None or getattr(ip, "scope_id", None) is not None):
+                      return False
+                  target = f"[{ip.compressed}]" if ip.version == 6 else str(ip)
+                  response = subprocess.run(
+                      ["curl", "--disable", "--noproxy", "*", "--proto", "=https", "--tlsv1.2",
+                       "--silent", "--show-error", "--head", "--max-time", "5", "--connect-timeout", "3",
+                       "--resolve", f"{dns.DOMAIN}:443:{target}", "--dump-header", "-", "--output", "/dev/null",
+                       f"https://{dns.DOMAIN}/"], capture_output=True, text=True, timeout=6)
+                  if response.returncode:
+                      return False
+                  # A single final header block, with no duplicate security or redirect fields.
+                  blocks = [block.splitlines() for block in re.split(r"\r?\n\r?\n", response.stdout.strip()) if block]
+                  if len(blocks) != 1 or not re.fullmatch(r"HTTP/\S+\s+301(?:\s.*)?", blocks[0][0]):
+                      return False
+                  fields = {}
+                  for line in blocks[0][1:]:
+                      if ":" not in line or line[0].isspace():
+                          return False
+                      key, data = line.split(":", 1)
+                      fields.setdefault(key.lower(), []).append(data.strip())
+                  if fields.get("location") != [f"https://www.{dns.DOMAIN}/"]:
+                      return False
+                  sts = fields.get("strict-transport-security", [])
+                  if len(sts) != 1:
+                      return False
+                  directives = [part.strip().lower() for part in sts[0].split(";")]
+                  ages = [m[1] for part in directives if (m := re.fullmatch(r"max-age\s*=\s*(\d{1,12})", part))]
+                  return (len(ages) == 1 and sum(part.startswith("max-age") for part in directives) == 1
+                          and int(ages[0]) >= 31536000 and {"includesubdomains", "preload"} <= set(directives))
+              except (OSError, subprocess.SubprocessError, TypeError, ValueError):
+                  return False
+          
+          from time import monotonic, sleep
+          from concurrent.futures import ThreadPoolExecutor
+          # Previous measured public managed candidates, fixed only in this bounded diagnostic.
+          ips = ["2606:4700:3034::6815:4157","2606:4700:3035::ac43:bdb3","2400:52e0:1500::1095:1"]
+          def measure(ip):
+              start=monotonic()
+              return ip, https_ok(ip), round((monotonic()-start)*1000, 3)
+          def round_check(label):
+              start=monotonic()
+              with ThreadPoolExecutor(max_workers=3) as pool:
+                  results=list(pool.map(measure, ips))
+              passed=sum(ok for _,ok,_ in results)
+              print(f"SAM_WARM_ROUND {label} passed={passed}/3 ms={(monotonic()-start)*1000:.3f}", flush=True)
+              return passed == 3
+          import sys
+          count=int(sys.argv[1]) if len(sys.argv)>1 else 3
+          results=[]
+          for i in range(count):
+              results.append(round_check(i+1))
+              if i+1<count: sleep(5)
+          if not all(results): raise SystemExit(1)
+          PY
+          python3 /tmp/sam-warm-check.py 1
+          # Restart only the ephemeral WARP daemon; do not issue connect or register.
+          restart=$(ms)
+          sudo timeout 15 systemctl restart warp-svc
+          auto=0
+          for i in $(seq 1 15); do
+            if timeout 4 warp-cli --accept-tos status | grep -Eq 'Status update: Connected|Status: Connected'; then
+              cf_ok=0; google_ok=0
+              probe restart-cf one.one.one.one 2606:4700:4700::1111 && cf_ok=1 || true
+              probe restart-google dns.google 2001:4860:4860::8888 && google_ok=1 || true
+              if [ "$cf_ok" = 1 ] && [ "$google_ok" = 1 ]; then auto=1; break; fi
+            fi
+            sleep 1
+          done
+          echo "WARP_DAEMON_AUTORECOVERY=$auto elapsed_ms=$(( $(ms) - restart ))"
+          if [ "$auto" = 1 ]; then
+            python3 /tmp/sam-warm-check.py 1
+          else
+            # Show whether explicit background reconnection restores route with same registration.
+            reconnect=$(ms)
+            timeout 15 warp-cli --accept-tos connect >/dev/null
+            for i in $(seq 1 20); do
+              if timeout 4 warp-cli --accept-tos status | grep -Eq 'Status update: Connected|Status: Connected'; then break; fi
+              sleep 1
+            done
+            probe recovered-cf one.one.one.one 2606:4700:4700::1111
+            probe recovered-google dns.google 2001:4860:4860::8888
+            echo "WARP_DAEMON_EXPLICIT_RECOVERY_MS=$(( $(ms) - reconnect ))"
+            python3 /tmp/sam-warm-check.py 1
+          fi
