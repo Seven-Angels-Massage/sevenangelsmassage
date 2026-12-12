@@ -24,7 +24,7 @@ import managed_discovery
 import ipv6_witness
 from desec_atomic import prepare_atomic, BULK_URL
 from desec_bulk_transport import BulkTransport, BulkAPIError
-from publication_watch import watch
+from publication_watch import BackgroundSample, watch
 from publication_handoff import Handoff
 import reconcile_state as ipv6
 from provider_settlement import readback_matches
@@ -423,12 +423,16 @@ def ordinary_journal(number, token, state, close_time, api, *, prepare):
     return saved
 
 
-def authoritative(targets, *, report=False, full=True):
-    names = (*dns.CF_NS, *(dns.DESEC_NS if full else dns.DESEC_NS[:1]))
+def authoritative(targets, *, report=False, full=True, cloudflare_only=False, background_sample=False):
+    # Foreground discovery must not wait on either deSEC nameserver.
+    names = dns.CF_NS if cloudflare_only else (*dns.CF_NS, *(dns.DESEC_NS if full else dns.DESEC_NS[:1]))
     with ThreadPoolExecutor(max_workers=1) as anchor_pool:
         parent = anchor_pool.submit(publication.trusted_ds)
-        endpoints, trusted = dns.discover(include_deferred=full)
-        if not trusted or any(not endpoints.get(name) for name in names):
+        endpoints, trusted = dns.discover(include_desec=False) if cloudflare_only else dns.discover(include_deferred=full)
+        if not trusted or any(not endpoints.get(name) for name in names if name in dns.CF_NS):
+            print("Required Cloudflare nameserver discovery was inconclusive.", flush=True)
+            return BackgroundSample(False, False) if background_sample else False
+        if not background_sample and any(not endpoints.get(name) for name in names):
             print("Required authoritative nameserver discovery was inconclusive.", flush=True)
             return False
 
@@ -440,13 +444,22 @@ def authoritative(targets, *, report=False, full=True):
 
         # The discovered endpoint reads do not need to wait for the DS
         # quorum transport. Only their cryptographic verification does.
-        jobs = [(name, ip) for name in names for ip in endpoints[name]]
+        jobs = [(name, ip) for name in names for ip in endpoints.get(name, ())]
         with ThreadPoolExecutor(max_workers=min(12, len(jobs))) as pool:
             results = [row for endpoint in pool.map(probe, jobs) for row in endpoint]
     if report:
         print(json.dumps({"authoritative_results": results}, sort_keys=True), flush=True)
-    return (len(results) == len(jobs) * len(VALIDATE)
-            and all(row["verified"] for row in results))
+    def verified(required):
+        for name in required:
+            rows = [row for row in results if row["nameserver"] == name]
+            if (not endpoints.get(name) or len(rows) != len(endpoints[name]) * len(VALIDATE)
+                    or not all(row["verified"] for row in rows)):
+                return False
+        return True
+
+    if background_sample:
+        return BackgroundSample(verified(names), verified((*dns.CF_NS, dns.DESEC_NS[0])))
+    return verified(names)
 
 
 def guard_workflow():
@@ -790,23 +803,29 @@ def monitor_publication():
 
     with ThreadPoolExecutor(max_workers=1) as notices, ThreadPoolExecutor(max_workers=2) as background:
         recursive = None
+        legacy_observed = False
         domain_timing = background.submit(timing)
 
         def report(stage, seconds, operational):
-            nonlocal recursive
-            message = render_publication(receipt, stage, seconds, operational, run_url, chat.utcnow())
+            nonlocal recursive, legacy_observed
+            legacy_observed = legacy_observed or stage in {"operational", "full"}
+            message = render_publication(receipt, stage, seconds, operational, run_url, chat.utcnow(),
+                                         cloudflare_gate=True)
             print(json.dumps({"publication_stage": stage, "seconds_from_issue_event": round(seconds, 3),
-                              "operational_observed": operational}), flush=True)
+                              "cloudflare_observed": operational,
+                              "operational_observed": legacy_observed}), flush=True)
             with Path(os.environ["GITHUB_STEP_SUMMARY"]).open("a", encoding="utf-8") as summary:
                 summary.write("\n" + message + "\n")
-            if chat_enabled and stage != "superseded":
+            if chat_enabled and stage not in {"superseded", "operational"}:
                 notices.submit(deliver, message)
-            if stage == "operational":
+            if stage == "cloudflare":
                 recursive = background.submit(publication.report_recursive, targets, VALIDATE)
 
-        result = watch(lambda *, full: authoritative(targets, report=True, full=full),
+        result = watch(lambda *, full: authoritative(targets, report=True, full=full,
+                                                       cloudflare_only=not full, background_sample=full),
                        still_current, report, elapsed=(chat.utcnow() - event_time).total_seconds(),
-                       target_status=target_status, fast_until=15 if number == 32 else 30)
+                       target_status=target_status, fast_until=15 if number == 32 else 30,
+                       foreground_stage="cloudflare")
         if result not in {"superseded", "target_changed"}:
             # Refresh recursive visibility at the final observation, even if the
             # early background sample preceded full authoritative convergence.

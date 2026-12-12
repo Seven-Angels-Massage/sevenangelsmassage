@@ -520,6 +520,40 @@ class SwitchTests(unittest.TestCase):
         self.assertEqual(failed, [{"type": "AAAA", "nameserver": names[-1], "endpoint": "192.0.2.4",
                                    "records": [], "signed": False, "verified": False}])
 
+    def test_cloudflare_foreground_does_not_discover_or_probe_desec(self):
+        targets = {provider: {"A": (NETLIFY_ADDRESS,), "AAAA": ()}
+                   for provider in ("cloudflare", "desec")}
+        names = (*dns.CF_NS, *dns.DESEC_NS)
+        endpoints = {name: (f"192.0.2.{index}",) for index, name in enumerate(names, 1)}
+        endpoints[dns.DESEC_NS[1]] = ()
+        def answer(ip, parent, expected, validators, ttl):
+            return [{"type": kind, "verified": ip != "192.0.2.3"} for kind in validators]
+        with (patch.object(dns, "discover", return_value=(endpoints, True)) as discover,
+              patch.object(switch.publication, "trusted_ds", return_value=("trusted",)),
+              patch.object(switch.publication, "at_endpoint", side_effect=answer) as probe):
+            self.assertTrue(switch.authoritative(targets, full=False, cloudflare_only=True))
+            discover.assert_called_once_with(include_desec=False)
+            self.assertEqual({call.args[0] for call in probe.call_args_list},
+                             {"192.0.2.1", "192.0.2.2"})
+            self.assertEqual(switch.authoritative(targets, background_sample=True),
+                             switch.BackgroundSample(False, False))
+            probe.side_effect = lambda *args: [{"type": kind, "verified": True} for kind in args[3]]
+            self.assertEqual(switch.authoritative(targets, background_sample=True),
+                             switch.BackgroundSample(False, True))
+            endpoints[dns.DESEC_NS[1]] = ("192.0.2.4",)
+            self.assertEqual(switch.authoritative(targets, background_sample=True),
+                             switch.BackgroundSample(True, True))
+
+    def test_cloudflare_foreground_requires_every_cloudflare_endpoint(self):
+        targets = {provider: {"A": (NETLIFY_ADDRESS,), "AAAA": ()}
+                   for provider in ("cloudflare", "desec")}
+        endpoints = {dns.CF_NS[0]: ("192.0.2.1",), dns.CF_NS[1]: ("192.0.2.2",)}
+        with (patch.object(dns, "discover", return_value=(endpoints, True)),
+              patch.object(switch.publication, "trusted_ds", return_value=("trusted",)),
+              patch.object(switch.publication, "at_endpoint",
+                  side_effect=lambda ip, *_: [{"type": kind, "verified": ip == "192.0.2.1"} for kind in ("A", "AAAA")])):
+            self.assertFalse(switch.authoritative(targets, full=False, cloudflare_only=True))
+
 
 if __name__ == "__main__":
     unittest.main()
