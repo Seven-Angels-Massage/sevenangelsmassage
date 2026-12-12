@@ -154,12 +154,14 @@ class ParallelWitness:
         if "no-route" not in results:
             return None
         if self.matches("cloudflare", addresses, wait=True):
-            print("Cloudflare AAAA START: exact-set native curl verified (local IPv6 route unavailable)", flush=True)
+            print("Cloudflare AAAA: exact-set native curl verified (local IPv6 route unavailable)", flush=True)
             return None
         return "AAAA_HTTPS_HOLD"
 
 
+def enabled():
+    return os.getenv(ENABLE) == "true" and all(os.getenv(key) for key in OIDC_ENV)
+
+
 def start_if_enabled():
-    if os.getenv(ENABLE) == "true" and all(os.getenv(key) for key in OIDC_ENV):
-        return ParallelWitness()
-    return None
+    return ParallelWitness() if enabled() else None
