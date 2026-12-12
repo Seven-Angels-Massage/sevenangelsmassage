@@ -1,4 +1,4 @@
-name: SAM isolated healthy START cadence measurement
+name: SAM isolated 700ms healthy START cadence measurement
 on:
   push:
     branches: [dns/apex-readonly-diagnostic-20261212]
@@ -59,10 +59,10 @@ jobs:
               for index in range(4):
                   if index:
                       # Only a fully healthy matching series is eligible to
-                      # continue at one-second cadence; never accelerate any
+                      # continue at 700-millisecond cadence; never accelerate any
                       # outage/NODATA or inconsistent evidence.
                       healthy = bool(d.common_records(observations)) and all(s.cf_soa_ok for s in observations)
-                      sleep(1 if healthy else 5)
+                      sleep(0.7 if healthy else 5)
                   began = monotonic()
                   sample = d.sample(endpoints, rrtype=kind,
                                     suspected=bool(observations and observations[-1].all_cf_down))
