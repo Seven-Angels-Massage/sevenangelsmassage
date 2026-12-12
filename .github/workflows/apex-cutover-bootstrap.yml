@@ -63,12 +63,23 @@ jobs:
               version = 4 if kind == 'A' else 6
               assert all(x.version == version and x.is_global and not x.is_multicast for x in parsed)
               return tuple(sorted(str(x) for x in parsed))
+          def runner_main(git):
+              branch=git.request('GET','/branches/main',200)
+              rule=git.request('GET','/rulesets/29334046',200)
+              assert branch['name']=='main' and branch['protected'] is True
+              assert rule['id']==29334046 and rule['target']=='branch' and rule['enforcement']=='active'
+              assert rule['conditions']['ref_name']=={'exclude':[],'include':['refs/heads/main']}
+              assert {'update','deletion','non_fast_forward'} <= {r['type'] for r in rule['rules']}
+              if 'bypass_actors' in rule:
+                  assert rule['bypass_actors']==[{'actor_id':5,'actor_type':'RepositoryRole','bypass_mode':'always'}]
+              print('SAM_RULESET_VISIBLE_FIELDS_PASS bypass_visible='+str('bypass_actors' in rule),flush=True)
+              return branch['commit']['sha']
           def main():
               token = os.environ['GITHUB_TOKEN']
               staged = os.environ['CUTOVER_MODE'] == 'stage'
               git = bootstrap.Git(requests.Session(), token)
               print('SAM_PHASE ruleset',flush=True)
-              assert git.check_main() == EXPECTED
+              assert runner_main(git) == EXPECTED
               print('SAM_PHASE state_absence',flush=True)
               git.check_absent()
               def controls():
@@ -112,7 +123,7 @@ jobs:
               assert final == first and last == targets and controls() == before_controls
               admission()
               print('SAM_PHASE ruleset',flush=True)
-              assert git.check_main() == EXPECTED
+              assert runner_main(git) == EXPECTED
               print('SAM_PHASE state_absence',flush=True)
               git.check_absent()
               records=[r for _,r in ordinary.ordinary(first[2]).values()]
@@ -155,12 +166,23 @@ jobs:
           python -u - <<'PY'
           import base64, os, requests
           import ordinary_bootstrap as bootstrap, ordinary_state as state
+          def runner_main(git):
+              branch=git.request('GET','/branches/main',200)
+              rule=git.request('GET','/rulesets/29334046',200)
+              assert branch['name']=='main' and branch['protected'] is True
+              assert rule['id']==29334046 and rule['target']=='branch' and rule['enforcement']=='active'
+              assert rule['conditions']['ref_name']=={'exclude':[],'include':['refs/heads/main']}
+              assert {'update','deletion','non_fast_forward'} <= {r['type'] for r in rule['rules']}
+              if 'bypass_actors' in rule:
+                  assert rule['bypass_actors']==[{'actor_id':5,'actor_type':'RepositoryRole','bypass_mode':'always'}]
+              print('SAM_RULESET_VISIBLE_FIELDS_PASS bypass_visible='+str('bypass_actors' in rule),flush=True)
+              return branch['commit']['sha']
           try:
               data=base64.b64decode(os.environ['PAYLOAD'], validate=True)
               payload=state.decode(data)
               assert state.encode(payload)==data and payload['phase']=='active' and payload['retired']==[]
               git=bootstrap.Git(requests.Session(),os.environ['GITHUB_TOKEN'])
-              assert git.check_main()=='9436feb36ecb778285e8adae7fabc5776efc7e72'
+              assert runner_main(git)=='9436feb36ecb778285e8adae7fabc5776efc7e72'
               assert git.request('GET','/actions/workflows/433965164',200)['state']=='disabled_manually'
               print('SAM_PHASE state_absence',flush=True)
               git.check_absent()
