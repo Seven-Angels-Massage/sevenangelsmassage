@@ -20,12 +20,43 @@ from witness_evidence import corroborates
 PROVIDER = ("projects/796339105798/locations/global/workloadIdentityPools/"
             "sam-apex-witness/providers/github-witness")
 INVOKER = "sam-apex-witness-invoker@backup-proxy-483015.iam.gserviceaccount.com"
+# Production and diagnostic subjects are intentionally in separate pools and
+# impersonate separate invokers. These identifiers are public, not credentials.
+PROD_PROVIDER = ("projects/796339105798/locations/global/workloadIdentityPools/"
+                 "sam-apex-witness-main/providers/github-apex-main")
+PROD_INVOKER = "sam-apex-main-witness-invoker@backup-proxy-483015.iam.gserviceaccount.com"
 SERVICE = "https://sam-apex-ipv6-witness-796339105798.us-central1.run.app"
 BUDGET = 8.0
 FRESHNESS = 5.0
 MAX_JSON = 65536
 ENABLE = "APEX_IPV6_WITNESS_ENABLED"
 OIDC_ENV = ("ACTIONS_ID_TOKEN_REQUEST_URL", "ACTIONS_ID_TOKEN_REQUEST_TOKEN")
+CONTEXT_ENV = ("GITHUB_REPOSITORY_ID", "GITHUB_REPOSITORY_OWNER_ID", "GITHUB_REF",
+               "GITHUB_WORKFLOW_REF", "GITHUB_EVENT_NAME", "RUNNER_ENVIRONMENT")
+REPOSITORY = "Seven-Angels-Massage/sevenangelsmassage"
+DIAG_REF = "refs/heads/diagnostics/apex-ipv6-wif-20261213"
+PROD_REF = "refs/heads/main"
+PROD_EVENTS = frozenset({"issues", "schedule", "workflow_dispatch"})
+
+
+def identity_profile(env):
+    """Select fixed trust, never an arbitrary audience or service account.
+
+    The local context is a fail-fast check, not authentication. Google STS
+    must independently validate the signed claims under its exact policy.
+    """
+    if (env.get("GITHUB_REPOSITORY_ID") != "1123555108"
+            or env.get("GITHUB_REPOSITORY_OWNER_ID") != "235253333"
+            or env.get("RUNNER_ENVIRONMENT") != "github-hosted"):
+        return None
+    ref, workflow, event = (env.get(key) for key in CONTEXT_ENV[2:5])
+    if (ref == PROD_REF and event in PROD_EVENTS
+            and workflow == REPOSITORY + "/.github/workflows/apex-aaaa.yml@" + PROD_REF):
+        return PROD_PROVIDER, PROD_INVOKER
+    if (ref == DIAG_REF and event == "push"
+            and workflow == REPOSITORY + "/.github/workflows/apex-ipv6-wif-diagnostic.yml@" + DIAG_REF):
+        return PROVIDER, INVOKER
+    return None
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -46,6 +77,10 @@ def _oidc_url(value):
 def fetch(*, environ=None, clock=monotonic):
     """One short-lived OIDC -> STS -> service-audience ID token -> fresh GET."""
     env = os.environ if environ is None else environ
+    profile = identity_profile(env)
+    if profile is None:
+        raise ValueError("Witness identity context not allowed")
+    provider, invoker = profile
     deadline = clock() + BUDGET
     opener = urllib.request.build_opener(NoRedirect())
 
@@ -73,11 +108,11 @@ def fetch(*, environ=None, clock=monotonic):
         return value
 
     url = _oidc_url(env[OIDC_ENV[0]])
-    query = urlencode({"audience": "https://iam.googleapis.com/" + PROVIDER})
+    query = urlencode({"audience": "https://iam.googleapis.com/" + provider})
     oidc = call(url + ("&" if "?" in url else "?") + query,
                 token=env[OIDC_ENV[1]])["value"]
     access = call("https://sts.googleapis.com/v1/token", body={
-        "audience": "//iam.googleapis.com/" + PROVIDER,
+        "audience": "//iam.googleapis.com/" + provider,
         "grantType": "urn:ietf:params:oauth:grant-type:token-exchange",
         "requestedTokenType": "urn:ietf:params:oauth:token-type:access_token",
         "scope": "https://www.googleapis.com/auth/cloud-platform",
@@ -85,7 +120,7 @@ def fetch(*, environ=None, clock=monotonic):
         "subjectToken": oidc})["access_token"]
     del oidc
     identity = call("https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/"
-                    + quote(INVOKER, safe="@.") + ":generateIdToken",
+                    + quote(invoker, safe="@.") + ":generateIdToken",
                     token=access, body={"audience": SERVICE, "includeEmail": True})["token"]
     del access
     return call(SERVICE + "/probe", token=identity)
@@ -160,7 +195,8 @@ class ParallelWitness:
 
 
 def enabled():
-    return os.getenv(ENABLE) == "true" and all(os.getenv(key) for key in OIDC_ENV)
+    return (os.getenv(ENABLE) == "true" and all(os.getenv(key) for key in OIDC_ENV)
+            and identity_profile(os.environ) is not None)
 
 
 def start_if_enabled():
