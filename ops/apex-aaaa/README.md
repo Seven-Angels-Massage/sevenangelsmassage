@@ -124,7 +124,7 @@ Verify the bulk credential's actual scope and test provider behavior before enab
 
 The isolated STOP-priority candidate uses `APEX_DISTRIBUTED_STOP_PRIORITY`. START and routine work yield at the provider write boundary while any current issue closure lacks a successful writer receipt. A STOP verifies its own closure and passes the gate even when another STOP is pending. START verifies its issue revision against the original reopen event. A later issue edit can hold that START. The same writer lock covers issue switches and routine writes. Publication observers use a separate read-only job. The workflow can still wait for GitHub runner admission and a provider call already in flight. A deferred or incomplete START needs a current explicit retry after STOP settles. Before rollout, check whether any existing closed issues would lack a receipt from the new workflow. Confirm those withdrawals through the approved operational procedure before enabling the priority guard.
 
-The switch's operational publication check verifies expected A and AAAA on both Cloudflare nameservers and deSEC NS1. It authenticates the parent DS view with at least two independent TLS-verified DoH resolvers, validates each endpoint's DNSKEY RRset, and verifies exact signed A/AAAA records or exact-apex NSEC/NSEC3 absence. The read-only publication job polls through the 300-second deadline measured from the issue event, reports first operational observation, checks full convergence separately and logs validating recursive results. It warns once at 60 seconds and escalates once at 300 seconds if publication remains pending when sampled. A runner that first checks after 300 seconds emits the escalation directly for a pending target. A superseded issue stops its old observer. Pending publication never issues another DNS write.
+Phase 1D.9 completion policy: ordinary issue #32 is manually trusted and completes on both API readbacks and required durable inventory persistence. No per-switch DNS discovery, curl, DNSSEC publication, recursive queries or NS1/NS2 waiting; independent DNSKEY/DS monitoring stays active. Managed issues #4/#25 report both-API readback, then foreground Cloudflare DNSSEC verification of exact expected A/AAAA at Hazel and Nick. Foreground nameserver discovery excludes both deSEC authorities. The read-only observer (outside the shared mutation lock) subsequently samples all four authorities and logs the previous three-authority metric (Hazel, Nick, NS1) from the same background sample for historical comparison. That sample may finish after NS2's query, so is an observation time rather than the earliest possible NS1 convergence. The 10-second foreground target now means event-to-Cloudflare DNSSEC (managed) or event-to-both-API readback (ordinary); do not equate either with all-four convergence or retrospective attainment of the original metric. The verifier authenticates the parent DS view with at least two independent TLS-verified DoH resolvers, validates DNSKEY and exact signed A/AAAA or exact-apex NSEC/NSEC3 absence. Managed background polling warns at 60 seconds and escalates at 300 seconds if the full target remains pending, observes recursive visibility separately and stops on superseded issue. No repeated DNS writes solely because propagation is pending.
 
 To enable Google Chat after rollout approval, set `APEX_PUBLICATION_CHAT_ENABLED=true`. The first workflow attempt uses the existing apex webhook. Retried workflow attempts still collect evidence and avoid repeat Chat sends. A timed-out webhook acknowledgment can still result in duplicate delivery through the shared retry helper. Check the Actions summary for evidence if Chat delivery is unconfirmed. Verify the timing on a separately approved real switch.
 
@@ -584,3 +584,29 @@ credentials or DNS writes.
 - [DNS negative caching](https://www.rfc-editor.org/rfc/rfc2308.html)
 
 </details>
+
+### Phase 1D.9 warm-host shadow qualification (not a writer)
+
+Northflank Free is an existing IPv4-only diagnostic host; its service
+currently has no public ingress, no DNS credentials and no GitHub webhook.
+`warm_shadow.py` is an isolated standard-library HTTP receiver for measuring
+signed GitHub issue delivery to a warm process. It binds loopback by default,
+limits body size and request timeout, requires a dedicated random secret,
+checks HMAC-SHA256 before parsing, accepts only the immutable repository and
+three issue IDs for close/reopen, and records timing once per recent delivery
+in bounded volatile memory. It never imports the mutation controller, calls
+an external API, or logs payloads or secrets. Local loopback tests are not
+Northflank ingress or real GitHub delivery measurements. Do not deploy or
+publish a public endpoint before separately authorized ingress/security
+qualification; the simple diagnostic HTTP server is not production hardened.
+
+Production warm execution must retain exclusive cross-runtime writer
+ownership, fresh current-issue revision checks, durable inventory and
+settlement/receipt safety, and verified managed IPv6 eligibility. Existing
+Cloud Run witness authentication is specifically bound to the current GitHub
+main workflow, not to Northflank. A platform-neutral secure service identity
+would need separate qualification, not a copy of the GitHub token or expanded
+anonymous access. Keep working GitHub Actions as production writer until
+a supervised cutover; the shadow receiver neither replaces Actions nor
+changes DNS. No paid resources or existing WWW VM changes are required for
+the local diagnostic.

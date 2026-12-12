@@ -1,12 +1,12 @@
 import unittest
 from unittest.mock import Mock
 
-from publication_watch import watch
+from publication_watch import BackgroundSample, watch
 from provider_settlement import readback_matches
 
 
 class PublicationWatchTests(unittest.TestCase):
-    def run_watch(self, probe, current=lambda: True, elapsed=0, target_status=None, fast_until=None):
+    def run_watch(self, probe, current=lambda: True, elapsed=0, target_status=None, fast_until=None, foreground_stage="operational"):
         now = 0
         reports = []
 
@@ -16,7 +16,7 @@ class PublicationWatchTests(unittest.TestCase):
             now += delay
 
         result = watch(lambda *, full: probe(now + elapsed, full), current,
-                       lambda *args: reports.append(args), elapsed=elapsed, clock=lambda: now, wait=wait, target_status=target_status, fast_until=fast_until)
+                       lambda *args: reports.append(args), elapsed=elapsed, clock=lambda: now, wait=wait, target_status=target_status, fast_until=fast_until, foreground_stage=foreground_stage)
         return result, reports
 
     def test_fast_poll_captures_operational_publication_before_ten_seconds(self):
@@ -35,6 +35,14 @@ class PublicationWatchTests(unittest.TestCase):
         result, reports = self.run_watch(lambda elapsed, full: elapsed >= (80 if full else 20))
         self.assertEqual(result, "full")
         self.assertEqual(reports, [("pending", 0, False), ("operational", 20, True), ("warning", 60, True), ("full", 80, True)])
+
+    def test_cloudflare_completes_before_both_desec_authorities(self):
+        def probe(elapsed, full):
+            return BackgroundSample(elapsed >= 120, elapsed >= 80) if full else elapsed >= 2
+        result, reports = self.run_watch(probe, fast_until=30, foreground_stage="cloudflare")
+        self.assertEqual(result, "full")
+        self.assertEqual(reports[:2], [("pending", 0, False), ("cloudflare", 2, True)])
+        self.assertEqual(reports[2:], [("warning", 60, True), ("operational", 80, True), ("full", 120, True)])
 
     def test_runner_starting_after_deadline_emits_only_escalation(self):
         self.assertEqual(self.run_watch(lambda *_: False, elapsed=311),
