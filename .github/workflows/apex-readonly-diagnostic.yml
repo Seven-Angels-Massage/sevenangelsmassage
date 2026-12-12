@@ -1,10 +1,9 @@
-name: SAM apex read-only issue history diagnostic
+name: SAM apex read-only combined deSEC inventory diagnostic
 on:
   push:
     branches: [dns/apex-readonly-diagnostic-20261212]
 permissions:
   contents: read
-  actions: read
 concurrency:
   group: sam-apex-readonly-diagnostic-20261212
   cancel-in-progress: false
@@ -21,9 +20,77 @@ jobs:
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
         with:
           python-version: "3.12"
-      - name: Install existing pinned dependencies
-        run: python -m pip install --disable-pip-version-check --no-input -r ops/apex-aaaa/requirements.txt
-      - name: Compare bounded history reads — GitHub read-only token
+      - name: Combined deSEC A and AAAA GET — read-only
         env:
-          GITHUB_TOKEN: ${{ github.token }}
-        run: python -u ops/apex-aaaa/apex_history_readonly_diag.py
+          DIAGNOSTIC_API_TOKEN: ${{ secrets.DESEC_APEX_BULK_TOKEN }}
+          PYTHONPATH: ops/apex-aaaa
+        run: |
+          python -u - <<'PY'
+          """Read-only combined apex RRset diagnostic; never prints credentials or record values."""
+          import json
+          import os
+          import ssl
+          import time
+          from urllib.error import HTTPError
+          from urllib.request import Request, build_opener, HTTPSHandler, ProxyHandler
+          from apex_readonly_diag import DES, KINDS, DOMAIN, LIMIT, NoRedirect, normalize
+          
+          def run(token):
+              if not token or any(c.isspace() for c in token):
+                  raise ValueError("credential unavailable")
+              opener = build_opener(ProxyHandler({}), NoRedirect(), HTTPSHandler(context=ssl.create_default_context()))
+              def read(suffix, absent=False):
+                  request = Request(DES + suffix, method="GET", headers={"Authorization":"Token " + token, "Accept":"application/json"})
+                  try:
+                      with opener.open(request, timeout=10) as response:
+                          if response.status != 200 or response.headers.get("Link"):
+                              raise ValueError("incomplete response")
+                          data = response.read(LIMIT + 1)
+                          if len(data) > LIMIT:
+                              raise ValueError("response too large")
+                          return json.loads(data)
+                  except HTTPError as err:
+                      if absent and err.code == 404:
+                          return None
+                      raise
+              def rrset(row, kind):
+                  if row is None:
+                      return None
+                  if (row.get("domain") != DOMAIN or row.get("subname") != "" or row.get("type") != kind
+                          or type(row.get("ttl")) is not int or not isinstance(row.get("touched"), str)
+                          or not row["touched"]):
+                      raise ValueError("unexpected RRset metadata")
+                  return (normalize(row["records"], kind), row["ttl"], row["touched"])
+              start = time.monotonic()
+              rows = read("rrsets/?subname=")
+              elapsed = time.monotonic() - start
+              if not isinstance(rows, list) or len(rows)>500:
+                  raise ValueError("unexpected collection shape")
+              found = dict.fromkeys(KINDS)
+              for row in rows:
+                  if row.get("domain") != DOMAIN or row.get("subname") != "":
+                      raise ValueError("unexpected domain or subname")
+                  kind = row.get("type")
+                  if kind in found:
+                      if found[kind] is not None:
+                          raise ValueError("duplicate RRset")
+                      found[kind] = rrset(row, kind)
+              separate = {kind:rrset(read("rrsets/@/"+kind+"/", absent=True),kind) for kind in KINDS}
+              if found != separate:
+                  raise ValueError("combined and separate read mismatch")
+              if not found["A"] or "75.2.60.5" not in found["A"][0]:
+                  raise ValueError("protected address missing")
+              print("PASS: combined deSEC apex GET matches separate A and AAAA GETs; no writes")
+              print("Combined GET duration: %.3f seconds; A count=%d; AAAA count=%d" %
+                    (elapsed, len(found["A"][0]), len(found["AAAA"][0]) if found["AAAA"] else 0))
+          
+          if __name__ == "__main__":
+              try:
+                  run(os.getenv("DIAGNOSTIC_API_TOKEN", ""))
+              except HTTPError as exc:
+                  print("UNVERIFIED: read returned HTTP", exc.code)
+                  raise SystemExit(1) from None
+              except Exception:
+                  print("UNVERIFIED: credential, transport, response or inventory mismatch")
+                  raise SystemExit(1) from None
+          PY
