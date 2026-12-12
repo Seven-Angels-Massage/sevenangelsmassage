@@ -40,7 +40,8 @@ jobs:
           cold=$(ms)
           curl -fsSL --connect-timeout 10 --max-time 20 https://pkg.cloudflareclient.com/pubkey.gpg | sudo gpg --yes --dearmor --output /usr/share/keyrings/cloudflare-warp-archive-keyring.gpg
           echo "deb [signed-by=/usr/share/keyrings/cloudflare-warp-archive-keyring.gpg] https://pkg.cloudflareclient.com/ $(lsb_release -cs) main" | sudo tee /etc/apt/sources.list.d/cloudflare-client.list >/dev/null
-          sudo timeout 90 apt-get update -o Dir::Etc::sourcelist="sources.list.d/cloudflare-client.list" -o Dir::Etc::sourceparts="-" -qq
+          sudo timeout 120 apt-get update -qq
+          echo "WARP_APT_INDEX_MS=$(( $(ms) - cold ))"
           sudo timeout 120 apt-get install -y --no-install-recommends cloudflare-warp
           echo "WARP_INSTALL_MS=$(( $(ms) - cold ))"
           dpkg-query -W -f='WARP_PACKAGE_VERSION=${Version}\n' cloudflare-warp
