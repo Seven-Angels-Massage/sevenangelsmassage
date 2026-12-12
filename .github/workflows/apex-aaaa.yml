@@ -652,15 +652,16 @@ jobs:
           APEX_SWITCH_TARGET_PATH: ${{ runner.temp }}/apex-switch-publication/apex-switch-target.json
           GITHUB_TOKEN: ${{ github.token }}
         run: python -u ops/apex-aaaa/apex_switch.py wait-publication-receipt
+      # Issue #32 uses a receipt-only notification; provider credentials are not needed.
       - name: Monitor authoritative publication and notify on delays
         if: steps.handoff.outputs.receipt_ready == 'true'
         timeout-minutes: 6
         env:
           APEX_SWITCH_TARGET_PATH: ${{ runner.temp }}/apex-switch-publication/apex-switch-target.json
           GITHUB_TOKEN: ${{ github.token }}
-          CLOUDFLARE_APEX_AAAA_TOKEN: ${{ secrets.CLOUDFLARE_APEX_AAAA_TOKEN }}
-          DESEC_APEX_A_TOKEN: ${{ secrets.DESEC_APEX_A_TOKEN }}
-          DESEC_APEX_AAAA_TOKEN: ${{ secrets.DESEC_APEX_AAAA_TOKEN }}
+          CLOUDFLARE_APEX_AAAA_TOKEN: ${{ github.event.issue.number != 32 && secrets.CLOUDFLARE_APEX_AAAA_TOKEN || '' }}
+          DESEC_APEX_A_TOKEN: ${{ github.event.issue.number != 32 && secrets.DESEC_APEX_A_TOKEN || '' }}
+          DESEC_APEX_AAAA_TOKEN: ${{ github.event.issue.number != 32 && secrets.DESEC_APEX_AAAA_TOKEN || '' }}
           APEX_PUBLICATION_CHAT_ENABLED: ${{ vars.APEX_PUBLICATION_CHAT_ENABLED }}
           GOOGLE_CHAT_WEBHOOK_URL: ${{ vars.APEX_PUBLICATION_CHAT_ENABLED == 'true' && github.run_attempt == 1 && secrets.GOOGLE_CHAT_APEX_AAAA_WEBHOOK || '' }}
         run: python -u ops/apex-aaaa/apex_switch.py monitor
@@ -694,14 +695,15 @@ jobs:
           artifact-ids: ${{ needs.switch.outputs.publication-artifact-id }}
           path: ${{ runner.temp }}/apex-switch-publication
           merge-multiple: true
+      # Issue #32 uses a receipt-only notification; provider credentials are not needed.
       - name: Monitor authoritative publication and notify on delays
         timeout-minutes: 6
         env:
           APEX_SWITCH_TARGET_PATH: ${{ runner.temp }}/apex-switch-publication/apex-switch-target.json
           GITHUB_TOKEN: ${{ github.token }}
-          CLOUDFLARE_APEX_AAAA_TOKEN: ${{ secrets.CLOUDFLARE_APEX_AAAA_TOKEN }}
-          DESEC_APEX_A_TOKEN: ${{ secrets.DESEC_APEX_A_TOKEN }}
-          DESEC_APEX_AAAA_TOKEN: ${{ secrets.DESEC_APEX_AAAA_TOKEN }}
+          CLOUDFLARE_APEX_AAAA_TOKEN: ${{ github.event.issue.number != 32 && secrets.CLOUDFLARE_APEX_AAAA_TOKEN || '' }}
+          DESEC_APEX_A_TOKEN: ${{ github.event.issue.number != 32 && secrets.DESEC_APEX_A_TOKEN || '' }}
+          DESEC_APEX_AAAA_TOKEN: ${{ github.event.issue.number != 32 && secrets.DESEC_APEX_AAAA_TOKEN || '' }}
           APEX_PUBLICATION_CHAT_ENABLED: ${{ vars.APEX_PUBLICATION_CHAT_ENABLED == 'true' && needs.publication-early.outputs.receipt-ready != 'true' }}
           GOOGLE_CHAT_WEBHOOK_URL: ${{ vars.APEX_PUBLICATION_CHAT_ENABLED == 'true' && needs.publication-early.outputs.receipt-ready != 'true' && github.run_attempt == 1 && secrets.GOOGLE_CHAT_APEX_AAAA_WEBHOOK || '' }}
         run: python -u ops/apex-aaaa/apex_switch.py monitor

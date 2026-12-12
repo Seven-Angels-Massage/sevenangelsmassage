@@ -248,7 +248,7 @@ class ControllerDurabilityTests(unittest.TestCase):
         self.assertEqual(durable.payload["phase"], "active")
         self.assertEqual(len(cf.writes), 2)
         self.assertEqual([call.args[0] for call in session.request.call_args_list],
-                         ["GET", "GET", "GET", "PATCH", "GET"] * 2)
+                         ["GET", "GET", "PATCH", "GET"] * 2)
 
     def test_actual_routine_tick_learns_open_and_closed_manual_input(self):
         cf, clients, journal = fixtures.SwitchTests().configured()
@@ -309,9 +309,36 @@ class ControllerDurabilityTests(unittest.TestCase):
             self.assertEqual(output.call_count, 4)
             # deSEC never contained the new value: no unnecessary write.
             self.assertEqual([call.args[0] for call in session.request.call_args_list],
-                             ["GET", "GET", "GET"])
+                             ["GET", "GET"])
             legacy_a.assert_not_called()
             legacy_aaaa.assert_not_called()
+
+    def test_one_prewrite_round_still_refuses_changed_source_desec_or_issue(self):
+        from desec_atomic import AtomicUpdateError
+        for drift in ("cloudflare", "desec", "issue"):
+            with self.subTest(drift=drift):
+                cf, clients, journal = fixtures.SwitchTests().configured()
+                prior = ordinary.inventory(cf)
+                snapshots = {kind: api.snapshot() for kind, api in clients.items()}
+                expected = fixtures.SwitchTests.closed
+                plan = switch.plan_switch(32, expected, prior, snapshots, journal=journal)
+                transport = Mock()
+                transport.snapshot_pair.return_value = snapshots
+                control = Mock(return_value=expected)
+                if drift == "cloudflare":
+                    cf.rows["f" * 32] = row("8.8.8.8", "Manual changed before write")
+                elif drift == "desec":
+                    transport.snapshot_pair.return_value = {**snapshots, "AAAA": snapshot("2001:4860:4860::8888")}
+                else:
+                    # Last issue read changes after deSEC preflight.
+                    control.side_effect = [expected, expected, fixtures.SwitchTests.opened]
+                with self.assertRaises((dns.ControllerError, AtomicUpdateError)):
+                    switch.apply_once(cf, {}, prior, snapshots, plan, control, expected,
+                                      bulk_token="test-bulk", parallel_ordinary=True,
+                                      bulk_transport=transport)
+                self.assertFalse(cf.writes)
+                transport.request.assert_not_called()
+                transport.snapshot_pair.assert_called_once()
 
     def test_parallel_rejection_reports_partial_without_reissuing_either_provider(self):
         from dual_controller import CFError

@@ -75,6 +75,7 @@ def render_publication(receipt, stage, seconds, operational, run_url, now):
     number, expected = op["issue"], op["state"]
     request = "START" if expected == "open" else "STOP"
     title = {
+        "api": ("🟢" if expected == "open" else "🟦") + f" {request} — Both APIs Verified",
         "pending": "⏳ Authoritative Publication Pending",
         "operational": ("🟢" if expected == "open" else "🟦") + f" {request} — Operationally Verified",
         "full": "✅ Full Authoritative Convergence",
@@ -83,7 +84,11 @@ def render_publication(receipt, stage, seconds, operational, run_url, now):
         "superseded": "ℹ️ Observation Only — Switch Superseded",
         "target_changed": "⚠️ Publication Target Changed — Review Current State",
     }[stage]
-    status = ("All four authoritative nameservers cryptographically verified" if stage == "full" else
+    status = (("Ordinary DNS write/readback complete; independent DNSSEC monitoring remains active"
+               if number == 32 else
+               "DNS write/readback complete; authoritative publication is monitored independently")
+              if stage == "api" else
+              "All four authoritative nameservers cryptographically verified" if stage == "full" else
               "Observation no longer applies to the current issue" if stage == "superseded" else
               "Current provider API state differs from the original receipt; current publication is unverified" if stage == "target_changed" else
               "Hazel, Nick and deSEC NS1 cryptographically verified; full convergence pending" if operational else
@@ -99,6 +104,10 @@ def render_publication(receipt, stage, seconds, operational, run_url, now):
         f"Elapsed: {seconds:.3f} seconds from issue event",
         f"Both API readbacks verified at {op['api_verified_seconds']:.3f} seconds from issue event",
     ]
+    if stage == "api":
+        lines.append("API performance: " + (
+            "Within 10 seconds" if seconds <= 10 else "Exceeded 10 seconds") +
+            (" (ordinary API completion)" if number == 32 else " (not authoritative publication verification)"))
     if stage == "operational":
         lines.append("Performance: " + (
             "10-second objective met" if seconds <= 10 else

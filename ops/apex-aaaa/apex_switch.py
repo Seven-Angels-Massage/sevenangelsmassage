@@ -118,16 +118,19 @@ def apply_once(cf, clients, before, snapshots, plan, read_control, expected, *, 
         guard_mutation()
 
     with ThreadPoolExecutor(max_workers=4) as pool:
-        # Atomic switches use the single combined apex collection read;
-        # legacy paths retain their existing scoped readers.
-        combined = pool.submit(bulk_transport.snapshot_pair) if bulk_transport else None
-        revisions = {} if combined else {kind: pool.submit(api.snapshot) for kind, api in clients.items()}
-        cf_revision = pool.submit(ordinary.inventory, cf)
-        control = pool.submit(read_control)
-        if (not dns.same_issue_revision(control.result(), expected) or cf_revision.result() != before
-                or (combined is not None and combined.result() != snapshots)
-                or any(job.result() != snapshots[kind] for kind, job in revisions.items())):
-            raise dns.ControllerError("Apex records or the issue changed before the switch write")
+        # The combined ordinary path below already re-reads deSEC in
+        # prepare_atomic and Cloudflare/control immediately before dispatch.
+        # Do not repeat that same preflight round. Keep legacy/managed paths
+        # unchanged, and retain both last pre-write checks and API readback.
+        if not (parallel_ordinary and bulk_transport is not None):
+            combined = pool.submit(bulk_transport.snapshot_pair) if bulk_transport else None
+            revisions = {} if combined else {kind: pool.submit(api.snapshot) for kind, api in clients.items()}
+            cf_revision = pool.submit(ordinary.inventory, cf)
+            control = pool.submit(read_control)
+            if (not dns.same_issue_revision(control.result(), expected) or cf_revision.result() != before
+                    or (combined is not None and combined.result() != snapshots)
+                    or any(job.result() != snapshots[kind] for kind, job in revisions.items())):
+                raise dns.ControllerError("Apex records or the issue changed before the switch write")
 
         def apply_cloudflare():
             uncertain = False
@@ -790,7 +793,6 @@ def monitor_publication():
 
     with ThreadPoolExecutor(max_workers=1) as notices, ThreadPoolExecutor(max_workers=2) as background:
         recursive = None
-        domain_timing = background.submit(timing)
 
         def report(stage, seconds, operational):
             nonlocal recursive
@@ -804,9 +806,23 @@ def monitor_publication():
             if stage == "operational":
                 recursive = background.submit(publication.report_recursive, targets, VALIDATE)
 
+        # The receipt is proof of API readback, not authoritative propagation.
+        # Announce that independently, even when an authority is very slow.
+        # Do not notify for a superseded control.
+        if not still_current():
+            report("superseded", (chat.utcnow() - event_time).total_seconds(), False)
+            return
+        report("api", receipt["operation"]["api_verified_seconds"], False)
+        # Ordinary values are manually trusted. The independent DNSSEC
+        # watchdog remains unchanged, but #32 needs no per-switch publication
+        # or recursive probes, delay rechecks, or domain timing API request.
+        if number == ordinary.ISSUE_NUMBER:
+            return
+
+        domain_timing = background.submit(timing)
         result = watch(lambda *, full: authoritative(targets, report=True, full=full),
                        still_current, report, elapsed=(chat.utcnow() - event_time).total_seconds(),
-                       target_status=target_status, fast_until=15 if number == 32 else 30)
+                       target_status=target_status, fast_until=30)
         if result not in {"superseded", "target_changed"}:
             # Refresh recursive visibility at the final observation, even if the
             # early background sample preceded full authoritative convergence.
