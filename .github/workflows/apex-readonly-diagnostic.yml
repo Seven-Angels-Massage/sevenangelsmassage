@@ -1,10 +1,9 @@
-name: SAM apex read-only combined deSEC inventory diagnostic
+name: SAM apex read-only main protection diagnostic
 on:
   push:
     branches: [dns/apex-readonly-diagnostic-20261212]
 permissions:
   contents: read
-  issues: read
 concurrency:
   group: sam-apex-readonly-diagnostic-20261212
   cancel-in-progress: false
@@ -21,85 +20,8 @@ jobs:
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
         with:
           python-version: "3.12"
-      - name: Combined deSEC A and AAAA GET — read-only
+      - name: Verify main ruleset metadata — GitHub read-only
         env:
-          DIAGNOSTIC_API_TOKEN: ${{ secrets.DESEC_APEX_BULK_TOKEN }}
-          PYTHONPATH: ops/apex-aaaa
-        run: |
-          python -u - <<'PY'
-          """Read-only combined apex RRset diagnostic; never prints credentials or record values."""
-          import json
-          import os
-          import ssl
-          import time
-          from urllib.error import HTTPError
-          from urllib.request import Request, build_opener, HTTPSHandler, ProxyHandler
-          from apex_readonly_diag import DES, KINDS, DOMAIN, LIMIT, NoRedirect, normalize
-          
-          def run(token):
-              if not token or any(c.isspace() for c in token):
-                  raise ValueError("credential unavailable")
-              opener = build_opener(ProxyHandler({}), NoRedirect(), HTTPSHandler(context=ssl.create_default_context()))
-              def read(suffix, absent=False):
-                  request = Request(DES + suffix, method="GET", headers={"Authorization":"Token " + token, "Accept":"application/json"})
-                  try:
-                      with opener.open(request, timeout=10) as response:
-                          if response.status != 200 or response.headers.get("Link"):
-                              raise ValueError("incomplete response")
-                          data = response.read(LIMIT + 1)
-                          if len(data) > LIMIT:
-                              raise ValueError("response too large")
-                          return json.loads(data)
-                  except HTTPError as err:
-                      if absent and err.code == 404:
-                          return None
-                      raise
-              def rrset(row, kind):
-                  if row is None:
-                      return None
-                  if (row.get("domain") != DOMAIN or row.get("subname") != "" or row.get("type") != kind
-                          or type(row.get("ttl")) is not int or not isinstance(row.get("touched"), str)
-                          or not row["touched"]):
-                      raise ValueError("unexpected RRset metadata")
-                  return (normalize(row["records"], kind), row["ttl"], row["touched"])
-              start = time.monotonic()
-              rows = read("rrsets/?subname=")
-              elapsed = time.monotonic() - start
-              if not isinstance(rows, list) or len(rows)>500:
-                  raise ValueError("unexpected collection shape")
-              found = dict.fromkeys(KINDS)
-              for row in rows:
-                  if row.get("domain") != DOMAIN or row.get("subname") != "":
-                      raise ValueError("unexpected domain or subname")
-                  kind = row.get("type")
-                  if kind in found:
-                      if found[kind] is not None:
-                          raise ValueError("duplicate RRset")
-                      found[kind] = rrset(row, kind)
-              separate = {kind:rrset(read("rrsets/@/"+kind+"/", absent=True),kind) for kind in KINDS}
-              if found != separate:
-                  raise ValueError("combined and separate read mismatch")
-              if not found["A"] or "75.2.60.5" not in found["A"][0]:
-                  raise ValueError("protected address missing")
-              print("PASS: combined deSEC apex GET matches separate A and AAAA GETs; no writes")
-              print("Combined GET duration: %.3f seconds; A count=%d; AAAA count=%d" %
-                    (elapsed, len(found["A"][0]), len(found["AAAA"][0]) if found["AAAA"] else 0))
-          
-          if __name__ == "__main__":
-              try:
-                  run(os.getenv("DIAGNOSTIC_API_TOKEN", ""))
-              except HTTPError as exc:
-                  print("UNVERIFIED: read returned HTTP", exc.code)
-                  raise SystemExit(1) from None
-              except Exception:
-                  print("UNVERIFIED: credential, transport, response or inventory mismatch")
-                  raise SystemExit(1) from None
-          PY
-
-      - name: Ordinary inventory initialization prerequisites — read-only
-        env:
-          CF_READ_TOKEN: ${{ secrets.CLOUDFLARE_APEX_AAAA_TOKEN }}
-          DESEC_READ_TOKEN: ${{ secrets.DESEC_APEX_BULK_TOKEN }}
           GITHUB_TOKEN: ${{ github.token }}
           PYTHONPATH: ops/apex-aaaa
         run: |
@@ -107,8 +29,7 @@ jobs:
           import os, json, ssl
           from urllib.request import Request, build_opener, HTTPSHandler, ProxyHandler
           from urllib.error import HTTPError
-          from concurrent.futures import ThreadPoolExecutor
-          from apex_readonly_diag import NoRedirect, cloudflare_inventory, desec_inventory
+          from apex_readonly_diag import NoRedirect
           BASE = 'https://api.github.com/repos/Seven-Angels-Massage/sevenangelsmassage'
           def get(path, absent=False):
               opener = build_opener(ProxyHandler({}), NoRedirect(), HTTPSHandler(context=ssl.create_default_context()))
@@ -121,37 +42,16 @@ jobs:
                   if absent and err.code == 404:
                       return None
                   raise
-          def main():
-              # Minimal bootstrap prerequisite checks; never creates a branch or key.
-              with ThreadPoolExecutor(max_workers=5) as pool:
-                  cf = pool.submit(cloudflare_inventory, os.environ['CF_READ_TOKEN'])
-                  ds = pool.submit(desec_inventory, os.environ['DESEC_READ_TOKEN'])
-                  state = pool.submit(get, '/issues/32')
-                  main = pool.submit(get, '/branches/main')
-                  rule = pool.submit(get, '/rulesets/29334046')
-                  branch = main.result(); policy = rule.result(); issue = state.result()
-                  cf_data = cf.result(); ds_data = ds.result()
-              protected = (branch.get('protected') is True and policy.get('enforcement') == 'active'
-                  and policy.get('target') == 'branch'
-                  and policy.get('conditions',{}).get('ref_name') == {'exclude': [], 'include': ['refs/heads/main']}
-                  and {'update','deletion','non_fast_forward'} <= {r.get('type') for r in policy.get('rules',[])}
-                  and policy.get('bypass_actors') == [{'actor_id':5,'actor_type':'RepositoryRole','bypass_mode':'always'}])
-              absent = get('/git/ref/heads/dns/ordinary-apex-state', absent=True) is None
-              agreement = all(cf_data['families'][k]['records'] == ds_data['families'][k]['records']
-                              and cf_data['families'][k]['ttl'] == ds_data['families'][k]['ttl']
-                              and cf_data['families'][k]['dns_only'] for k in ('A','AAAA'))
-              current = get('/issues/32')
-              active = issue.get('state') == 'open' and issue.get('closed_at') is None and current.get('state') == 'open' and current.get('updated_at') == issue.get('updated_at')
-              print('Bootstrap prerequisites: main_ruleset=%s state_branch_absent=%s issue32_START=%s provider_inventory_equal=%s' % (protected, absent, active, agreement))
-              if not (protected and absent and active and agreement):
-                  raise SystemExit(1)
-              print('PASS: read-only storage initialization prerequisites; no state or credentials created')
           try:
-              main()
+              branch = get('/branches/main'); rule = get('/rulesets/29334046')
+              print('MAIN_PROTECTED', branch.get('protected'), 'MAIN_SHA', branch.get('commit',{}).get('sha'))
+              print('RULE_METADATA', json.dumps({k:rule.get(k) for k in ('id','enforcement','target','conditions','bypass_actors')},sort_keys=True))
+              print('RULE_TYPES', sorted(r.get('type') for r in rule.get('rules',[])))
+              print('RULE_BYPASS_FIELD_PRESENT', 'bypass_actors' in rule)
           except HTTPError as err:
-              print('UNVERIFIED bootstrap prerequisite GET HTTP', err.code)
+              print('UNVERIFIED ruleset GET HTTP',err.code)
               raise SystemExit(1) from None
           except Exception:
-              print('UNVERIFIED bootstrap prerequisite transport or response')
+              print('UNVERIFIED ruleset response')
               raise SystemExit(1) from None
           PY
