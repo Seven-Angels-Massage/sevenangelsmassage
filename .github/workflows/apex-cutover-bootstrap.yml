@@ -1,0 +1,162 @@
+name: SAM controlled apex inventory staging
+on:
+  push:
+    branches: [diagnostics/apex-cutover-state-20261213]
+    paths: [.github/workflows/apex-cutover-bootstrap.yml]
+permissions: {}
+concurrency:
+  group: sam-apex-cutover-state-staging
+  cancel-in-progress: false
+jobs:
+  snapshot:
+    if: github.repository == 'Seven-Angels-Massage/sevenangelsmassage' && github.ref == 'refs/heads/diagnostics/apex-cutover-state-20261213' && github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: read
+      actions: read
+    outputs:
+      payload: ${{ steps.snapshot.outputs.payload }}
+      staged: ${{ steps.snapshot.outputs.staged }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: 4354adfde1a447554b52994ad9469d796e8b52de
+          persist-credentials: false
+          sparse-checkout: ops/apex-aaaa
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: "3.12"
+      - run: python -m pip install --disable-pip-version-check --no-input -r ops/apex-aaaa/requirements.txt
+      - name: Read-only exact API and signed DNS snapshot, no DNS mutations
+        id: snapshot
+        env:
+          PYTHONPATH: ops/apex-aaaa
+          GITHUB_TOKEN: ${{ github.token }}
+          CLOUDFLARE_APEX_AAAA_TOKEN: ${{ secrets.CLOUDFLARE_APEX_AAAA_TOKEN }}
+          DESEC_APEX_BULK_TOKEN: ${{ secrets.DESEC_APEX_BULK_TOKEN }}
+          CUTOVER_MODE: preflight
+        run: |
+          python -u - <<'PY'
+          import base64, os, ipaddress, json, requests
+          from concurrent.futures import ThreadPoolExecutor
+          from functools import partial
+          import apex_ipv4, apex_publication as pub, controller as dns
+          import ordinary_apex as ordinary, ordinary_state, ordinary_bootstrap as bootstrap
+          import dual_controller
+          EXPECTED = '9436feb36ecb778285e8adae7fabc5776efc7e72'
+          class ReadOnlyCloudflare(dual_controller.Cloudflare):
+              def request(self, method, **kwargs):
+                  assert method == 'GET'
+                  return super().request(method, **kwargs)
+          class ReadOnlyA(apex_ipv4.DeSECA):
+              def request(self, method, *args, **kwargs):
+                  assert method == 'GET'
+                  return super().request(method, *args, **kwargs)
+          class ReadOnlyAAAA(dns.DeSEC):
+              def request(self, method, *args, **kwargs):
+                  assert method == 'GET'
+                  return super().request(method, *args, **kwargs)
+          def norm(values, kind):
+              parsed = [ipaddress.ip_address(x) for x in values]
+              version = 4 if kind == 'A' else 6
+              assert all(x.version == version and x.is_global and not x.is_multicast for x in parsed)
+              return tuple(sorted(str(x) for x in parsed))
+          def main():
+              token = os.environ['GITHUB_TOKEN']
+              staged = os.environ['CUTOVER_MODE'] == 'stage'
+              git = bootstrap.Git(requests.Session(), token)
+              assert git.check_main() == EXPECTED
+              git.check_absent()
+              def controls():
+                  states = [git.request('GET', '/issues/'+str(i), 200) for i in (4,25,32)]
+                  assert all(s['state'] == 'open' and s['closed_at'] is None for s in states)
+                  return [(s['id'],s['updated_at']) for s in states]
+              def admission():
+                  state = git.request('GET', '/actions/workflows/433965164', 200)['state']
+                  assert state == ('disabled_manually' if staged else 'active')
+              admission()
+              before_controls = controls()
+              cf = ReadOnlyCloudflare(os.environ['CLOUDFLARE_APEX_AAAA_TOKEN'],read_attempts=1)
+              a = ReadOnlyA(os.environ['DESEC_APEX_BULK_TOKEN'],read_attempts=1)
+              aaaa = ReadOnlyAAAA(os.environ['DESEC_APEX_BULK_TOKEN'],read_attempts=1)
+              get = lambda: bootstrap.read_snapshot(cf, {'A':a,'AAAA':aaaa}, ordinary.control)
+              first,targets = get()
+              second,again = get()
+              assert first == second and targets == again
+              assert '75.2.60.5' in targets['A']
+              evidence={}
+              with ThreadPoolExecutor(max_workers=2) as pool:
+                  f = pool.submit(dns.discover, evidence)
+                  ds = pub.trusted_ds()
+                  endpoints, trusted_cf = f.result()
+              assert trusted_cf and ds
+              validators={k:partial(norm,kind=k) for k in ('A','AAAA')}
+              pairs=[(host,ip) for host,ips in endpoints.items() for ip in ips]
+              assert all(endpoints.get(host) and evidence.get(host,{}).get('agreed') for host in (*dns.CF_NS,*dns.DESEC_NS))
+              def query(pair):
+                  return pub.at_endpoint(pair[1], lambda: ds, targets, validators, dual_controller.TTL)
+              with ThreadPoolExecutor(max_workers=min(16,len(pairs))) as pool:
+                  answers = list(pool.map(query,pairs))
+              assert all({r['type'] for r in rows} == {'A','AAAA'} and all(r['verified'] for r in rows) for rows in answers)
+              final,last = get()
+              assert final == first and last == targets and controls() == before_controls
+              admission()
+              assert git.check_main() == EXPECTED
+              git.check_absent()
+              records=[r for _,r in ordinary.ordinary(first[2]).values()]
+              payload=ordinary_state.initial(records)
+              data=ordinary_state.encode(payload)
+              assert ordinary_state.decode(data)==payload
+              print('SAM_PRECUTOVER_PASS',json.dumps({'main':EXPECTED,'api_equal':True,'exact_signed_authority_answers':sum(len(x) for x in answers),'A':len(targets['A']),'AAAA':len(targets['AAAA']),'ordinary_A':sum(r['type']=='A' for r in records),'ordinary_AAAA':sum(r['type']=='AAAA' for r in records),'blob':ordinary_state.blob_sha(data),'mode':os.environ['CUTOVER_MODE'],'no_dns_writes':True}))
+              with open(os.environ['GITHUB_OUTPUT'],'a') as f:
+                  f.write('payload='+base64.b64encode(data).decode()+'\n')
+                  f.write('staged='+str(staged).lower()+'\n')
+          try: main()
+          except Exception as e:
+              print('SAM_PRECUTOVER_HELD',type(e).__name__)
+              raise SystemExit(1) from None
+          PY
+  object:
+    if: needs.snapshot.outputs.staged == 'true'
+    needs: snapshot
+    runs-on: ubuntu-24.04
+    timeout-minutes: 4
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: 4354adfde1a447554b52994ad9469d796e8b52de
+          persist-credentials: false
+          sparse-checkout: ops/apex-aaaa
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: "3.12"
+      - run: python -m pip install --disable-pip-version-check --no-input -r ops/apex-aaaa/requirements.txt
+      - name: Stage only verified parentless inventory Git object, no refs or DNS writes
+        env:
+          PYTHONPATH: ops/apex-aaaa
+          GITHUB_TOKEN: ${{ github.token }}
+          PAYLOAD: ${{ needs.snapshot.outputs.payload }}
+        run: |
+          python -u - <<'PY'
+          import base64, os, requests
+          import ordinary_bootstrap as bootstrap, ordinary_state as state
+          try:
+              data=base64.b64decode(os.environ['PAYLOAD'], validate=True)
+              payload=state.decode(data)
+              assert state.encode(payload)==data and payload['phase']=='active' and payload['retired']==[]
+              git=bootstrap.Git(requests.Session(),os.environ['GITHUB_TOKEN'])
+              assert git.check_main()=='9436feb36ecb778285e8adae7fabc5776efc7e72'
+              assert git.request('GET','/actions/workflows/433965164',200)['state']=='disabled_manually'
+              git.check_absent()
+              commit=git.create_objects({state.PATH:data})
+              git.check_absent()
+              print('SAM_ROOT_OBJECT_STAGED',commit,state.blob_sha(data),'NO_REF_CREATED')
+          except Exception as e:
+              print('SAM_ROOT_OBJECT_HELD',type(e).__name__)
+              raise SystemExit(1) from None
+          PY
