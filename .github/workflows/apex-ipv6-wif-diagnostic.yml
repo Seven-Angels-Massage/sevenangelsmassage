@@ -19,7 +19,7 @@ jobs:
             ops/apex-aaaa/ipv6_witness.py
             ops/apex-aaaa/witness_evidence.py
           sparse-checkout-cone-mode: false
-      - name: Qualify the actual controller witness transport and admission helper
+      - name: Qualify final controller witness transport and admission helper
         shell: bash
         run: |
           PYTHONPATH=ops/apex-aaaa python3 -B - <<'PY'
