@@ -27,7 +27,8 @@ class Tests(unittest.TestCase):
         self.assertTrue(d.apex_a_ready([fixed(),extra(IPS[0])]))
         self.assertTrue(d.apex_a_ready([fixed(),extra(IPS[0],comment="manual")]))
         self.assertTrue(d.apex_a_ready([fixed(),extra(MANUAL,comment="manual")]))
-        for rows in ([fixed(),fixed()],[fixed(),extra("8.8.8.8")],[fixed(),extra(IPS[0],proxied=True)],[fixed(ttl=300)]):
+        self.assertTrue(d.apex_a_ready([fixed(),extra("8.8.8.8")]))
+        for rows in ([fixed(),fixed()],[fixed(),extra("10.0.0.1")],[fixed(),extra(IPS[0],proxied=True)],[fixed(ttl=300)]):
             self.assertFalse(d.apex_a_ready(rows))
     def test_cloudflare_batch_preserves_fixed(self):
         api=a.CloudflareA("fake",session=Mock())

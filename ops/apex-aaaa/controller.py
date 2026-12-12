@@ -13,7 +13,7 @@ from __future__ import annotations
 import argparse
 import base64
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 import ipaddress
 import json
@@ -118,6 +118,14 @@ class MaintenanceState:
     state: str  # open permits automatic policy; closed withdraws; unknown holds
     detail: str = ""
     closed_at: str | None = None
+    updated_at: str | None = field(default=None, compare=False)
+
+
+def same_issue_revision(current, expected):
+    """Compare a captured issue revision, not just its open/closed state."""
+    return current == expected and (
+        not getattr(expected, "updated_at", None) or current.updated_at == expected.updated_at
+    )
 
 
 def read_maintenance_state(token: str = "", session=None, *,
@@ -156,7 +164,8 @@ def read_maintenance_state(token: str = "", session=None, *,
                 or issue["number"] != issue_number or issue.get("html_url") != issue_url
                 or "pull_request" in issue or issue.get("state") not in ("open", "closed")):
             return MaintenanceState("unknown", "Maintenance issue identity or state did not match")
-        return MaintenanceState(issue["state"], "Verified pinned maintenance issue", issue.get("closed_at"))
+        return MaintenanceState(issue["state"], "Verified pinned maintenance issue",
+                                issue.get("closed_at"), issue.get("updated_at"))
     except (requests.RequestException, ValueError, TypeError, RecursionError):
         return MaintenanceState("unknown", "Maintenance issue could not be read safely")
     finally:
@@ -178,7 +187,7 @@ def checked_maintenance(reader: Callable[[], MaintenanceState]) -> MaintenanceSt
 
 
 def ipv6_records(values) -> tuple[str, ...]:
-    if not isinstance(values, (list, tuple)) or len(values) > 32:
+    if not isinstance(values, (list, tuple)):
         raise ControllerError("Unexpected AAAA record list")
     parsed = []
     for value in values:
@@ -188,7 +197,7 @@ def ipv6_records(values) -> tuple[str, ...]:
             address = ipaddress.ip_address(value)
         except ValueError as exc:
             raise ControllerError("Invalid AAAA address") from exc
-        if address.version != 6 or not address.is_global or address.ipv4_mapped:
+        if address.version != 6 or not address.is_global or address.is_multicast or address.ipv4_mapped or address.scope_id is not None:
             raise ControllerError("AAAA address is not public native IPv6")
         parsed.append(address.compressed)
     return tuple(sorted(set(parsed)))
@@ -314,8 +323,11 @@ def discover_at(resolver: str, hostname: str) -> Discovery:
         return Discovery(detail="DoH failure: " + type(exc).__name__, http_status=status, http_version=protocol)
 
 
-def discover(diagnostics: dict | None = None, *, include_desec: bool = True) -> tuple[dict[str, tuple[str, ...]], bool]:
+def discover(diagnostics: dict | None = None, *, include_desec: bool = True,
+             include_deferred: bool = True) -> tuple[dict[str, tuple[str, ...]], bool]:
     nameservers = (*CF_NS, *DESEC_NS) if include_desec else CF_NS
+    if not include_deferred:
+        nameservers = tuple(name for name in nameservers if name != DESEC_NS[1])
     jobs = [(hostname, resolver) for hostname in nameservers
             for resolver in DOH_RESOLVERS]
     with ThreadPoolExecutor(max_workers=len(jobs)) as pool:
@@ -469,6 +481,8 @@ class DeSEC:
                 raise ControllerError("Scope guard rejected API read")
         elif method == "PATCH" and url == API_BULK:
             self.assert_payload(payload)
+            from apex_priority import guard_mutation
+            guard_mutation(error=ControllerError)
         else:
             raise ControllerError("Scope guard rejected API operation")
         attempts = self.read_attempts if method == "GET" else 1

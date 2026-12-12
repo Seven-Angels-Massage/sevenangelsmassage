@@ -106,8 +106,6 @@ def reconcile(api, desired, control, read_state, *, verify_mirror=verify_publica
         if wanted & initial.baseline.keys():
             raise CFError("BUNNY_CF_ADDRESS_OWNED_ELSEWHERE")
         if missing := wanted - current:
-            if len(full) + len(missing) > 32:
-                raise CFError("BUNNY_CF_RRSET_LIMIT")
             pending.update(missing)
         elif current - wanted and (control == "closed" or verify_mirror(tuple(sorted(full)), rrtype=rrtype)):
             # Require the same complete signed overlap at both DNS providers before retirement.

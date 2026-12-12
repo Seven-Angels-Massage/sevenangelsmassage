@@ -63,7 +63,7 @@ class PolicyTests(unittest.TestCase):
     def run_case(self, observation=None, *, saved=None, trusted=True, apply=True, env=ENV,
                  maintenance_only=False, state_error=False, restore_ownership=None, now=NOW):
         with patch.object(c, "discover", return_value=(ENDPOINTS, trusted)) as discovery, \
-             patch.object(c, "fetch_cf_ipv6_ranges", return_value=NETS), \
+             patch.object(d, "https_ok", return_value=True), \
              patch.object(d, "sample", return_value=observation or sample()) as probe, \
              patch.object(d.time, "sleep") as sleep:
             result = d.run(apply, env, cf_api=self.cf, ds_api=self.ds, maintenance_reader=self.reader,

@@ -26,6 +26,8 @@ import controller as c
 import chat_notify as n
 from monthly_event import record_delta
 import reconcile_state as memory
+from candidate_https import https_ok
+import ipv6_witness
 
 TTL = 900
 # Run 47932522886 verified these four ordinary apex records at deSEC before
@@ -44,11 +46,12 @@ MANAGED_A_COMMENT = "SAM managed apex IPv4 backup"
 MANAGED_AAAA_COMMENT = "SAM managed apex IPv6 backup"
 SOURCE_CNAME = n.MANAGED_SOURCE_TARGET
 CF_ATTEMPTS = 4
+HEALTHY_START_INTERVAL = 0.7  # Explicit START only; routine/outage cadence stays at five seconds.
 ROOTS = ("198.41.0.4", "192.33.4.12")
 
 
 def cf_ipv4_records(values):
-    if not isinstance(values, (list, tuple)) or len(values) > 32:
+    if not isinstance(values, (list, tuple)):
         raise c.ControllerError("Invalid Cloudflare IPv4 set")
     result = []
     for value in values:
@@ -56,15 +59,15 @@ def cf_ipv4_records(values):
             ip = c.ipaddress.IPv4Address(value)
         except (ValueError, TypeError) as exc:
             raise c.ControllerError("Invalid Cloudflare IPv4 address") from exc
-        if not isinstance(value, str) or not ip.is_global or not any(ip in net for net in c.CF_V4):
-            raise c.ControllerError("IPv4 address outside approved Cloudflare ranges")
+        if not isinstance(value, str) or not ip.is_global or ip.is_multicast:
+            raise c.ControllerError("Invalid public IPv4 source address")
         result.append(str(ip))
     return tuple(sorted(set(result)))
 
 
-def apex_ipv4_records(values, limit=65):
+def apex_ipv4_records(values):
     """Normalize public IPv4 addresses without assuming their hosting provider."""
-    if not isinstance(values, (list, tuple)) or len(values) > limit:
+    if not isinstance(values, (list, tuple)):
         raise c.ControllerError("Invalid apex IPv4 set")
     addresses = []
     for value in values:
@@ -72,7 +75,7 @@ def apex_ipv4_records(values, limit=65):
             address = c.ipaddress.IPv4Address(value)
         except (ValueError, TypeError) as exc:
             raise c.ControllerError("Invalid apex IPv4 address") from exc
-        if not isinstance(value, str) or not address.is_global:
+        if not isinstance(value, str) or not address.is_global or address.is_multicast:
             raise c.ControllerError("Invalid public apex IPv4 address")
         addresses.append(str(address))
     if len(set(addresses)) != len(addresses):
@@ -128,12 +131,15 @@ class Cloudflare:
         self.sleep = sleep
         self.read_attempts = read_attempts
 
-    def request(self, method, *, name=None, payload=None):
-        if method == "GET" and name in (c.DOMAIN, SOURCE) and payload is None:
+    def request(self, method, *, name=None, payload=None, page=1):
+        if (method == "GET" and name in (c.DOMAIN, SOURCE) and payload is None
+                and type(page) is int and page >= 1):
             url = CF_URL
-            params = {"name": name, "per_page": 100, "page": 1}
-        elif method == "POST" and name is None and isinstance(payload, dict):
+            params = {"name": name, "per_page": 100, "page": page}
+        elif method == "POST" and name is None and isinstance(payload, dict) and page == 1:
             url, params = CF_URL + "/batch", None
+            from apex_priority import guard_mutation
+            guard_mutation()
         else:
             raise CFError("CF_SCOPE_GUARD")
         attempts = self.read_attempts if method == "GET" else 1
@@ -165,17 +171,38 @@ class Cloudflare:
         raise CFError("CF_API_TRANSPORT")
 
     def list_name(self, name):
-        data = self.request("GET", name=name)
-        rows, info = data.get("result"), data.get("result_info")
-        if (not isinstance(rows, list) or len(rows) >= 100
-                or not isinstance(info, dict) or info.get("total_pages") not in (0, 1)
-                or type(info.get("total_count")) is not int or info["total_count"] != len(rows)
-                or any(not isinstance(row, dict) or row.get("name") != name for row in rows)):
-            raise CFError("CF_API_RESPONSE")
-        return rows
+        rows, ids = [], set()
+        page, expected = 1, None
+        while True:
+            data = self.request("GET", name=name, page=page)
+            part, info = data.get("result"), data.get("result_info")
+            if (not isinstance(part, list) or not isinstance(info, dict)
+                    or type(info.get("total_pages")) is not int or type(info.get("total_count")) is not int
+                    or info["total_pages"] < 0 or info["total_count"] < 0
+                    or info.get("page", page) != page or info.get("count", len(part)) != len(part)
+                    or any(not isinstance(row, dict) or row.get("name") != name for row in part)):
+                raise CFError("CF_API_RESPONSE")
+            revision = info["total_pages"], info["total_count"]
+            if expected is not None and revision != expected:
+                raise CFError("CF_CONCURRENT_CHANGE")
+            expected = revision
+            for row in part:
+                record_id = row.get("id")
+                if not isinstance(record_id, str) or record_id in ids:
+                    raise CFError("CF_API_RESPONSE")
+                ids.add(record_id)
+            rows.extend(part)
+            if page >= expected[0]:
+                if len(rows) != expected[1]:
+                    raise CFError("CF_API_RESPONSE")
+                return rows
+            if not part or len(rows) >= expected[1]:
+                raise CFError("CF_API_RESPONSE")
+            page += 1
 
-    def apex_snapshot(self):
-        apex = [row for row in self.list_name(c.DOMAIN) if row.get("type") == "AAAA"]
+    def apex_snapshot(self, *, rows=None):
+        apex = [row for row in (self.list_name(c.DOMAIN) if rows is None else rows)
+                if row.get("type") == "AAAA"]
         records = []
         baseline = []
         ids = set()
@@ -196,16 +223,18 @@ class Cloudflare:
                     raise CFError("CF_CONFIG_GUARD")
                 baseline.append(address)
         values = [r.address for r in records] + baseline
-        if len(apex) > 32 or len(ids) != len(apex) or len(set(values)) != len(values):
+        if len(ids) != len(apex) or len(set(values)) != len(values):
             raise CFError("CF_API_RESPONSE")
         return CFState(tuple(sorted(records, key=lambda r: r.id)), True, tuple(sorted(baseline)))
 
+    def source_ready(self):
+        cn = [r for r in self.list_name(SOURCE) if r.get("type") in {"A", "AAAA", "CNAME"}]
+        return (len(cn) == 1 and cn[0].get("type") == "CNAME"
+                and cn[0].get("content") == SOURCE_CNAME and cn[0].get("proxied") is True)
+
     def snapshot(self):
         apex = self.apex_snapshot()
-        cn = [r for r in self.list_name(SOURCE) if r.get("type") in {"A", "AAAA", "CNAME"}]
-        ready = (len(cn) == 1 and cn[0].get("type") == "CNAME"
-                 and cn[0].get("content") == SOURCE_CNAME and cn[0].get("proxied") is True)
-        return CFState(apex.records, ready, apex.baseline)
+        return CFState(apex.records, self.source_ready(), apex.baseline)
 
     def replace(self, initial, desired, *, guard=None, stop=False):
         """Read again before the batch; never use arbitrary IDs or modify A/www/source."""
@@ -440,24 +469,49 @@ def read_ds(api):
 
 def validate_aaaa_candidate(addresses):
     try:
-        c.validate_publish(addresses, c.fetch_cf_ipv6_ranges())
+        addresses = c.ipv6_records(addresses)
     except c.ControllerError:
-        return "DUAL_PREFIX_HOLD"
+        return "AAAA_HTTPS_HOLD"
+    if not addresses:
+        return "AAAA_HTTPS_HOLD"
+    # This validator runs on a changed/confirmed source, not the unchanged
+    # routine fast path or STOP. Only pay for the witness if local routing
+    # is positively unavailable; no auth or network call on healthy direct
+    # curl paths. Explicit START uses its already-prefetched witness instead.
+    if ipv6_witness.enabled():
+        routes = {ip: ipv6_witness.no_local_ipv6_route(ip) for ip in addresses}
+        if any(routes.values()):
+            witness = ipv6_witness.start_if_enabled()
+            if witness:
+                return witness.validate_cloudflare(addresses, https_ok, no_route=routes.__getitem__)
+    with ThreadPoolExecutor(max_workers=min(8, len(addresses))) as pool:
+        if not all(pool.map(https_ok, addresses)):
+            return "AAAA_HTTPS_HOLD"
     return None
 
 
-def confirmation_rounds(first, observe_next, sleep=None):
+def confirmation_rounds(first, observe_next, sleep=None, *, interval_for=None):
     """Sample a changed source with the common managed DNS confirmation cadence."""
     sleep = sleep or time.sleep
     samples = [first]
     for _ in range(c.ROUNDS - 1):
-        sleep(c.ROUND_INTERVAL)
+        sleep(c.ROUND_INTERVAL if interval_for is None else interval_for(samples))
         samples.append(observe_next(samples[-1]))
     return samples
 
 
+def healthy_start_interval(samples):
+    """Short cadence only while every observation agrees and both SOAs are healthy."""
+    if common_records(samples) and all(s.cf_soa_ok for s in samples):
+        return HEALTHY_START_INTERVAL
+    # The whole accumulated series must agree. Once unhealthy or changed,
+    # no subsequent observation in this series can re-enable the short gap.
+    return c.ROUND_INTERVAL
+
+
 def observe_managed_source(state, now, result, *, rrtype="AAAA",
-                           validate_candidate=validate_aaaa_candidate, sleep=None):
+                           validate_candidate=validate_aaaa_candidate, sleep=None,
+                           allow_closed_history=False, explicit_start=False, initial_discovery=None):
     """Use the same quorum, fast path and outage evidence for both families."""
     sleep = sleep or time.sleep
     diag = result.setdefault("bootstrap_diagnostics", {})
@@ -466,7 +520,10 @@ def observe_managed_source(state, now, result, *, rrtype="AAAA",
     for attempt in range(c.ROUNDS):
         if attempt:
             sleep(c.ROUND_INTERVAL)
-        endpoints, trusted = c.discover(diag, include_desec=False)
+        if attempt == 0 and initial_discovery is not None:
+            endpoints, trusted = initial_discovery(diag)
+        else:
+            endpoints, trusted = c.discover(diag, include_desec=False)
         if trusted:
             break
         if previous is not None:
@@ -488,13 +545,15 @@ def observe_managed_source(state, now, result, *, rrtype="AAAA",
     else:
         samples = [sample(endpoints, rrtype=rrtype)]
         source = common_records(samples)
-        fast = bool(source) and samples[0].cf_soa_ok and state["source"] == list(source)
+        fast = (bool(source) and samples[0].cf_soa_ok and state["source"] == list(source)
+                and (state["control"] != "closed" or allow_closed_history))
         result["fast_path"] = fast
         if fast:
             action, desired, reason = "sync", source, "DUAL_SYNC"
         else:
             samples = confirmation_rounds(samples[0], lambda last: sample(
-                endpoints, rrtype=rrtype, suspected=last.all_cf_down), sleep=sleep)
+                endpoints, rrtype=rrtype, suspected=last.all_cf_down), sleep=sleep,
+                interval_for=healthy_start_interval if explicit_start else None)
             action, desired, reason = decide(samples, True)
             if action == "sync":
                 validation_error = validate_candidate(desired)
@@ -509,7 +568,7 @@ def observe_managed_source(state, now, result, *, rrtype="AAAA",
 
 def run(apply=False, environ=None, *, maintenance_only=False, mirror_only=False, maintenance_reader=None,
         cf_api=None, ds_api=None, saved=None, invalidate=None, now=None, state_error=False,
-        restore_ownership=None):
+        restore_ownership=None, bulk=None):
     env = os.environ if environ is None else environ
     now = now or datetime.now(timezone.utc)
     state = deepcopy(memory.validate(saved)) if saved is not None else memory.empty()
@@ -554,9 +613,20 @@ def run(apply=False, environ=None, *, maintenance_only=False, mirror_only=False,
     elif closed:
         action, desired, reason = "withdraw", (), "DUAL_STOP"
         result["fast_path"] = False
-        state["source"] = None
+        # The atomic candidate retains only historical source evidence. A
+        # closed group never discovers or publishes from that history; an
+        # explicit future START must match fresh DNS and recheck HTTPS.
+        if bulk is None:
+            state["source"] = None
     else:
-        action, desired, reason = observe_managed_source(state, now, result)
+        import managed_discovery
+        if apply and managed_discovery.enabled():
+            proof = managed_discovery.run("AAAA", {"state": state, "now": now.isoformat()})
+            state.update(proof["state"])
+            result.update(proof["diagnostics"])
+            action, desired, reason = proof["answer"]
+        else:
+            action, desired, reason = observe_managed_source(state, now, result)
     if not apply:
         # Explicit read-only preview validates both credentials/configurations.
         with ThreadPoolExecutor(max_workers=2) as pool:
@@ -566,11 +636,12 @@ def run(apply=False, environ=None, *, maintenance_only=False, mirror_only=False,
         return finish(action, desired, reason, cf, ds, save_state=False)
     if state_error:
         return finish("hold", (), "DUAL_STATE_HOLD", *retained, save_state=False)
-    cf_down = reason == "DUAL_DNS_DOWN"
+    cf_down = action == "withdraw" and reason == "DUAL_DNS_DOWN"
+    prior_verified_desec = state["providers"]["desec"]
     if cf_api is None:
         return finish(action, desired, reason, status("CF_API_MISSING"), retained[1])
     try:
-        apex = cf_api.apex_snapshot()
+        apex = (bulk.initial_cf_snapshot(cf_api) if bulk is not None else cf_api.apex_snapshot())
         baseline = apex.baseline
     except CFError as exc:
         unavailable = exc.code in {"CF_API_TRANSPORT", "CF_API_HTTP_500", "CF_API_HTTP_502",
@@ -629,12 +700,33 @@ def run(apply=False, environ=None, *, maintenance_only=False, mirror_only=False,
         return c.checked_maintenance(reader).state == maintenance.state
 
     def reconcile_cf():
+        if bulk is not None:
+            try:
+                reader_cf = cf_api.apex_snapshot if closed or not need_cf else cf_api.snapshot
+                initial = apex
+                if need_cf:
+                    initial, provider = read_cf(cf_api, stop=closed)
+                    if provider["code"] != "CF_READY":
+                        return provider
+                    if initial != apex:
+                        raise CFError("CF_CONCURRENT_CHANGE")
+                changed = bulk.join_cloudflare(
+                    "AAAA", initial=initial, target=managed, change=need_cf,
+                    reader=reader_cf, request=cf_api.request, guard=guard, comment=MANAGED_AAAA_COMMENT)
+                if changed:
+                    record_changes["Cloudflare"] = record_delta(
+                        (row.address for row in initial.records), managed, changed)
+                    return status("CF_VERIFIED", verified=True, changed=True, action=action, verification="API")
+            except c.ControllerError as exc:
+                return cf_error(exc)
         if cf_down:
             return status("CF_RETAINED_DNS_DOWN")
         if action == "hold":
             return retained[0]
         if not need_cf:
             return status("CF_VERIFIED", verified=True, verification="CHECKPOINT")
+        if bulk is not None:
+            return status("CF_VERIFIED", verified=True, verification="API")
         initial, provider = read_cf(cf_api, stop=closed)
         if provider["code"] != "CF_READY":
             return provider
@@ -646,10 +738,53 @@ def run(apply=False, environ=None, *, maintenance_only=False, mirror_only=False,
         except c.ControllerError as exc:
             return cf_error(exc)
 
+    def bulk_guard():
+        if not guard():
+            return False
+        if cf_down:
+            from routine_atomic import emergency_guard
+            return emergency_guard(cf_api.apex_snapshot, baseline, cached=apex is None, error=CFError)
+        latest = cf_api.apex_snapshot()
+        return latest.ready and latest.baseline == baseline and latest.matches(managed)
+
+    def removal_guard(initial):
+        from routine_atomic import emergency_removal
+        return emergency_removal(initial, target, known_managed,
+                                 prior_verified_desec, cached=apex is None)
+
+    def invalidate_drift():
+        if invalidate is None:
+            raise c.ControllerError("Missing state invalidation")
+        state["providers"]["desec"] = None
+        invalidate()
+
     def reconcile_ds():
+        joined_initial = None
+        if bulk is not None:
+            try:
+                if ds_api is None:
+                    raise c.ControllerError("Missing deSEC reader")
+                if need_ds:
+                    minimum = ds_api.minimum_ttl()
+                    if minimum > TTL and target:
+                        return status("DESEC_TTL_BLOCKED")
+                joined_initial = bulk.initial_snapshot("AAAA", needs_read=need_ds, reader=ds_api.snapshot)
+            except c.ControllerError as exc:
+                return ds_error(exc)
         if not need_ds:
-            return status("DESEC_VERIFIED", verified=True, verification="CHECKPOINT")
-        initial, provider = read_ds(ds_api)
+            if bulk is None:
+                return status("DESEC_VERIFIED", verified=True, verification="CHECKPOINT")
+            try:
+                if ds_api is None:
+                    raise c.ControllerError("Missing deSEC reader")
+                outcome = bulk.join("AAAA", target=target, initial=joined_initial, needs_read=False,
+                                    reader=ds_api.snapshot, guard=bulk_guard, invalidate=invalidate_drift,
+                                    removal_guard=removal_guard if cf_down else None)
+                return status("DESEC_VERIFIED", verified=True,
+                              verification="API" if outcome["api_verified"] else "CHECKPOINT")
+            except c.ControllerError as exc:
+                return ds_error(exc)
+        initial, provider = ((joined_initial, status("DESEC_READY")) if bulk is not None else read_ds(ds_api))
         if provider["code"] != "DESEC_READY" and not (not target and provider["code"] == "DESEC_TTL_BLOCKED"):
             return provider
         try:
@@ -671,8 +806,13 @@ def run(apply=False, environ=None, *, maintenance_only=False, mirror_only=False,
 
             # The managed action can HOLD or withdraw while ordinary addresses are reconciled.
             write_action = "withdraw" if closed or not target else "sync"
-            outcome = safe_ds_reconcile(ds_api, initial, c.Decision(write_action, target, reason),
-                                        maintenance, checked_write_control, target_records=target)
+            if bulk is not None:
+                outcome = bulk.join("AAAA", target=target, initial=initial, needs_read=True,
+                                    reader=ds_api.snapshot, guard=bulk_guard, invalidate=invalidate_drift,
+                                    removal_guard=removal_guard if cf_down else None)
+            else:
+                outcome = safe_ds_reconcile(ds_api, initial, c.Decision(write_action, target, reason),
+                                            maintenance, checked_write_control, target_records=target)
             if not outcome.get("api_verified"):
                 return status("DESEC_RETAINED")
             added = set(managed) - current
@@ -687,10 +827,16 @@ def run(apply=False, environ=None, *, maintenance_only=False, mirror_only=False,
         except c.ControllerError as exc:
             return ds_error(exc)
 
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        cf_job = pool.submit(reconcile_cf)
-        ds_job = pool.submit(reconcile_ds)
-        cf, ds = cf_job.result(), ds_job.result()
+    if bulk is not None:
+        # Cloudflare is the source of truth. An unconfirmed family prevents the
+        # joined deSEC write; preserve the captured ownership metadata above.
+        cf = reconcile_cf()
+        ds = reconcile_ds() if cf["verified"] or cf["code"] in {"CF_RETAINED", "CF_RETAINED_DNS_DOWN"} else status("DESEC_RETAINED")
+    else:
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            cf_job = pool.submit(reconcile_cf)
+            ds_job = pool.submit(reconcile_ds)
+            cf, ds = cf_job.result(), ds_job.result()
     if cf["verified"]:
         state["providers"]["cloudflare"] = managed_list
     if ds["verified"]:
@@ -754,7 +900,7 @@ def safe_ds_reconcile(api, initial, decision, maintenance, reader, sleep=time.sl
         lambda: c.checked_maintenance(reader).state == maintenance.state, sleep)
 
 
-def main(argv=None):
+def main(argv=None, *, bulk=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--apply", action="store_true")
     parser.add_argument("--maintenance-only", action="store_true")
@@ -785,7 +931,7 @@ def main(argv=None):
                 state_error = True
         result = run(args.apply, maintenance_only=args.maintenance_only, mirror_only=args.mirror_only, saved=saved,
                      invalidate=store.invalidate if store else None, state_error=state_error,
-                     restore_ownership=ownership_store.restore_records if ownership_store else None)
+                     restore_ownership=ownership_store.restore_records if ownership_store else None, bulk=bulk)
         checkpoint = result.pop("checkpoint", None)
         if checkpoint is not None:
             memory.save(checkpoint, os.environ["DNS_STATE_PATH"])

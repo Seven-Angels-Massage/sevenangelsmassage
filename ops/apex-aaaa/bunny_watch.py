@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
+from copy import deepcopy
 from dataclasses import dataclass
 from datetime import timedelta
 from functools import cache
@@ -110,7 +111,8 @@ def public_ip(value, version=None):
         ip = ipaddress.ip_address(value)
     except ValueError:
         return None
-    if ip.is_global and not ip.is_multicast and (version is None or ip.version == version):
+    if (ip.is_global and not ip.is_multicast and getattr(ip, "ipv4_mapped", None) is None
+            and getattr(ip, "scope_id", None) is None and (version is None or ip.version == version)):
         return str(ip)
     return None
 
@@ -133,7 +135,7 @@ def source_answer(result, rrtype):
     if result.get("status") != "finished" or result.get("statusCode") != 0 or not authoritative_reply(result):
         return None
     rows = result.get("answers")
-    if not isinstance(rows, list) or len(rows) > 32:
+    if not isinstance(rows, list):
         return None
     if not rows:
         soa = rf"(?m)^{re.escape(SOURCE_ZONE)}\s+\d+\s+IN\s+SOA\s+"
@@ -205,8 +207,8 @@ def validate(state):
     if not isinstance(state, dict) or set(state) != set(empty()):
         raise chat.NotificationError("Invalid Bunny checkpoint")
     candidates, published, pending = (state[k] for k in ("candidates", "published", "pending"))
-    if (not isinstance(candidates, dict) or len(candidates) > MAX_CANDIDATES + 65
-            or not isinstance(published, dict) or len(published) > 65
+    if (not isinstance(candidates, dict)
+            or not isinstance(published, dict)
             or not isinstance(pending, list) or len(pending) > 8
             or any(not isinstance(item, str) or not 0 < len(item) <= 6000 for item in pending)):
         raise chat.NotificationError("Invalid Bunny checkpoint")
@@ -215,7 +217,7 @@ def validate(state):
         if not isinstance(samples, dict) or set(samples) - set(FAMILIES):
             raise chat.NotificationError("Invalid Bunny DNS checkpoint")
         for rrtype, addresses in samples.items():
-            if (not isinstance(addresses, list) or len(addresses) > 32
+            if (not isinstance(addresses, list)
                     or any(public_ip(ip, FAMILIES[rrtype]) != ip for ip in addresses)
                     or addresses != sorted(set(addresses))):
                 raise chat.NotificationError("Invalid Bunny DNS checkpoint")
@@ -276,10 +278,9 @@ def start_dns_candidates(replies):
     if common:
         return common, False, ""
 
-    # Each usable reply nominates one address when there is no shared
-    # candidate. The sets are disjoint in this branch, so two healthy
-    # candidates also prove that two separate authorities supplied them.
-    return tuple(min(reply) for reply in answers), True, ""
+    # No shared candidate. The usable sets are disjoint, so validate
+    # every address and require evidence from two distinct source replies.
+    return tuple(sorted(votes)), True, ""
 
 
 def start_candidates(state, now):
@@ -316,9 +317,11 @@ def start_candidates(state, now):
             checks = {ip: health[ip].result() for ip in addresses}
             if rotating:
                 passed = [ip for ip in addresses if checks[ip] == "pass"]
-                if len(passed) >= 2:
-                    verified[rrtype] = passed[:1]
-                    print(f"Bunny {rrtype} START verified · {passed[0]} from independently verified Manila answers",
+                # Two addresses from one authority alone are not independent.
+                replies = [job.result() for job in requests[rrtype]]
+                if sum(bool(set(passed) & reply) for reply in replies if reply) >= 2:
+                    verified[rrtype] = passed
+                    print(f"Bunny {rrtype} START verified · {', '.join(passed)} from independently verified Manila answers",
                           flush=True)
                     continue
             elif all(status == "pass" for status in checks.values()):
@@ -396,7 +399,7 @@ def observe(state, now, *, published=None, sleep=None):
             record["last_seen"] = timestamp
         # Retain currently published observations and the newest regional answers.
         newest = sorted(candidates, key=lambda ip: (candidates[ip]["last_seen"], ip), reverse=True)
-        keep = set(newest[:MAX_CANDIDATES]) | published
+        keep = set(newest[:MAX_CANDIDATES]) | published | observed
         state["candidates"] = {ip: candidates[ip] for ip in newest if ip in keep}
         candidates = state["candidates"]
         ready = sorted((ip for ip, record in candidates.items() if ip not in published
@@ -496,7 +499,17 @@ def production_cycle(state, now, api, read_state, *, verify=None, stop_only=Fals
     initial = provider.snapshot()
     audit = cache(verify if verify is not None else verify_publication)
     if control == "open":
-        checks, transitions, desired = observe(state, now, published=initial.owned)
+        import managed_discovery
+        if managed_discovery.enabled():
+            proof = managed_discovery.run("bunny", {"state": state, "now": chat.stamp(now),
+                                                    "published": sorted(initial.owned)})
+            state.update(proof["state"])
+            checks = proof["checks"]
+            transitions = [Alert(**{**row, **{k: tuple(row[k]) for k in ("records", "added", "removed")}})
+                           for row in proof["alerts"]]
+            desired = {k: tuple(v) for k, v in proof["desired"].items()}
+        else:
+            checks, transitions, desired = observe(state, now, published=initial.owned)
         transitions = publication_transitions(state, initial, audit, control=control) + transitions
     else:
         # As for managed Cloudflare records, STOP does not require source DNS.
@@ -526,13 +539,16 @@ def main():
     args = parser.parse_args()
     started = time.monotonic()
     state = empty()
+    saved_at = None
     if not args.preview:
         github = chat.GitHub(os.environ["GITHUB_TOKEN"], os.environ["GITHUB_REPOSITORY_ID"],
                             artifact_name=ARTIFACT, validator=validate)
         if args.prune:
             github.prune()
             return
-        state = github.restore()[0] or state
+        restored, saved_at = github.restore()
+        state = restored if restored is not None else state
+    prior = deepcopy(state)
     checks, transitions = {}, []
     changes, control = [], None
     apply_error = None
@@ -577,10 +593,17 @@ def main():
             delivery_failed = True
             break
         state["pending"].pop(0)
-    checkpoint = Path(os.environ["STATE_PATH"])
-    checkpoint.parent.mkdir(parents=True, exist_ok=True)
-    checkpoint.write_text(json.dumps(validate(state), indent=2) + "\n", encoding="utf-8")
-    chat.output(True, os.environ)
+    # Preserve discovery timestamps, probe budget and pending notifications
+    # when they really change. Avoid a redundant artifact upload on an
+    # identical tick, but refresh daily so prolonged STOP cannot expire it.
+    validated = validate(state)
+    persist = (validated != prior or saved_at is None
+               or not timedelta(0) <= chat.utcnow() - saved_at < timedelta(days=1))
+    if persist:
+        checkpoint = Path(os.environ["STATE_PATH"])
+        checkpoint.parent.mkdir(parents=True, exist_ok=True)
+        checkpoint.write_text(json.dumps(validated, indent=2) + "\n", encoding="utf-8")
+    chat.output(persist, os.environ)
     if delivery_failed:
         raise SystemExit("Google Chat alert delivery failed; pending alert saved for retry")
     if apply_error:

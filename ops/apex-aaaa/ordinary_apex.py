@@ -39,7 +39,9 @@ def record(raw):
     rrtype = raw["type"]
     address = ipaddress.ip_address(raw["content"])
     if (raw["name"] != DOMAIN or address.version != FAMILIES.get(rrtype)
-            or not address.is_global or raw.get("ttl") != TTL or raw.get("proxied") is not False):
+            or not address.is_global or address.is_multicast
+            or getattr(address, "ipv4_mapped", None) is not None or getattr(address, "scope_id", None) is not None
+            or raw.get("ttl") != TTL or raw.get("proxied") is not False):
         raise ControllerError("Ordinary apex address is outside the supported DNS-only configuration")
     row = {"name": DOMAIN, "type": rrtype, "content": str(address), "ttl": TTL, "proxied": False}
     comment = raw.get("comment")
@@ -60,9 +62,14 @@ def record(raw):
 
 
 def inventory(api):
+    return inventory_rows(api.list_name(DOMAIN))
+
+
+def inventory_rows(rows):
+    """Validate a complete live apex listing without another API request."""
     records = {}
     ids = set()
-    for raw in api.list_name(DOMAIN):
+    for raw in rows:
         if raw.get("type") not in FAMILIES:
             continue
         row = record(raw)
@@ -87,7 +94,7 @@ def ordinary(rows):
 def validate_journal(data):
     if (not isinstance(data, dict) or set(data) != {"closed_at", "phase", "records"}
             or data["phase"] not in {"paused", "restored"} or not isinstance(data["records"], list)
-            or len(data["records"]) > 98 or (data["phase"] == "restored" and data["records"])):
+            or (data["phase"] == "restored" and data["records"])):
         raise ControllerError("Invalid ordinary apex recovery journal")
     chat.parsed_time(data["closed_at"])
     addresses = set()
