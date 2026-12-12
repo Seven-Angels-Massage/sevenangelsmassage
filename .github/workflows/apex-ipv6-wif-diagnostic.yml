@@ -29,6 +29,9 @@ jobs:
           import urllib.error
           import ipv6_witness as w
           from witness_evidence import corroborates
+          import os
+          assert w.identity_profile(os.environ) == (w.PROVIDER, w.INVOKER), "diagnostic context did not select isolated trust"
+          print("DIAGNOSTIC_IDENTITY_PROFILE_PASS", flush=True)
 
           def request():
               began = time.monotonic()
