@@ -389,3 +389,62 @@ activation of a new owner. No clock-only failover; frozen until independently
 verified. Provider credentials still need separately authorized scope and
 operator trust. No live production cutover until both runtime benchmarks
 and exclusive writer safety are proven.
+
+### Signed transport: actual isolated Northflank HTTPS qualification (2026-12-13 PHT)
+
+At previous draft head `60079c8d44089010a573b449990076a4063cde85`,
+hosted CI 49050652463 succeeded. The existing Free service/pod (0.1 vCPU,
+256 MB, pod suffix 6b7xs) executed the independent Python stdlib fixture
+client in memory. The exact drafted `writer_admission.mjs`,
+`writer_worker.mjs` and `state.mjs` ran in the existing separate shadow
+Worker using `signed_fixture.mjs`, a new fixed synthetic object within its
+unchanged SQLite namespace, distinct temporary keys for each actor and
+fixture admin, no DNS bindings, fixed documentation-address payloads and
+a hard 15-minute expiry. The fixture-admin recovery is deliberately not
+production operator admission. Both writer roles were simulated from the
+same actual Northflank pod, not from separate live GitHub runners.
+The independent stdlib client validates the protocol against the exact
+server candidate; it does not execute the production Python WriterRPC class.
+
+Two initial runs proved signature controls and the reservation race but
+stopped at test-client errors (incorrect admin receipt unwrapping, then a
+Python local variable shadowing next()). Public access was disabled between
+runs. The corrected client cancelled only a verified all-reserved,
+unstarted synthetic plan. Final run exited 0 with SIGNED_QUALIFICATION_OK 7
+and FINAL_FROZEN True. Groups: unsigned/wrong actor/tamper/old/future/
+operator rejection and replay; denied signed request replay after
+activation and synthetic scope; overlapping reserve (exactly one admitted)
+and concurrent independent normal stages; forced runtime restart with
+different instance, identical durable active state and still-fresh nonce
+replay denial; all six synthetic transitions with ordinary STOP/START
+recovery-stage order; pending STOP priority; uncertainty hold and explicitly
+authorized synthetic recovery/secondary handoff. No real provider writes
+or production issue toggles. Local JS regression: 31/31.
+
+Actual signed HTTPS coordination sequences, milliseconds (one sample each,
+no live DNS/API/eligibility/publication work):
+
+| Issue | STOP | START |
+| --- | ---: | ---: |
+| Ordinary #32 | 1014.690 | 1001.605 |
+| Cloudflare #4 | 687.836 | 727.511 |
+| Bunny #25 | 728.839 | 658.431 |
+
+Successful signed RPC median: begin-stage 65.473 ms (25), guard 69.734 ms
+(24), complete 65.025 ms (11), observe 71.838 ms (8), receipt 64.085 ms
+(25), reserve 65.599 ms (12), status 68.496 ms (22). This is not a
+GitHub Actions live latency comparison and does not prove the 10s target.
+
+Cleanup verified via Cloudflare API: workers.dev disabled, previews
+disabled, original private version `976e82b1-0e50-44a9-9acc-45947b8bdf20`
+at 100%, zero active script secrets, only original SHADOW_LOCK binding
+(namespace unchanged), expiry binding removed. Historical inactive
+version records may remain; test credentials were never production
+credentials, were used only in the isolated fixture and its original hard
+expiry prevents later use of the temporary test version. The
+production cf-to-desec-sync Worker modification timestamp remained
+unchanged. No paid upgrade, new resource, WWW change, production authority
+or DNS changes. Next: independent operator trust and positive previous
+writer drain/provider fencing/settlement qualification; production
+runtime integration and comparative supervised live benchmarks remain
+separate gates. GitHub Actions remains sole production writer.
