@@ -1107,3 +1107,34 @@ publisher-side fencing, independent ambiguous-alert settlement, monthly
 migration and regional IPv6/ECS checks remain separately qualified gates.
 No production DNS, issue toggles, alerts, monitor calls, schedules,
 credentials, billing, or WWW changes.
+
+## Prebuilt hot controller candidate (2026-12-13)
+
+STOP is a record-group control, not a container shutdown. Keep the listening
+process, one-minute reconciliation and independent observers alive at all
+times; only the relevant stopped group's discovery/publication work pauses.
+A non-owner stays online and observes but cannot reserve or mutate DNS.
+SIGTERM is for actual platform shutdown/deployment, not an issue STOP.
+A pending or uncertain external write must remain independently held, not be
+killed/replayed merely because STOP was received.
+
+The build context is now ops/apex-aaaa. The candidate uses a digest-pinned
+official CPython 3.12.16 slim-trixie base and signed frozen Debian package
+indices at 2026-12-12 UTC for curl/CA trust. A full 17-wheel SHA-256 lock
+restricts installation to Linux x86_64-compatible wheels. Legacy Actions
+requirements stay untouched. The explicit 37-module runtime closure excludes
+qualification/provisioning tools, tests and credentials. Builds require
+network only during image preparation; startup has no pip/source download.
+Source/package inputs are reproducibly pinned, not a claim of byte-identical
+image IDs. Review updated base, snapshot and wheel hashes for security updates.
+
+PR-only hosted CI builds, never publishes or deploys. It verifies non-root
+UID, curl, dependency consistency, fail-closed default, and actual compiled
+image running the real service/runtime with loopback synthetic sinks under
+0.1 vCPU/256 MB, read-only filesystem, no network and no credentials. The
+qualification sends all three STOP commands, keeps the same process healthy
+through a real 60-second idle interval, then starts all three groups and
+tests non-owner no-write standby. No synthetic sink test establishes actual
+regional eligibility, remote DO persistence, live provider latency or
+exclusive fencing. Production launch explicitly requires enrolled configuration
+and --serve-enrolled; no default auto-enrollment or production registry push.

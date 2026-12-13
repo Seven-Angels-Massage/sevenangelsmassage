@@ -89,6 +89,43 @@ jobs:
           node-version: "24"
       - run: node --test ops/apex-aaaa/apex-coordinator/*.test.mjs ops/apex-aaaa/cloud-run-witness/probe.test.cjs
 
+  warm-image:
+    name: Build and qualify isolated warm image (no publish)
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+          sparse-checkout: ops/apex-aaaa
+      - name: Build immutable inputs
+        run: docker build --platform linux/amd64 -t sam-apex-warm-ci -f ops/apex-aaaa/Dockerfile.warm ops/apex-aaaa
+      - name: Verify image and default fail-closed behavior
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(docker image inspect --format '{{.Config.User}}' sam-apex-warm-ci)" = '10001:10001'
+          docker run --rm --network none --read-only --cap-drop ALL --entrypoint python sam-apex-warm-ci -c 'import os, sys, warm_entrypoint; assert os.getuid()==10001 and sys.version_info[:3]==(3,12,16)'
+          docker run --rm --network none --read-only --entrypoint curl sam-apex-warm-ci --version
+          docker run --rm --network none --read-only --entrypoint python sam-apex-warm-ci -m pip check
+          set +e
+          docker run --rm --network none --read-only sam-apex-warm-ci
+          status=$?
+          set -e
+          test "$status" = 2
+      - name: Verify all six commands and all-STOPPED hot standby at free-tier capacity
+        run: |
+          docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
+            --cpus .1 --memory 256000000 --memory-swap 256000000 --pids-limit 64 \
+            --tmpfs /tmp:rw,noexec,nosuid,size=8m \
+            -e PYTHONPATH=/controller \
+            -v "$PWD/ops/apex-aaaa/qualify_warm_image.py:/qualification.py:ro" \
+            --entrypoint python sam-apex-warm-ci -u /qualification.py
+          docker image inspect --format 'Qualified local image ID {{.Id}}; bytes {{.Size}}' sam-apex-warm-ci
+
   apex-a-helper:
     name: Test apex A helper in Windows PowerShell
     runs-on: windows-latest
