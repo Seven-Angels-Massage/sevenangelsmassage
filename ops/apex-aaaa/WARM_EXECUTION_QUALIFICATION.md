@@ -326,3 +326,66 @@ that step. No production writer transfer, permission changes, issue toggles,
 DNS writes or PR merge. Next integrate authenticated private admission,
 positive previous-writer drain/provider fencing and independent settlement,
 then compare supervised real event-to-API and signed-authority timings.
+
+### Exact integrated witness on real Northflank (2026-12-13 PHT)
+
+Hosted CI 49049706344 passed at exact head
+`dcf6d27efed976541f66c91f0b7f285ebe6b45ee`. Reconnected to the existing
+Free shadow pod `sam-apex-warm-shadow-6878bc775d-6b7xs`, ran the exact
+`ipv6_witness.py` and `witness_evidence.py` bytes in memory after SHA-256
+verification (dbefda9341ec4645a7dd01567d85fc99f9f91760c1d9fe3f7b1ab078892c71e1
+and aac21a3b2bc09637483fd9f30d1086420a780228416166f96614086b3e789f9d).
+No files installed or credentials printed, no restart or configuration
+change. Three complete fresh witness executions: 1.699, 1.321, 0.985s
+(mean 1.335s); total with concurrent DNS lookups 1.700, 1.322, 0.986s.
+Cloudflare internal evidence valid and exact two-record agreement with both
+local system DNS and independent Google DoH in all three trials. Both groups
+confirmed local IPv6 route absent; Bunny witness internal one-record evidence
+valid but did NOT match either independent resolver's one-record answer on
+any trial. This is expected to be possible under geographically varying
+answers, not proof of the cause; never replace existing Manila discovery and
+remote HTTPS validation. Local and Google recursive samples are independent
+comparison evidence, not the existing production authoritative quorum.
+Shadow health HTTP 204 afterward. No live switch or migration occurred.
+
+### Private writer admission candidate (not deployed)
+
+`writer_admission.mjs`, `writer_worker.mjs`, and `warm_admission.py` implement
+an explicitly separate writer-only admission candidate. The new worker
+entry point still returns 404 and has no operator method, no DNS bindings,
+no public ingress, and no ability to enroll itself. The existing shadow
+namespace/worker and WWW coordinator are untouched. Separate future 256-bit
+HMAC keys for Actions and Northflank must be enrolled with dedicated scope;
+only synthetic fixture keys are used now. The witness OIDC identity is not
+reused for coordinator access. Canonical signatures bind version, fixed
+POST/path, actor, timestamp, nonce and exact SHA-256 body digest. Gateway
+and private DO verify independently. Reject invalid roles, operator ops,
+unknown fields, missing exact plan journal, oversized bodies, tampering,
+wrong keys, old/future requests. Fixed object and route; no redirects or
+automatic RPC retry. The private DO persists nonce consumption and state
+transition in one SQLite transaction; valid signed but rejected commands
+also consume their nonce. Bounded 30s age, 5s future skew, 512 live nonce
+limit. Persisted increasing clock floor prevents clock rollback replay
+following expired-nonce pruning. Authentication is not provider authority:
+only the current owner can reserve/begin/guard/complete; standby may observe
+status and plan but cannot apply. No external operator activation route.
+
+`control_vector` reads all three pinned GitHub issues using the existing
+immutable identity-verifying GET client concurrently, rejects unknown,
+missing or invalid revision and closure metadata, and derives control only
+from GitHub API response (not webhook payload). It can supply the real-client
+adapter's injected reader. `WriterRPC` uses enrollment-configured HTTPS
+origin, thread-local sessions for normal-operation fan-out, no retries or
+redirects, bounded response and signed exact JSON. No new production reader
+token or admission key created. No caller configured in production; reader
+and transport tested locally with mocked fixture responses, not live new RPC.
+
+Do not enable the route/namespace or grant provider credentials yet. Next
+qualify actual authenticated transport in a separate synthetic shadow
+namespace and independent operator evidence for positive previous writer
+termination, provider token fencing/revocation and independent settlement
+of every old in-flight request, including ordinary inventory, before
+activation of a new owner. No clock-only failover; frozen until independently
+verified. Provider credentials still need separately authorized scope and
+operator trust. No live production cutover until both runtime benchmarks
+and exclusive writer safety are proven.
