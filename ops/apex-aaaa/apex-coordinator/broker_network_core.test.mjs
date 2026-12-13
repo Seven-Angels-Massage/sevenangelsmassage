@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createHmac} from 'node:crypto';
-import {authenticate,invoke,gateway} from './broker_network_core.mjs';
+import {authenticate,invoke,invokeResident,gateway} from './broker_network_core.mjs';
 const env={APEX_ADMISSION_ACTIONS_KEY:'a'.repeat(64),APEX_ADMISSION_NORTHFLANK_KEY:'b'.repeat(64),
  APEX_OPERATOR_APPROVAL_KEY:'c'.repeat(64),APEX_OPERATOR_VERIFIER_KEY:'d'.repeat(64),SHADOW_BROKER_KEY:'e'.repeat(64),
  SHADOW_RUN:'1'.repeat(32),SHADOW_EXPIRES:String(Date.now()+600000)};
@@ -53,4 +53,27 @@ test('known-zero spend fixture unavailable outside fresh isolated integrated cas
  assert.equal((await call('fixture-known-zero-spend',null)).accepted,true);
  assert.equal((await call('fixture-known-zero-spend',null)).accepted,false);
  assert.deepEqual(x.kv.get('globalping-budget-v1').minutes,{});
+});
+
+
+test('only the local resident entrypoint extends the temporary call lifetime; replay and time bounds remain',async()=>{
+ const s=storage(),key='broker-network-v1', now=Date.now();
+ const command=(stamp=now,nonce=cryptoNonce())=>sign('inspect',null,{case:'service',stamp,nonce});
+ const network=e=>invoke(s,env,e,'remote-instance',()=>{},()=>now);
+ const resident=(e,t=now)=>invokeResident(s,env,e,()=>t);
+ assert.equal((await network(command())).accepted,true);
+ const row=s.kv.get(key);row.calls=399;s.kv.put(key,row);
+ assert.equal((await network(command())).accepted,true);
+ assert.equal((await network(command())).accepted,false);
+ const once=command();assert.equal((await resident(once)).accepted,true);
+ assert.equal(s.kv.get(key).calls,401);
+ assert.equal((await resident(once)).accepted,false);
+ assert.equal((await resident(command(now-31000))).accepted,false);
+ assert.equal((await network(command())).accepted,false);
+ // Both retained and new nonces obey a finite window, even for the local fixture.
+ const busy=s.kv.get(key);busy.privateNonces.entries=Array.from({length:2048},(_,i)=>({nonce:i.toString(16).padStart(32,'0'),until:now+30000}));
+ s.kv.put(key,busy);
+ assert.equal((await resident(command())).accepted,false);
+ assert.equal((await resident(command(now+31001),now+31001)).accepted,true);
+ assert.equal(s.kv.get(key).privateNonces.entries.length,1);
 });

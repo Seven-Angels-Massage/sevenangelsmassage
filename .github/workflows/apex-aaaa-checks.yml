@@ -180,7 +180,7 @@ jobs:
           mkdir "$ctx/apex-coordinator"
           install -m 0555 "$(command -v node)" "$ctx/node"
           cp "$(dirname "$(command -v node)")/../LICENSE" "$ctx/node-LICENSE"
-          for f in resident_shadow.py broker_integration_shadow.py broker_scope_shadow.py broker_service_shadow.py test_broker_service_shadow.py test_broker_integration_shadow.py test_apex_switch.py; do
+          for f in resident_shadow.py resident_broker.py broker_integration_shadow.py broker_scope_shadow.py broker_service_shadow.py test_broker_service_shadow.py test_broker_integration_shadow.py test_apex_switch.py; do
             cp "ops/apex-aaaa/$f" "$ctx/"
           done
           for f in broker_service_sqlite_fixture broker_network_core state writer_admission broker_dispatch operator_handoff report_store notification_store routine_store; do
@@ -195,15 +195,32 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          for duration in 65 5; do
+          # Preserve both independent exhaustive runs, then separately prove
+          # the actual lightweight default across two fresh starts.
+          for run in full-1 full-2 light-1 light-2; do
+            args=(); duration=5; expected=0
+            if [[ "$run" == full-* ]]; then args=(--full-regression); expected=6; fi
+            if [[ "$run" == light-1 ]]; then duration=65; fi
+            log="resident-$run.log"
             docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
               --cpus .1 --memory 256000000 --memory-swap 256000000 --pids-limit 64 \
               --tmpfs /tmp:rw,noexec,nosuid,size=32m \
-              sam-apex-resident-ci --qualify-seconds "$duration" | tee "resident-$duration.log"
-            test "$(grep -c '^BROKER_RUNTIME ' "resident-$duration.log")" = 6
-            grep -q '^RESIDENT_SHADOW_READY .*synthetic-only all-stopped$' "resident-$duration.log"
-            grep -q "^RESIDENT_SHADOW_QUALIFIED $duration$" "resident-$duration.log"
-            grep -q 'oom_kill 0' "resident-$duration.log"
+              sam-apex-resident-ci "${args[@]}" --qualify-seconds "$duration" | tee "$log"
+            test "$(grep -c '^BROKER_RUNTIME ' "$log" || true)" = "$expected"
+            test "$(grep -c '^RESIDENT_SHADOW_STOP_VERIFIED ' "$log")" = 3
+            grep -q '^RESIDENT_SHADOW_READY .*synthetic-only all-stopped$' "$log"
+            grep -q "^RESIDENT_SHADOW_QUALIFIED $duration$" "$log"
+            grep -q 'oom_kill 0' "$log"
+            test "$(grep '^RESIDENT_BROKER_PROCESS ' "$log" | awk '{print $2}' | sort -u | wc -l)" = 1
+            if [[ "$run" == light-* ]]; then
+              awk '/^RESIDENT_SHADOW_READY / {if ($3 > 90) exit 1; found=1} END {if (!found) exit 1}' "$log"
+            fi
+            grep -q '^RESIDENT_SHADOW_CYCLE_VERIFIED 1$' "$log"
+            if grep -q '^RESIDENT_SHADOW_CYCLE_HELD$' "$log"; then exit 1; fi
+            if [[ "$duration" == 65 ]]; then
+              grep -q '^RESIDENT_SHADOW_ALIVE ' "$log"
+              grep -q '^RESIDENT_SHADOW_CYCLE_VERIFIED 2$' "$log"
+            fi
           done
 
       - name: Stage one explicitly authorized immutable image for release

@@ -32,7 +32,17 @@ export async function authenticate(envelope,env,now=Date.now()){
 }
 const blank=()=>({state:initialState(),nonces:{lastNow:0,entries:[]},handoff:{lastNow:0,entries:[],handoff:null},privateNonces:{lastNow:0,entries:[]},initialized:false,calls:0});
 const success=(row,result=null)=>({accepted:true,state:row.state,result});
+// The temporary network fixture keeps its original lifetime cap. Only the
+// offline resident entrypoint can opt into a rolling, bounded nonce window;
+// this is not a request field or environment setting and the Worker never
+// imports/invokes this alternate entrypoint.
 export async function invoke(storage,env,envelope,instance,abort,clock=Date.now){
+  return invokeInternal(storage,env,envelope,instance,abort,clock,false);
+}
+export async function invokeResident(storage,env,envelope,clock){
+  return invokeInternal(storage,env,envelope,'offline-resident',()=>{},clock,true);
+}
+async function invokeInternal(storage,env,envelope,instance,abort,clock,resident){
   const req=await authenticate(envelope,env,clock());
   if(!req)return denied;
   const get=()=>storage.kv.get('broker-network-v1')??blank();
@@ -48,9 +58,10 @@ export async function invoke(storage,env,envelope,instance,abort,clock=Date.now)
   try{
     result=storage.transactionSync(()=>{
       const row=get(),now=clock();
-      if(!fresh(req,env,now)||now<row.privateNonces.lastNow||row.calls>=400)return denied;
+      if(!fresh(req,env,now)||now<row.privateNonces.lastNow||!Number.isSafeInteger(row.calls)||
+         row.calls>=(resident?Number.MAX_SAFE_INTEGER:400))return denied;
       const live=row.privateNonces.entries.filter(e=>e.until>=now);
-      if(live.some(e=>e.nonce===req.nonce)||live.length>=512)return denied;
+      if(live.some(e=>e.nonce===req.nonce)||live.length>=(resident?2048:512))return denied;
       row.privateNonces={lastNow:now,entries:[...live,{nonce:req.nonce,until:req.stamp+30000}]};
       row.calls++;
       let out=denied;

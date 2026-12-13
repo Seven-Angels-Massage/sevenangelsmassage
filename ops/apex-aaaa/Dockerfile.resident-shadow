@@ -6,7 +6,7 @@ LABEL org.opencontainers.image.title="SAM Apex resident synthetic shadow" \
       org.opencontainers.image.source="https://github.com/Seven-Angels-Massage/sevenangelsmassage"
 COPY --chmod=0555 node /usr/local/bin/node
 COPY node-LICENSE /usr/local/share/licenses/node/LICENSE
-COPY resident_shadow.py broker_integration_shadow.py broker_scope_shadow.py broker_service_shadow.py \
+COPY resident_shadow.py resident_broker.py broker_integration_shadow.py broker_scope_shadow.py broker_service_shadow.py \
      test_broker_service_shadow.py test_broker_integration_shadow.py test_apex_switch.py /fixture/
 COPY apex-coordinator/ /fixture/apex-coordinator/
 USER 10001:10001
