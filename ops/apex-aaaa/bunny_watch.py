@@ -21,6 +21,7 @@ from urllib.parse import urlencode
 
 import chat_notify as chat
 from candidate_https import hsts_ok, SECURE_LOCATIONS
+from bunny_tls import certificate_ok
 from dual_controller import TTL, confirmation_rounds
 
 
@@ -202,7 +203,7 @@ def redirect_result(result, ip):
     if not isinstance(sts, str):
         return "fail"
     good_hsts = hsts_ok(sts)
-    if (tls.get("authorized") is True and tls.get("protocol") in {"TLSv1.2", "TLSv1.3"}
+    if (certificate_ok(tls, APEX)
             and result.get("statusCode") == 301 and headers.get("location") == DESTINATION and good_hsts):
         return "pass"
     return "fail"
@@ -230,15 +231,17 @@ def probe(http, ip, *, poll_interval=ROUTINE_POLL_SECONDS):
     with ThreadPoolExecutor(max_workers=2) as pool:
         secure, clear = pool.map(query, ("HTTPS", "HTTP"))
     checks = [redirect_result(row, ip) for row in secure] + [forced_http_result(row, ip) for row in clear]
+    if "fail" in checks:
+        return "fail"
     if len(secure) != 2 or len(clear) != 2 or "unknown" in checks:
         return "unknown"
-    return "fail" if "fail" in checks else "pass"
+    return "pass"
 
 
 def empty():
     return {"candidates": {}, "published": {}, "pending": [], "manila": {},
             "checked_at": None, "surveyed_at": None, "confirmed": {}, "probe_minutes": {},
-            "reported_publication": {}, "eligibility_version": 2}
+            "reported_publication": {}, "eligibility_version": 3}
 
 
 def validate(state):
@@ -249,7 +252,7 @@ def validate(state):
             state = {**state, **{key: defaults[key] for key in missing}}
     if not isinstance(state, dict) or set(state) != set(empty()):
         raise chat.NotificationError("Invalid Bunny checkpoint")
-    if type(state["eligibility_version"]) is not int or state["eligibility_version"] not in (1, 2):
+    if type(state["eligibility_version"]) is not int or state["eligibility_version"] not in (1, 2, 3):
         raise chat.NotificationError("Unknown Bunny eligibility version")
     candidates, published, pending = (state[k] for k in ("candidates", "published", "pending"))
     if (not isinstance(candidates, dict)
@@ -289,10 +292,10 @@ def validate(state):
                 or type(record["failures"]) is not int or not 0 <= record["failures"] <= 2
                 or type(record["incident"]) is not bool):
             raise chat.NotificationError("Invalid Bunny health state")
-    if state["eligibility_version"] == 1:
-        # Do not authorize an addition from legacy HTTPS-only cache. Retain
+    if state["eligibility_version"] in (1, 2):
+        # Do not authorize an addition from legacy cache without exact certificate identity evidence. Retain
         # existing published records and ownership; fresh eligibility needed.
-        state = {**state, "eligibility_version": 2, "candidates": {
+        state = {**state, "eligibility_version": 3, "candidates": {
             ip: {**record, "checked_at": None, "https": "unknown"}
             for ip, record in candidates.items()}}
     return state

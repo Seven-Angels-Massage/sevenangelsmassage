@@ -14,7 +14,7 @@ def sample(asn=9299):
     row={"probe":{"country":"PH","city":"Taguig","asn":asn},
          "result":{"status":"finished","resolvedAddress":IP,"statusCode":301,
                    "headers":{"location":edge.DESTINATION,"strict-transport-security":"max-age=31536000; includeSubDomains; preload"},
-                   "tls":{"authorized":True,"protocol":"TLSv1.3"}}}
+                   "tls":{"authorized":True,"protocol":"TLSv1.3", "subject":{"alt":"DNS:sevenangelsmassage.com"}, "createdAt":"2020-01-01T00:00:00Z", "expiresAt":"2099-01-01T00:00:00Z"}}}
     return [{"protocol":protocol,"row":deepcopy(row)} for protocol in ("HTTP","HTTPS")]
 
 

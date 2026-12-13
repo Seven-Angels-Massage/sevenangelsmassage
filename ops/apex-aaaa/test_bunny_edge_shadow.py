@@ -20,7 +20,7 @@ class TestEdgeShadow(unittest.TestCase):
     def test_pinned_redirect(self):
         ip = "84.17.38.227"
         result = {"status":"finished","resolvedAddress":ip,"statusCode":301,
-                  "tls":{"authorized":True,"protocol":"TLSv1.3"},
+                  "tls":{"authorized":True,"protocol":"TLSv1.3", "subject":{"alt":"DNS:sevenangelsmassage.com"}, "createdAt":"2020-01-01T00:00:00Z", "expiresAt":"2099-01-01T00:00:00Z"},
                   "headers":{"location":DESTINATION,"strict-transport-security":"max-age=31536000; includeSubDomains; preload"}}
         self.assertEqual(pinned_result(result,ip,"HTTPS"),"pass")
         self.assertEqual(pinned_result(result,ip,"HTTP"),"pass")

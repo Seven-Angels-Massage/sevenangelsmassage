@@ -83,7 +83,7 @@ class BunnyWatcherTests(unittest.TestCase):
         ip = "2400:52e0:1500::1094:1"
         response = {
             "status": "finished", "resolvedAddress": "2400:52e0:1500:0:0:0:1094:1",
-            "statusCode": 301, "tls": {"authorized": True, "protocol": "TLSv1.3"},
+            "statusCode": 301, "tls": {"authorized":True,"protocol":"TLSv1.3", "subject":{"alt":"DNS:sevenangelsmassage.com"}, "createdAt":"2020-01-01T00:00:00Z", "expiresAt":"2099-01-01T00:00:00Z"},
             "headers": {"Location": watcher.DESTINATION,
                         "Strict-Transport-Security": "max-age=31536000; includeSubDomains; preload"},
         }
@@ -95,7 +95,7 @@ class BunnyWatcherTests(unittest.TestCase):
     def test_forced_ssl_mandatory_in_both_regional_checks(self):
         ip = "2400:52e0:1500::1094:1"
         good = {"status":"finished", "resolvedAddress":ip, "statusCode":301,
-                "tls":{"authorized":True, "protocol":"TLSv1.3"},
+                "tls":{"authorized":True,"protocol":"TLSv1.3", "subject":{"alt":"DNS:sevenangelsmassage.com"}, "createdAt":"2020-01-01T00:00:00Z", "expiresAt":"2099-01-01T00:00:00Z"},
                 "headers":{"Location":watcher.DESTINATION,
                            "Strict-Transport-Security":"max-age=31536000; includeSubDomains; preload"}}
         for bad, expected in ((good,"pass"), ({**good,"statusCode":200},"fail"),
@@ -116,7 +116,7 @@ class BunnyWatcherTests(unittest.TestCase):
         state["candidates"][ip] = {"https":"pass","first_seen":stamp,"last_seen":stamp,"checked_at":stamp}
         state["published"][ip] = {"failures":0,"incident":False}
         restored = watcher.validate(state)
-        self.assertEqual(restored["eligibility_version"],2)
+        self.assertEqual(restored["eligibility_version"],3)
         self.assertEqual(restored["candidates"][ip]["https"],"unknown")
         self.assertIsNone(restored["candidates"][ip]["checked_at"])
         self.assertEqual(restored["published"],state["published"])
