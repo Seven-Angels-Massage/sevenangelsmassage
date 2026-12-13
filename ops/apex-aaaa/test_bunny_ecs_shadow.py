@@ -113,3 +113,28 @@ class TestECSShadow(unittest.TestCase):
         self.assertEqual(values[ecs.PRIMARY[0]]["source_name"],"kiki.bunny.net.")
         self.assertEqual(len(values),3)
         self.assertTrue(all(v["reply"] for v in values.values()))
+
+        narrowed=ecs.survey({},profile="narrow",resolver=resolver,query=query)
+        self.assertEqual(sum(len(row["observations"]) for family in narrowed.values() for row in family.values()),54)
+        for rr in ecs.FAMILIES:
+            self.assertEqual(tuple(narrowed[rr]),ecs.NARROW_HINTS)
+            self.assertTrue(all(ob["reply"] for row in narrowed[rr].values() for ob in row["observations"].values()))
+            self.assertIn("2405:8d40:4400::/48",narrowed[rr])
+            self.assertNotIn("131.226.0.0/16",narrowed[rr])
+        resolver.reset_mock()
+        with self.assertRaisesRegex(ValueError,"unapproved observation profile"):
+            ecs.survey({},profile="unknown",resolver=resolver,query=query)
+        resolver.resolve.assert_not_called()
+
+    def test_narrow_hint_route_containment_and_lengths(self):
+        import ipaddress
+        routes=("49.146.0.0/20","112.198.0.0/16","136.158.0.0/22",
+                "131.226.64.0/22","2001:4450::/32","2001:fd8::/32",
+                "2405:3200::/36","2403:4c0::/36","2405:8d40:4400::/42")
+        for hint,route in zip(ecs.NARROW_HINTS,routes,strict=True):
+            network=ipaddress.ip_network(hint)
+            self.assertEqual(network.prefixlen,24 if network.version==4 else 48)
+            self.assertTrue(network.subnet_of(ipaddress.ip_network(route)))
+        self.assertFalse(ipaddress.ip_network(ecs.NARROW_HINTS[-1]).subnet_of(ipaddress.ip_network("2405:8d40:4000::/38")))
+        with self.assertRaises(ValueError):
+            ecs.request("A","2405:8d40:4000::/38")

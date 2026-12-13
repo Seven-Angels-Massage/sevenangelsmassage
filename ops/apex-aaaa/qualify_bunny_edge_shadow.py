@@ -4,6 +4,7 @@ Does not modify DNS, storage, issue state, routing, credentials or schedules.
 """
 from concurrent.futures import ThreadPoolExecutor
 from time import monotonic, sleep
+import argparse
 import json
 import bunny_ecs_shadow as ecs
 import bunny_edge_shadow as edge
@@ -45,13 +46,14 @@ def manila_http(ip, protocol):
     return {"ip":ip,"protocol":protocol,"result":"unknown","ms":round((monotonic()-start)*1000,1)}
 
 
-def main():
+def main(profile="baseline"):
     # No credentials or production modules. Independent requests run in parallel.
     with ThreadPoolExecutor(max_workers=9) as pool:
         dnsjobs=[pool.submit(manila,ns.rstrip("."),rr) for rr in ecs.FAMILIES for ns in ecs.AUTHORITIES]
         feeds={family:pool.submit(feed,family) for family in (4,6)}
         start=monotonic()
-        direct=ecs.survey({})
+        direct=ecs.survey({},profile=profile)
+        print("PROFILE",profile,flush=True)
         print("DIRECT_MATRIX_MS",round((monotonic()-start)*1000,1),flush=True)
         remote=[x.result() for x in dnsjobs]
         lists={k:v.result() for k,v in feeds.items()}
@@ -60,7 +62,7 @@ def main():
         valid=[v for row in direct[rr].values() for v in row["observations"].values() if v["reply"]]
         candidates={ip for v in valid for ip in v["reply"]["records"]}
         times=[v["ms"] for v in valid]
-        print("DIRECT",rr,len(valid),"of",len(ecs.HINTS)*len(ecs.ORDER),"MIN_MAX_MS",min(times,default=None),max(times,default=None),"CANDIDATES",sorted(candidates),flush=True)
+        print("DIRECT",rr,len(valid),"of",len(ecs.PROFILE_HINTS[profile])*len(ecs.ORDER),"MIN_MAX_MS",min(times,default=None),max(times,default=None),"CANDIDATES",sorted(candidates),flush=True)
         actual=set()
         for row in remote:
             if row["rr"]!=rr:continue
@@ -85,4 +87,6 @@ def main():
     print("BUNNY_EDGE_SHADOW_COMPLETE",flush=True)
 
 if __name__=="__main__":
-    main()
+    parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--profile",choices=tuple(ecs.PROFILE_HINTS),default="baseline")
+    main(parser.parse_args().profile)

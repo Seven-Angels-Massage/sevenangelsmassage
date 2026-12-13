@@ -703,3 +703,61 @@ Converge prefixes. New exact profile not yet tested live; retained
 previous 48-query live results as historical observations, not as proof
 of the ninth hint. Prior head 52ec90c529e6f604e4b3c045d8dc1ee5ce94d2f6
 hosted CI 49056501612 succeeded. No production changes.
+
+### Narrowed four-ISP ECS profile comparison (2026-12-13)
+
+Nathan requested a final independent double-check of the corrected
+prefix table. A one-shot Northflank RIPE Stat network-info lookup for
+each hint network address returned these containing observed routes
+and origin ASNs (all nine matched the expected origin and contained the
+entire hint as a CIDR). This is not proof of each subscriber's location
+or of the absence of more-specific announcements within the subnet.
+
+| ISP | ECS profile | Observed covering route | Origin |
+| --- | --- | --- | --- |
+| PLDT | 49.146.0.0/24 | 49.146.0.0/20 | 9299 |
+| Globe | 112.198.0.0/24 | 112.198.0.0/16 | 4775 |
+| Converge | 136.158.0.0/24 | 136.158.0.0/22 | 17639 |
+| DITO | 131.226.64.0/24 | 131.226.64.0/22 | 139831 |
+| PLDT | 2001:4450::/48 | 2001:4450::/32 | 9299 |
+| Globe | 2001:fd8::/48 | 2001:fd8::/32 | 4775 |
+| Converge | 2405:3200::/48 | 2405:3200::/36 | 17639 |
+| Converge | 2403:4c0::/48 | 2403:4c0::/36 | 17639 |
+| DITO | 2405:8d40:4400::/48 | 2405:8d40:4400::/42 | 139831 |
+
+Source: https://stat.ripe.net/data/network-info/data.json, queried
+from Northflank. Cross-check https://bgp.he.net/AS139831 and
+https://bgp.he.net/AS17639. 2405:8d40:4400::/48 is NOT inside
+2405:8d40:4000::/38 (which ends at 2405:8d40:43ff:ffff:ffff:ffff:ffff:ffff).
+Do not use the oversized DITO 131.226.0.0/16 hint. /24 and /48 are
+chosen sampling masks, not universal ECS requirements; RFC 7871 section
+11.1 recommends IPv4 /24 and IPv6 /56 for resolver privacy. Neither
+BGP nor WHOIS nor an echoed ECS option guarantees Manila localization.
+
+One temporary Northflank read-only experiment, same lookup/validation
+module with alternate allowlisted hints and 6 workers, consecutive
+baseline and narrow rounds:
+- Baseline 54/54 valid, 0.554 s, 12 A and 12 AAAA unique.
+- Narrow 54/54 valid, 0.618 s, 13 A and 13 AAAA unique.
+- Shared 12 A and 12 AAAA; neither baseline-only set had entries.
+  Narrow-only 169.150.207.215 and 2400:52e0:1500::1096:1.
+- Both added candidates appeared in the earlier 10:34:58 PHT
+  qualification (54/54, 1.6002 s, 11 A and 11 AAAA, all 22 in fresh
+  Bunny API feeds; pinned forced SSL and HTTPS/HSTS IPv4 from US
+  Northflank and IPv6 from Singapore Globalping passed). That was a
+  different sample/time. Manila IPv6 HTTP had no probes available;
+  Singapore observations are not proof of Philippine IPv6 reachability.
+- This sequential comparison does not establish that profile narrowing
+  caused the additional results or is consistently better. No full
+  fresh HTTPS/edge-feed gate was run for these two comparison pools.
+- One-shot exit 0; temporary modules and dnspython 2.9.2 removed.
+
+Add explicit allowlisted narrow profile to shadow-only discovery, retain
+baseline as default and comparator. Qualification CLI accepts
+`--profile narrow` or `--profile baseline`, with the same 54 direct
+query limit per run. Both client IP families are tested for both RR
+types. Keep forced SSL, exact HTTPS redirect, valid TLS and strict HSTS
+preload requirements; retain production Manila gate and independent
+IPv6 witness until qualification demonstrates safe equivalence.
+No production changes, merges, issue toggles, paid upgrades, recurring
+probes, TTL or delegation changes. No automatic DNS writes or union.

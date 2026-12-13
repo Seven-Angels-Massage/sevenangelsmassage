@@ -32,6 +32,13 @@ ORDER = (*PRIMARY, "ns1.bunnydns.com.")
 HINTS = ("112.198.0.0/16", "49.144.0.0/16", "136.158.0.0/16", "2001:4450::/32",
          "131.226.74.0/24", "2001:fd8::/32", "2403:4c0::/32", "2405:8d40::/32",
          "2405:3200::/32")
+# Narrower candidate profile verified with RIPE RIS covering routes on
+# 2026-12-13. Keep broad baseline available for repeat comparisons. A
+# BGP origin/covering route is not proof of subscriber or Manila location.
+NARROW_HINTS = ("49.146.0.0/24", "112.198.0.0/24", "136.158.0.0/24",
+                "131.226.64.0/24", "2001:4450::/48", "2001:fd8::/48",
+                "2405:3200::/48", "2403:4c0::/48", "2405:8d40:4400::/48")
+PROFILE_HINTS = {"baseline": HINTS, "narrow": NARROW_HINTS}
 FAMILIES = {"A": 4, "AAAA": 6}
 
 
@@ -46,7 +53,7 @@ def ip(value, family):
 
 
 def request(rrtype, hint):
-    if rrtype not in FAMILIES or hint not in HINTS:
+    if rrtype not in FAMILIES or hint not in frozenset(HINTS + NARROW_HINTS):
         raise ValueError("unapproved observation profile")
     prefix = ipaddress.ip_network(hint)
     return dns.message.make_query(SOURCE, rrtype, use_edns=0, payload=1232,
@@ -128,16 +135,19 @@ def compare(ecs_by_authority, manila_by_authority):
             "complete": set(valid) == set(actual) == set(AUTHORITIES)}
 
 
-def survey(manila, *, resolver=None, query=dns.query.udp):
+def survey(manila, *, profile="baseline", resolver=None, query=dns.query.udp):
     """Fresh bounded out-of-band comparison; never invoke inline with START.
     Caller supplies already validated Manila replies by family/authority."""
+    if profile not in PROFILE_HINTS:
+        raise ValueError("unapproved observation profile")
+    hints = PROFILE_HINTS[profile]
     addresses = authority_addresses(resolver)
     with ThreadPoolExecutor(max_workers=6) as pool:
         jobs = {(rr, hint, ns): pool.submit(observe_pair, rr, hint, address, query=query)
-                for rr in FAMILIES for hint in HINTS for ns, address in addresses.items()}
+                for rr in FAMILIES for hint in hints for ns, address in addresses.items()}
         raw = {k: j.result() for k, j in jobs.items()}
     return {rr: {hint: {"observations": {ns: {"source_name": DASHBOARD_ALIAS.get(ns,ns),
                                                 **raw[rr, hint, ns]} for ns in ORDER},
                        "comparison": compare({ns:raw[rr,hint,ns]["reply"] for ns in AUTHORITIES},
                                              manila.get(rr, {}))}
-                 for hint in HINTS} for rr in FAMILIES}
+                 for hint in hints} for rr in FAMILIES}
