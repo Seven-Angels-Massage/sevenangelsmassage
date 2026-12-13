@@ -204,3 +204,28 @@ test("ownership addresses persist after one sink succeeds and an interrupted mir
   assert.deepEqual(f.status().active.plan.ordinaryCheckpoint.records,["1.1.1.1"]);
   assert.throws(()=>f.complete(e),/incomplete/);
 });
+
+test("exact adapter journal survives restart and is held on uncertain outcome",ctx=>{
+  const f=fixture(ctx);f.activate();
+  const cmd=f.build();
+  const journal={before:{"8.8.8.8":["fixture-id",{content:"8.8.8.8"}]},
+    initial:{A:{records:["8.8.8.8"],ttl:900},AAAA:null},
+    targets:{recovery:{records:[]},desec:{A:null,AAAA:null}},detail:{retired:["8.8.8.8"]}};
+  cmd.plan.journal=journal;
+  const e=f.call("actions",cmd).epoch;
+  f.begin(e,"desec");f.receipt(e,"desec",null);
+  f.reopen();
+  assert.deepEqual(f.status().active.plan.journal,journal);
+  assert.equal(f.status().active.stages.desec,"uncertain");
+  assert.throws(()=>f.complete(e),/incomplete/);
+});
+test("oversized or malformed exact journal cannot reserve",ctx=>{
+  const f=fixture(ctx);f.activate();
+  const cmd=f.build();
+  cmd.plan.journal={before:{},initial:{A:null,AAAA:null},targets:{recovery:{},desec:{}},
+    detail:{value:"x".repeat(50*1024)}};
+  assert.throws(()=>f.call("actions",cmd),/oversized/);
+  cmd.plan.journal={};
+  assert.throws(()=>f.call("actions",cmd),/invalid/);
+  assert.equal(f.status().active,null);
+});

@@ -87,18 +87,30 @@ function dependencies(a, stage) {
   return [];
 }
 function getPlan(input, expected) {
-  requireThat(exactKeys(input, ["source","targets","ordinaryCheckpoint"])
+  const hasJournal = input !== null && typeof input === "object" && Object.hasOwn(input,"journal");
+  requireThat(exactKeys(input, ["source","targets","ordinaryCheckpoint",...(hasJournal ? ["journal"] : [])])
     && hash(input.source) && exactKeys(input.targets, expected)
     && (input.ordinaryCheckpoint === null || typeof input.ordinaryCheckpoint === "object"),
     "invalid intent");
   // Exact target hashes are for normalized full provider readbacks, including
-  // metadata and both families; actual target data stays in caller's durable
-  // journal. This coordinator is not a replacement for that journal.
+  // metadata and both families. The private adapter can include the exact
+  // bounded journal; legacy synthetic fixtures supply hashes only.
   const targets = Object.fromEntries(expected.map(k => {
     requireThat(hash(input.targets[k]), "invalid target digest");
     return [k,input.targets[k]];
   }));
-  return {source:input.source, targets, ordinaryCheckpoint:input.ordinaryCheckpoint === null ? null : checkpoint(input.ordinaryCheckpoint)};
+  const plan = {source:input.source, targets, ordinaryCheckpoint:input.ordinaryCheckpoint === null ? null : checkpoint(input.ordinaryCheckpoint)};
+  if (hasJournal) {
+    // Private adapter only. Bound exact recovery intent; no credentials
+    // or external request bodies outside the validated apex plan.
+    requireThat(exactKeys(input.journal, ["before","initial","targets","detail"])
+      && exactKeys(input.journal.targets,expected)
+      && exactKeys(input.journal.initial,["A","AAAA"])
+      && new TextEncoder().encode(JSON.stringify(input.journal)).length <= 48*1024,
+      "invalid or oversized exact recovery journal");
+    plan.journal = structuredClone(input.journal);
+  }
+  return plan;
 }
 export function transition(previous, actor, command) {
   requireThat(previous?.version === 1 && command && typeof command === "object", "invalid state or command");

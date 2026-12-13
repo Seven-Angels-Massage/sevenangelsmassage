@@ -37,7 +37,8 @@ function synthetic(command){
   // No client-selected object, live issue revision, or real DNS address.
   const fixtureKeys = ["4","25","32"];
   if(command===null||typeof command!=="object"||Array.isArray(command)||
-     Object.hasOwn(command,"actor")||Object.hasOwn(command,"object"))return false;
+     Object.hasOwn(command,"actor")||Object.hasOwn(command,"object")||
+     (command.plan && Object.hasOwn(command.plan,"journal")))return false;
   if(command.control!==undefined){
     if(!command.control||Object.keys(command.control).length!==3||
       !fixtureKeys.every(k=>typeof command.control[k]?.revision==="string"&&

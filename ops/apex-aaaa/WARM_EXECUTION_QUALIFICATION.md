@@ -228,3 +228,42 @@ Next: actual normal-operation and transition transport adapter wiring,
 independent exact provider settlement/writer drainage, distinct qualified
 managed IPv6 witness identity and supervised matched live performance
 benchmark. No production authority delegated or cutover approved.
+
+### Draft real-client adapter wiring
+
+`warm_provider_adapters.py` uses the existing scoped Cloudflare client,
+deSEC combined apex bulk transport and GitHub CAS inventory Store. No
+production workflow imports it. The RPC and complete live issue-vector
+reader remain injected; the production gateway, independently authenticated
+admission, managed discovery/witness, foreground/background publication and
+unified managed routine scheduling are not wired yet.
+
+Normal active #32 creates both targets from a complete Cloudflare source
+and the coordinator's independently verified prior ownership. The recovery
+Store read/CAS runs independently of the deSEC apex PATCH/readback; deSEC
+does not wait for the Store. Unknown or protected records are preserved.
+The Store retains its exact CAS readback, with no redundant second GET.
+An unchanged target makes no mutation. STOP captures and verifies the
+paused snapshot before either provider withdrawal. START verifies both
+providers before active inventory finalization. The managed switch adapter
+consumes an already-qualified desired address set and keeps Cloudflare
+before deSEC. It is not a managed eligibility or publication verifier.
+
+The candidate private coordinator now optionally retains a bounded (48 KiB)
+exact provider-plan journal in the active reservation and last receipt,
+including source/initial revisions, normalized targets and prior recovery
+information. The synthetic public gateway explicitly rejects this journal.
+The adapter fences each mutation, records normalized verified readbacks,
+and checks the entire issue vector/source before completion. No retry
+or release on ambiguous writes, including when a fixture provider applied
+the request before timing out; previous deletion ownership remains held.
+Independent provider settlement, positive writer drainage/fencing, private
+transport authentication and deployed runtime requalification are still
+required. A coordinator digest is not independent provider proof.
+
+Qualification uses actual client classes with mocked HTTP responses and the
+exact JavaScript coordinator state machine. It is not live provider traffic
+or a live performance benchmark. Existing GitHub Actions remains the sole
+production writer. Northflank may become primary only after equivalent
+qualified managed IPv6 verification and matched performance/safety tests;
+GitHub Actions remains secondary, never simultaneously authorized to write.
