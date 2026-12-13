@@ -179,3 +179,52 @@ runner latency. The client requires three dedicated synthetic-only tokens
 from its temporary environment; do not commit or print them, or invoke
 against production. New gateway tests run offline under the existing
 read-only CI job. A public test run must be separately authorized.
+
+### 2026-12-13 PHT — actual isolated Northflank-to-Cloudflare qualification
+
+User explicitly authorized a temporary authenticated workers.dev window.
+Exact fixture client from draft head c6eb5fc230cae4730bd01653383da65248add13f
+ran from the existing Free Northflank pod sam-apex-warm-shadow-5b566dfc6f-jt9zc
+with a cleared environment and hidden one-time synthetic tokens. Cloudflare
+shadow version fda78f49-50d2-41c3-9ee9-e9eb8f634304; SQLite namespace
+4f782f5971ee4f1abef67a2b821f435c. No DNS, issue or live provider writes,
+and no production workflow or WWW resource change.
+
+**Nine qualification groups passed; process exit 0, final frozen true.**
+Unauthorized/malformed/stale fixture requests rejected; starts frozen;
+exclusive cross-identity race; independent ordinary-normal stages;
+same-identity simultaneous reserve and replay rejection; six simulated
+switch receipts plus switch replay rejection; pending STOP priority;
+actual forced runtime reset (changed instance marker and exactly unchanged
+persisted state, including prior ordinary ownership and uncertain stage);
+separate privileged recovery-to-frozen and Northflank enrollment, then
+freeze. Actions identity was simulated by a distinct token from the
+Northflank client, not an actual GitHub-hosted runner.
+
+Synthetic receipt elapsed milliseconds (real HTTPS coordinator calls, no
+provider operations): #32 STOP 838.98, START 651.85; #4 STOP 567.89, START
+480.99; #25 STOP 598.53, START 538.06. One sample per scenario, includes
+fixture assertion/duplicate checks. Not end-to-end issue-to-DNS timings.
+
+| Successful HTTPS operation | Samples | Min ms | Median ms | Max ms |
+|---|---:|---:|---:|---:|
+| status | 48 | 26.2 | 31.25 | 235.23 |
+| reserve | 12 | 47.07 | 51.68 | 333.08 |
+| begin-stage | 24 | 46.72 | 103.03 | 223.33 |
+| receipt | 24 | 47.63 | 72.57 | 271.79 |
+| complete | 10 | 47.15 | 52.70 | 75.75 |
+
+Cleanup: workers.dev and previews verified disabled; deployed private
+404-only handler, and explicitly removed all three test credentials after
+upload preserved them (verified empty secrets list and sole SHADOW_LOCK
+namespace binding). Private version 976e82b1-0e50-44a9-9acc-45947b8bdf20
+100%; namespace unchanged. Cloudflare enumeration returned an empty
+object list despite the client-observed successful restart and state
+readback; do not use that list as persistence evidence. Northflank same
+running pod, health 204, terminal echo restored, no permanent file,
+dependency or service changes. Prior CI run 49044753871 passed.
+
+Next: actual normal-operation and transition transport adapter wiring,
+independent exact provider settlement/writer drainage, distinct qualified
+managed IPv6 witness identity and supervised matched live performance
+benchmark. No production authority delegated or cutover approved.
