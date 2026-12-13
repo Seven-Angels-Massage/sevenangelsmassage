@@ -26,8 +26,11 @@ AUTHORITIES = ("ns1.bunnydns.com.", "ns2.bunnydns.com.", "ns3.bunnydns.com.")
 DASHBOARD_ALIAS = {"ns3.bunnydns.com.": "kiki.bunny.net.", "ns2.bunnydns.com.": "coco.bunny.net."}
 PRIMARY = ("ns3.bunnydns.com.", "ns2.bunnydns.com.")
 ORDER = (*PRIMARY, "ns1.bunnydns.com.")
-# User-provided broad test hints only, not asserted ISP/city allocations.
-HINTS = ("112.198.0.0/16", "49.144.0.0/16", "136.158.0.0/16", "2001:4450::/32")
+# Representative registered/routed Philippine ISP hints, not proof of
+# Manila location or client reachability. DITO /24 is within its announced
+# /18; Converge's verified IPv6 allocation is 2403:4c0::/32.
+HINTS = ("112.198.0.0/16", "49.144.0.0/16", "136.158.0.0/16", "2001:4450::/32",
+         "131.226.74.0/24", "2001:fd8::/32", "2403:4c0::/32", "2405:8d40::/32")
 FAMILIES = {"A": 4, "AAAA": 6}
 
 

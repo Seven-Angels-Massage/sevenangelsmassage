@@ -603,3 +603,86 @@ Prior exact head f7dd371591050935f9941ab5435c5daa9fd3d68f hosted CI
 49053831366 succeeded. Current local regression: 582 apex Python tests
 and 41 JS tests passed. No merge, live DNS update, issue toggle, WWW change,
 credential change or paid upgrade.
+
+### Live synthetic handoff and expanded ISP/edge qualification (2026-12-13)
+
+Actual approved Northflank-to-Cloudflare rehearsal used exact
+operator_fixture.mjs and qualify_operator_fixture.py on shadow version
+4288a01e-fd51-42ad-a0ff-55995c4d7d54. Five distinct temporary 256-bit keys,
+15-minute hard expiry, existing synthetic-only SQLite DO namespace,
+private staging, temporarily enabled authenticated HTTPS only (previews
+disabled). All six groups passed, including old-writer drain denial,
+old-grant fencing with late accepted mutation blocking transfer, two
+forced DO restarts preserving the ledger/pending reservation, dual
+signatures, invalid/stale/replayed evidence rejection, exclusive
+Northflank synthetic enrollment, and final drain/freeze. 28 successful
+RPCs min/median/max 28.786/56.436/300.980 ms. OPERATOR_FIXTURE_OK 6
+FINAL_FROZEN True; HANDOFF_EXIT=0. Synthetic sinks/signing principals
+were exercised from one test process; not real independent operator
+attestation, production credential fencing, settlement or START timing.
+Verified cleanup: public/preview routes false, all five temporary keys
+deleted, expiry binding removed, original active private baseline
+976e82b1-0e50-44a9-9acc-45947b8bdf20 restored 100%, original DO binding
+only, active secret count zero. Frozen synthetic ledger remains isolated;
+inactive version history retains the hard-expired fixture. Production
+cf-to-desec-sync modified_on still 2026-12-10T09:59:27.977586Z.
+
+User confirmed mandatory Forced SSL (HTTP to HTTPS), valid TLS, HSTS
+includeSubDomains/preload. Existing production pinned HTTPS check verifies
+authorized TLS 1.2/1.3, exact 301 to https://www.sevenangelsmassage.com/,
+HSTS max-age >=31536000, includeSubDomains and preload. New draft-only
+checks independently observe plain HTTP 301/308 to HTTPS apex or HTTPS
+www and exact HTTPS redirect with strict HSTS. No removal of current
+global-pinned HTTPS or Manila gate. Current TTL remains 900 seconds;
+one-minute polling is distinct from DNS TTL. No nameserver IP literals
+from screenshot hardcoded, authoritative alias equivalence still required.
+
+Representative four-ISP ECS profiles (allocation/routing hints, not a
+claim of exact Manila client geolocation):
+PLDT 49.144.0.0/16 and 2001:4450::/32 (APNIC /29 allocation);
+Globe 112.198.0.0/16 and 2001:fd8::/32;
+Converge 136.158.0.0/16 and 2403:4c0::/32 (APNIC verified, not screenshot
+2405:3b00::/32, which was not verified);
+DITO 131.226.74.0/24 (within advertised 131.226.64.0/18, not oversized
+screenshot /16) and 2405:8d40::/32. The latter belongs to DITO, not Globe.
+Registration/RPKI context: APNIC WHOIS and bgp.he.net AS17639/AS139831.
+Use IPv4 and IPv6 client hints for both RR types; 48 queries across
+eight hints and three independent authoritative endpoints.
+
+Shadow edge feed checks GET the exact HTTPS JSON endpoints
+https://api.bunny.net/system/edgeserverlist and
+https://api.bunny.net/system/edgeserverlist/ipv6 with normal TLS,
+bounded size/time, no redirects and strict literal global-family
+validation; feed unavailable/malformed remains unknown. Listed alone
+does not show customer-facing health or geographic suitability. No
+automatic union or production cache/writer. A future short-lived
+cache (at most 15 minutes, fresh required for admission) needs separate
+qualification; never use stale/missing feeds to approve new IPs.
+
+Exact one-shot Northflank results (temporary dnspython 2.9.2 and all
+four script files removed; exit 0). Exact sources SHA256:
+bunny_ecs_shadow.py 922dd71a7b4dc762c34b3bc71cca684c6486d0d01064644b88df4d3b750ec7b3
+bunny_edge_shadow.py 05305ba9155a0d7453e0836823e5ed2013531e815d2a02c50affe8fc7c40e2c2
+qualify_bunny_edge_shadow.py a9f1e72f91aecf235c0b4143887f0070aae63dd70da3ada96d451400680a9a9b
+Full matrix 1120.4 ms; 24/24 A (11.683–105.957 ms), 24/24 AAAA
+(10.818–99.808 ms). 12 distinct IPv4, 10 IPv6 candidates, 22/22 present
+in fresh Bunny API feeds (603 IPv4, 350 IPv6 entries). Manila DNS
+6/6 same ASN 136907, 1200.9–2067.0 ms: all A observations
+84.17.38.227/.229/.231 matched; AAAA shared
+2400:52e0:1500::1022:1 and ::1093:1, missed ::1096:1.
+Actual pinned Manila HTTP/HTTPS on sampled ECS-only IPv4 169.150.207.212:
+301 to https://sevenangelsmassage.com/ over HTTP (1430.5 ms elapsed);
+301 to https://www.sevenangelsmassage.com/ over HTTPS (1217.5 ms),
+authorized TLS, HSTS max-age=31536000; includeSubDomains; preload.
+Sampled ECS-only IPv6 2400:52e0:1500::1024:1 pinned Manila HTTP and HTTPS
+both returned unknown (~298.6/298.7 ms); no conclusion about cause,
+reachability, eligibility or regional coverage. Keep Manila/HTTPS
+publication gates, prospective Globalping background only after further
+IPv6 and multi-ISP proof. Cumulative 120 direct/24 Manila DNS queries;
+additional four pinned probe attempts (two confirmed). Not a full
+START timing or production-ready pool. No recurring probe schedule.
+
+Local full 585 apex Python + 41 JS passed; previous exact PR head
+605f2ebaf72aad173ef9740a11590af61fe0a365 hosted CI 49054663717 passed.
+No production write, issue toggle, credential change, ownership change,
+WWW controller change, paid upgrade, delegation/TTL change or merge.
