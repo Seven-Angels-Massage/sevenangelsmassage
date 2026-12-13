@@ -1004,3 +1004,53 @@ Emergency deSEC-only/metadata repair and whole-scheduler API/cost parity,
 regional IPv6, actual runtime deployment and matched benchmarks remain.
 No production DNS, schedule, billing, credentials, webhook, WWW, live
 Google Chat or Globalping measurement changes.
+
+## Durable notification, monthly and heartbeat candidate (2026-12-13)
+
+The draft writer coordinator now stores a separate SQLite notification
+outbox. New typed Bunny checkpoint events are atomically transferred out of
+the checkpoint (generation CAS; no loss on rollback), and verified routine
+managed address-membership deltas are enqueued in the completion transaction.
+Ordinary normal changes remain Worker/Telegram-owned and are excluded from
+managed reporting counts. Switch receipt evidence is unchanged. The reporting
+adapter reconstructs a switch receipt, checks fresh issue vector and both
+provider APIs, and uses the existing Hazel/Nick foreground and deSEC
+background observer outside the DNS writer lock. Historical routine events
+are explicitly marked as observations at the recorded time. A changed or
+superseded switch target is not presented as a current success.
+
+Google Chat uses the existing validated webhook shape but one POST, no
+automatic retries, and a matching message-name acknowledgement. The
+durable claim precedes the request; if transport/acknowledgement is uncertain,
+the claim survives restart/owner change and is never blindly replayed.
+New unclaimed items can resume. Legacy A and Bunny pending strings and
+separate validated Chat artifact pending events can be imported as
+held-legacy for independent review (no replay); actual import requires an
+independently verified incumbent alert-sender fence. Held or uncertain
+items remain inspectable, not silently discarded. Independent remote
+message settlement/operator resolution and retention/backlog sizing remain
+deployment gates; no real Chat messages sent.
+
+Scheduled-only heartbeat adapter sends once after a fresh verified durable
+managed checkpoint (not seed, not switch webhook, not busy/standby/held).
+The owner/epoch/vector/checkpoint proof and timestamp are independently
+admitted, deduplicated across restart and minute boundary, then current
+issue/control is checked immediately before the scoped HetrixTools HTTPS GET.
+No automatic retry of an uncertain heartbeat; each following verified
+scheduled cycle can make its own claim. Daily telemetry aggregates recorded
+scheduled samples only; warm managed membership changes counted per provider
+from exact verified journals, excluding ordinary-only operations. Logged
+sample success is not proof of full calendar uptime.
+
+Previous-UTC-month report retains existing Google Chat monthly format,
+combines pre-cutover GitHub daily apex rollups with post-cutover warm daily
+rollups at an explicitly reconciled UTC day boundary, preserves independent
+DNSSEC legacy daily rollups, explicitly labels missing coverage, and records
+one immutable monthly outbox item. Preparation only on first UTC day and
+only with independently verified exclusive monthly sender authority; existing
+GitHub monthly receipt blocks preparation. This is a draft bridge, not live
+ownership of monthly reporting. A split cutover day needs reconciliation;
+actual legacy alert/monthly sender fencing, unattended warm service driver,
+reporting executor/background isolation, external endpoint qualification,
+operator resolution and cost/retention verification remain required.
+No DNS, production workflows, secrets, live notifications, or billing changed.

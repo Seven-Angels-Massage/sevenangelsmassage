@@ -20,6 +20,13 @@ const FIELDS = Object.freeze({
   'checkpoint-save':['op','epoch','control','generation','source','payload'],
   'probe-reserve':['op','epoch','control','scope','count'],
   'routine-report-list':['op','after'], 'routine-report-get':['op','epoch'],
+  'notification-import':['op','epoch','control','event_id','observed_at','message'],
+  'notification-collect':['op','epoch','control','generation'],
+  'notification-list':['op','after'], 'notification-get':['op','seq'],
+  'notification-begin':['op','seq'], 'notification-ack':['op','seq','claim'],
+  'notification-month':['op','month'], 'notification-monthly':['op','month','message'],
+  'cycle-record':['op','status','duration_ms','epoch','control','generation','saved_at'],
+  'cycle-ack':['op','minute','claim'],
   'report-list':['op','after'], 'report-get':['op','epoch'],
   'report-begin':['op','epoch','stage','seconds','operational'], 'report-ack':['op','epoch','stage','claim'],
 });
@@ -76,7 +83,7 @@ export function applyVerified(current, priorNonces, admitted, now=Date.now(), re
   // Reporting is separately admitted; no DNS state transition, and only
   // the enrolled owner may operate the outbox. Storage failures must escape
   // this function so the outer transaction rolls back rather than commit.
-  if(admitted.command.op.startsWith('report-')||admitted.command.op.startsWith('routine-report-')||admitted.command.op.startsWith('checkpoint-')||admitted.command.op==='probe-reserve'){
+  if(admitted.command.op.startsWith('notification-')||admitted.command.op.startsWith('cycle-')||admitted.command.op.startsWith('report-')||admitted.command.op.startsWith('routine-report-')||admitted.command.op.startsWith('checkpoint-')||admitted.command.op==='probe-reserve'){
     if(!reports||old.owner!==admitted.actor)return {state:old,nonces,accepted:false,result:null};
     const result=reports(admitted.command,admitted.actor,id,now);
     return {state:old,nonces,accepted:result!==null,result};

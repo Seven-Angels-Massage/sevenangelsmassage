@@ -14,8 +14,9 @@ class Scheduler:
     A busy cycle does not cause a catch-up burst; a subsequent fresh issue
     webhook or the next normal poll reconciles current state.
     """
-    def __init__(self, runtime, *, clock=monotonic):
+    def __init__(self, runtime, *, clock=monotonic, reporter=None):
         self.runtime, self.clock = runtime, clock
+        self.reporter = reporter
         self._lock = Lock()
         self._next = clock()
 
@@ -25,7 +26,10 @@ class Scheduler:
             if now < self._next:
                 return warm_runtime.Outcome("not-due")
             self._next = now + PERIOD
-        return self.runtime.tick(scheduled=True)
+        outcome = self.runtime.tick(scheduled=True)
+        if self.reporter is not None:
+            self.reporter.scheduled(outcome)
+        return outcome
 
     def wake(self, secret, headers, body, received):
         return self.runtime.wake(secret, headers, body, received)

@@ -26,9 +26,9 @@ function currentBudget(kv,now){
   const entries=Object.fromEntries(Object.entries(saved.minutes).filter(([k])=>Number(k)>=minute-WINDOW&&Number(k)<=minute));
   return {lastNow:now,authorization:saved.authorization??null,minutes:entries,used:Object.values(entries).reduce((a,b)=>a+b,0),minute};
 }
-function keepCheckpoint(kv,c,cur,prior,now){
+function keepCheckpoint(kv,c,cur,prior,now,verified=true){
   const cp={generation:prior?prior.generation+1:1,control:structuredClone(cur.observed),
-    source:c.source,epoch:cur.epoch,payload:structuredClone(c.payload),savedAt:now};
+    source:c.source,epoch:cur.epoch,payload:structuredClone(c.payload),savedAt:now,verified};
   kv.put(CP,cp);return {generation:cp.generation};
 }
 export function routineOperation(kv,cur,c,actor,now){
@@ -42,7 +42,7 @@ export function routineOperation(kv,cur,c,actor,now){
     // window, rather than trusting an incomplete legacy artifact.
     if(prior||kv.get(BUDGET)||!settled(cur)||!hash(c.source)||!payloadValid(c.payload))return null;
     kv.put(BUDGET,{lastNow:now,minutes:{[Math.floor(now/60000)]:LIMIT}});
-    return keepCheckpoint(kv,c,cur,null,now);
+    return keepCheckpoint(kv,c,cur,null,now,false);
   }
   if(!prior)return null;
   if(c.op==='probe-reserve'){
@@ -61,7 +61,9 @@ export function routineOperation(kv,cur,c,actor,now){
   }
   if(c.op==='checkpoint-save'){
     if(!settled(cur)||c.generation!==prior.generation||!hash(c.source)||!appendOnly(prior,c.payload))return null;
-    if(eq(prior.payload,c.payload)&&eq(prior.control,cur.observed)&&prior.source===c.source)return {generation:prior.generation};
+    if(eq(prior.payload,c.payload)&&eq(prior.control,cur.observed)&&prior.source===c.source){
+      kv.put(CP,{...prior,epoch:cur.epoch,savedAt:now,verified:true});return {generation:prior.generation};
+    }
     return keepCheckpoint(kv,c,cur,prior,now);
   }
   return null;

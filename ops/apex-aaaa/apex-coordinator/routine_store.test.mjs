@@ -117,3 +117,84 @@ test('Bunny START cannot reserve a provider write without prior durable probe ch
   assert.ok(f.reserve(4,'start').result.reserved);
   assert.ok(f.request(c).accepted);
 });
+test('atomic notification collection, legacy ambiguity and restart-safe delivery claims',ctx=>{
+  const f=fixture(ctx);f.seed();
+  const payload={...f.cp().payload,A:{pending:['legacy message']},alerts:[{rrtype:'A',kind:'https_failure',records:['8.8.8.8'],added:[],removed:[]}]};
+  f.request({op:'checkpoint-save',...f.context(),generation:1,source:h('b'),payload});
+  const collect={op:'notification-collect',...f.context(),generation:2};
+  assert.equal(f.request(collect,'northflank').accepted,false);
+  const put=f.storage.kv.put;
+  f.storage.kv.put=(k,v)=>{if(k==='routine-checkpoint-v1')throw Error('checkpoint unavailable');return put(k,v);};
+  assert.throws(()=>f.request(collect));
+  assert.equal(f.request({op:'notification-list',after:0}).result.items.length,0);
+  f.storage.kv.put=put;
+  assert.equal(f.request(collect).result.collected,2);
+  f.reopen();assert.equal(f.cp().payload.alerts.length,0);assert.equal(f.cp().payload.A.pending.length,0);
+  assert.equal(f.request(collect).accepted,false);
+  const items=f.request({op:'notification-list',after:0}).result.items;
+  const [pending,legacy]=items;
+  assert.equal(pending.status,'pending');assert.equal(legacy.status,'held-legacy');
+  assert.equal(f.request({op:'notification-begin',seq:legacy.seq}).accepted,false);
+  const claim=f.request({op:'notification-begin',seq:pending.seq}).result.claim;
+  f.reopen();assert.equal(f.request({op:'notification-begin',seq:pending.seq}).accepted,false);
+  assert.equal(f.request({op:'notification-ack',seq:pending.seq,claim},'northflank').accepted,false);
+  assert.equal(f.request({op:'notification-ack',seq:pending.seq,claim:'wrong'}).accepted,false);
+  assert.equal(f.request({op:'notification-ack',seq:pending.seq,claim}).result.acknowledged,true);
+  assert.equal(f.request({op:'notification-list',after:0}).result.items.length,1);
+});
+test('heartbeat admission requires a fresh, settled exact checkpoint and deduplicates minute across restart',ctx=>{
+  const f=fixture(ctx);f.seed();
+  const record={op:'cycle-record',status:'verified',duration_ms:2000,...f.context(),generation:1,saved_at:f.cp().savedAt};
+  assert.equal(f.request(record).accepted,false); // seed is not a real scheduled verification
+  assert.equal(f.request({...record,generation:2}).accepted,false);
+  assert.equal(f.request(record,'northflank').accepted,false);
+  f.advance(61000);assert.equal(f.request(record).accepted,false);
+  assert.equal(f.request({op:'checkpoint-save',...f.context(),generation:1,source:h('a'),payload}).result.generation,1);
+  const fresh={...record,saved_at:f.cp().savedAt};
+  const first=f.request(fresh).result;
+  assert.equal(first.heartbeat,true);
+  f.reopen();assert.equal(f.request(fresh).result.heartbeat,false);
+  f.advance(59000);assert.equal(f.request(fresh).result.heartbeat,false);
+  assert.equal(f.request({op:'cycle-ack',minute:first.minute,claim:'bad'}).accepted,false);
+  assert.equal(f.request({op:'cycle-ack',minute:first.minute,claim:first.claim}).result.acknowledged,true);
+  const stop={...control,'25':{mode:'STOP',revision:'2026-12-13T00:01:00Z'}};
+  f.request({op:'observe',control:stop});
+  assert.equal(f.request(fresh).accepted,false);
+});
+test('monthly queue immutable per previous UTC month, survives crash',ctx=>{
+  const f=fixture(ctx);const m=new Date(t);m.setUTCDate(1);m.setUTCMonth(m.getUTCMonth()-1);
+  const month=m.toISOString().slice(0,7);
+  assert.equal(f.request({op:'notification-monthly',month:'2020-01',message:'duplicate'}).accepted,false);
+  assert.equal(f.request({op:'notification-monthly',month,message:'original'}).result.queued,true);
+  f.reopen();assert.equal(f.request({op:'notification-monthly',month,message:'replacement'}).result.queued,true);
+  const [item]=f.request({op:'notification-list',after:0}).result.items;
+  assert.equal(f.request({op:'notification-get',seq:item.seq}).result.payload.message,'original');
+  assert.equal(f.request({op:'notification-list',after:item.seq}).result.items.length,0);
+});
+test('monthly managed change counts exclude ordinary-only operations',async ctx=>{
+  const f=fixture(ctx),{recordCompletion}=await import('./notification_store.mjs');
+  const row={type:'A',comment:'SAM managed apex IPv4 backup'};
+  const a={kind:'routine',epoch:99,plan:{journal:{before:{'1.2.3.4':['old',row]},
+    initial:{A:{records:['1.2.3.4','8.8.8.8']}},
+    targets:{cloudflare:{'2.3.4.5':row,'9.9.9.9':{type:'A',comment:'ordinary'}},
+      desec:{A:{records:['2.3.4.5','9.9.9.9']}}}}}};
+  recordCompletion(f.storage.sql,a,t);
+  recordCompletion(f.storage.sql,{...a,kind:'ordinary-normal'},t);
+  f.reopen();
+  const d=f.storage.sql.exec('SELECT payload FROM warm_days').toArray().map(r=>JSON.parse(r.payload));
+  assert.deepEqual(d[0].changes,{A:[2,2],AAAA:[0,0]});
+  assert.equal(d[0].changed_runs,1);
+  const [item]=f.request({op:'notification-list',after:0}).result.items;
+  assert.equal(item.kind,'routine');
+  assert.equal(f.request({op:'notification-get',seq:item.seq}).result.payload.delta.A.desec.added[0],'2.3.4.5');
+});
+test('separate legacy Chat artifact import is durable, deduplicated and never sent automatically',ctx=>{
+  const f=fixture(ctx);const c={op:'notification-import',...f.context(),
+    event_id:'12345678-1234-1234-1234-123456789abc',observed_at:t-1,message:'legacy pending'};
+  assert.equal(f.request(c,'northflank').accepted,false);
+  assert.equal(f.request(c).result.imported,true);
+  f.reopen();assert.equal(f.request(c).result.imported,true);
+  const items=f.request({op:'notification-list',after:0}).result.items;
+  assert.equal(items.length,1);assert.equal(items[0].status,'held-legacy');
+  assert.equal(f.request({op:'notification-begin',seq:items[0].seq}).accepted,false);
+});

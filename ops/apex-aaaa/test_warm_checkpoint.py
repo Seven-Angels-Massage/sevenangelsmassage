@@ -67,7 +67,7 @@ class DurablePlannerTests(TestCase):
             if command["op"]=="checkpoint-save":
                 self.assertEqual(command["generation"],self.cp["generation"])
                 self.cp={"generation":self.cp["generation"]+1,"control":deepcopy(command["control"]),
-                         "payload":deepcopy(command["payload"])}
+                         "payload":deepcopy(command["payload"]),"savedAt":1797123200000}
                 return {"generation":self.cp["generation"]}
             if command["op"]=="probe-reserve": return {"reserved":True}
             return self.status(command)

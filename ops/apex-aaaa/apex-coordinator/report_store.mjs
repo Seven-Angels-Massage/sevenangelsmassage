@@ -1,3 +1,4 @@
+import {initializeNotifications} from './notification_store.mjs';
 // All mutations run in the writer DO's existing transactionSync.
 // One bounded row per completed switch; routine ticks do not enqueue.
 // In-flight external delivery is held, never retried by a new owner blindly.
@@ -5,6 +6,7 @@ const STAGES=new Set(['api','cloudflare','operational','full','pending','warning
 const TERMINAL=new Set(['full','escalated','superseded','target_changed']);
 const validEpoch=x=>Number.isSafeInteger(x)&&x>0;
 export function initializeReports(sql){
+  initializeNotifications(sql);
   sql.exec('CREATE TABLE IF NOT EXISTS switch_reports (epoch INTEGER PRIMARY KEY, payload TEXT NOT NULL, finished INTEGER NOT NULL DEFAULT 0)');
   sql.exec('CREATE INDEX IF NOT EXISTS switch_reports_pending ON switch_reports(finished,epoch)');
   sql.exec('CREATE TABLE IF NOT EXISTS routine_reports (epoch INTEGER PRIMARY KEY,payload TEXT NOT NULL)');
