@@ -448,3 +448,110 @@ or DNS changes. Next: independent operator trust and positive previous
 writer drain/provider fencing/settlement qualification; production
 runtime integration and comparative supervised live benchmarks remain
 separate gates. GitHub Actions remains sole production writer.
+
+### Bunny direct authoritative ECS shadow discovery (2026-12-13 PHT)
+
+Nathan suggested direct GeoDNS digs with Philippine EDNS Client Subnet (ECS)
+and background comparison against the existing Manila/hostname results.
+The current production source is already the exact hostname
+`sam-apex-redirect.b-cdn.net`, queried via Globalping Manila against three
+authoritative nameservers, with independent quorum and pinned HTTPS checks.
+Confirmed actual recursive NS delegation `ns1.bunnydns.com`,
+`ns2.bunnydns.com`, `ns3.bunnydns.com`; addresses 157.53.226.1,
+109.104.147.1 and 91.200.176.1. Suggested kiki.bunny.net and coco.bunny.net
+answered authoritatively but resolved to the latter two addresses,
+respectively ns3/ns2; do not count as additional independent sources.
+
+Two live, read-only rounds using the same existing Free Northflank pod
+6b7xs and the exact stdlib `bunny_ecs_qualification.py` in memory; exit 0
+each time. Each round queried A and AAAA using no ECS and all four
+user-supplied hints (112.198.0.0/16, 49.144.0.0/16, 136.158.0.0/16,
+2001:4450::/32) at all three authorities; also Google recursive ECS and
+six Globalping Manila measurements in parallel. 48/48 ECS direct samples
+had authoritative nontruncated NOERROR exact-owner addresses and matching
+requested subnet/scope (16 or 32). No-ECS controls had different regional
+responses; both A/AAAA can be queried with IPv4 or IPv6 subnet hints over
+IPv4 transport. These are broad experimental hints, not proof of city or
+ISP allocation. No native IPv6 connectivity is inferred.
+
+| Sample | Direct ECS query wall range | Globalping end-to-end range |
+| --- | ---: | ---: |
+| 1 | 10.2–67.7 ms | 749.3–1870.9 ms |
+| 2 | 10.4–111.8 ms | 840.8–1938.5 ms |
+
+Globalping DNS wire/query times were 37–167ms across both rounds; end-to-end
+includes measurement creation, assignment and polling. No total operation,
+HTTPS or publication timing claimed. Globalping selected Manila PH ASN
+136907 in all 12 samples, so this is not independent multi-ISP evidence.
+The direct ECS answer sets rotated and did NOT reproduce all actual
+Manila candidate sets. Round 1 Manila A union 84.17.38.232 / 169.150.207.212
+(only first was in the direct ECS union); AAAA union
+2400:52e0:1500::1022:1 / ::1095:1 / ::1092:1 (all observed in the direct
+ECS union). Round 2 Manila A union 84.17.38.228 / 84.17.38.227 (only
+second present in direct ECS union); AAAA union 2400:52e0:1500::1093:1 /
+::1030:1 / ::1091:1 (only 1093 and 1091 matched the direct ECS union;
+Google recursive ECS separately returned 1030). Union comparison is
+diagnostic, not admission; never publish the ECS union.
+
+Added separate unimported `bunny_ecs_shadow.py` candidate using pinned
+dnspython, exact delegated three-authority identity, distinct IPv4 address
+check, bounded one-shot direct nonrecursive UDP, exact response validation
+(AA, nontruncated, NOERROR, question/id, exact ECS family/subnet and scope,
+owner/type, public addresses), and independent per-authority comparison.
+Seven mocked regression tests. Live two-round qualification used independent
+stdlib wire parser, not this exact dnspython module. Next compare over
+multiple time windows/ISP vantage points, then consider ECS-first candidate
+prefetch (not publication) with existing Manila/signed HTTPS corroboration.
+Do not replace Manila quorum or pinned TLS/SNI Host/301/HSTS validation,
+reduce existing managed eligibility, or schedule extra probe traffic yet.
+No provider, service, workflow or issue configuration changed.
+
+### Independent operator handoff gate — local isolated qualification
+
+Added separate unimported `operator_handoff.mjs`, NOT a deployed route.
+Distinct approver and independent verifier HMAC identities, different
+from both writer credentials, authenticate the exact evidence bytes
+and scope, epoch, previous/current owner, snapshot digest and fresh
+nonce. Durable transaction candidate rechecks exact preverified state,
+freshness, replay ledger and persisted clock floor; freeze/recovery and
+separate activation must bind the same previous grant identities,
+frozen handoff digest and newly verified scoped grants. Reject stale
+operator evidence, running or still-scheduled old writer, outstanding
+client requests, missing/unfenced Cloudflare/deSEC/recovery sink, pending
+or nonterminal provider operations, readback/baseline mismatch, wrong
+stage/disposition, and stale or missing activation baseline. Ordinary
+inventory checkpoint and complete issue vector remain mandatory.
+Eight added local JS test groups including idle handoff/rollback,
+crash-like serialized ledger continuation, and asynchronous mock sink:
+revocation immediately prevents new old-grant requests but the accepted
+old request can complete later; a matching GET during that window does
+not authorize transfer; independent terminal settlement and new scoped
+grant evidence required before new owner. No actual production fences,
+operator trust or provider terminal-operation proof exist yet. Synthetic
+signatures and references attest only simulated evidence, not provider
+truth. Do not expose this gate. No automatic takeover or timeout-based
+settlement.
+
+Provider docs: Cloudflare DNS Write scope is zone-level
+(https://developers.cloudflare.com/fundamentals/api/reference/template/);
+deSEC documents per-RRset policies
+(https://desec.readthedocs.io/en/latest/auth/tokens.html); GitHub
+fine-grained tokens constrain repositories and permissions
+(https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/managing-your-personal-access-tokens).
+Do not assume provider tokens themselves enforce apex-only CF or
+one-file GitHub scope. Candidate workflow inspection confirms legacy
+scheduled/issue-triggered actions use Cloudflare and three deSEC token
+names plus per-job GitHub inventory credential. Map exact writers/scopes
+and drain all old jobs before transfer; preserve separate WWW and other
+writers. If actual provider record/file isolation unavailable, consider
+a dedicated exclusive mutation broker with narrow operations and
+independent credentials, subject to separate approval. Confirm terminal
+settlement by positive provider evidence (or supervised recovery if
+unavailable), not revocation alone. No real credential created, granted,
+revoked, rotated or production workload disabled. Draft only.
+
+Previous exact head 7a685dd1d723af14906b35c608718a596e95e4cf hosted CI
+49052450927 succeeded. Current regression: 580 apex Python + 21 DNSSEC
+Python + 39 JS = 640/640. Continue to actual private operator/sink fence
+qualification using test-only credentials, then minimized real runtime
+integration and the separately approved comparative live benchmark.

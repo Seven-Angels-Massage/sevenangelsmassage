@@ -1,0 +1,127 @@
+"""Draft only: verified direct ECS observations, never a production write gate.
+
+The ECS prefix is an approximation, not a Manila probe or HTTPS witness. Keep
+the existing Globalping authority quorum and pinned HTTPS checks unchanged.
+No code in the production controller imports this module.
+"""
+from concurrent.futures import ThreadPoolExecutor
+import ipaddress
+from time import monotonic
+
+import dns.edns
+import dns.flags
+import dns.message
+import dns.query
+import dns.rcode
+import dns.rdataclass
+import dns.rdatatype
+import dns.resolver
+
+SOURCE = "sam-apex-redirect.b-cdn.net."
+ZONE = "b-cdn.net."
+AUTHORITIES = ("ns1.bunnydns.com.", "ns2.bunnydns.com.", "ns3.bunnydns.com.")
+# User-provided broad test hints only, not asserted ISP/city allocations.
+HINTS = ("112.198.0.0/16", "49.144.0.0/16", "136.158.0.0/16", "2001:4450::/32")
+FAMILIES = {"A": 4, "AAAA": 6}
+
+
+def ip(value, family):
+    try:
+        address = ipaddress.ip_address(value)
+        if address.version == family and address.is_global and not address.is_multicast and not getattr(address, "ipv4_mapped", None):
+            return str(address)
+    except (ValueError, TypeError):
+        pass
+    raise ValueError("nonpublic or wrong-family address")
+
+
+def request(rrtype, hint):
+    if rrtype not in FAMILIES or hint not in HINTS:
+        raise ValueError("unapproved observation profile")
+    prefix = ipaddress.ip_network(hint)
+    return dns.message.make_query(SOURCE, rrtype, use_edns=0, payload=1232,
+            options=[dns.edns.ECSOption(str(prefix.network_address), prefix.prefixlen, 0)], flags=0)
+
+
+def validate_reply(q, reply, rrtype, hint):
+    """Accept exact responded subnet, nontruncated AA NOERROR, exact owner/type.
+    Scope zero is valid but not evidence of GeoDNS differentiation."""
+    expected = dns.rdatatype.from_text(rrtype)
+    if (not q.is_response(reply) or not reply.flags & dns.flags.AA
+            or reply.flags & dns.flags.TC or reply.rcode() != dns.rcode.NOERROR or len(reply.answer) != 1):
+        return None
+    options = [o for o in reply.options if o.otype == dns.edns.OptionType.ECS]
+    if len(options) != 1 or not isinstance(options[0], dns.edns.ECSOption):
+        return None
+    o = options[0]
+    n = ipaddress.ip_network(hint)
+    if (o.family != (1 if n.version == 4 else 2) or o.srclen != n.prefixlen
+            or not 0 <= o.scopelen <= n.max_prefixlen
+            or ipaddress.ip_address(o.address) != n.network_address):
+        return None
+    rr = reply.answer[0]
+    if str(rr.name).lower() != SOURCE or rr.rdtype != expected or rr.rdclass != dns.rdataclass.IN:
+        return None
+    try:
+        values = sorted({ip(r.address, FAMILIES[rrtype]) for r in rr})
+    except (ValueError, AttributeError):
+        return None
+    return {"records": values, "scope": o.scopelen, "ttl": rr.ttl} if values else None
+
+
+def observe_pair(rrtype, hint, address, *, query=dns.query.udp):
+    """Use UDP once with a bounded deadline; truncation/uncertainty stays unknown."""
+    start = monotonic()
+    try:
+        q = request(rrtype, hint)
+        result = validate_reply(q, query(q, ip(address, 4), timeout=0.8), rrtype, hint)
+    except (dns.exception.DNSException, OSError, ValueError, TypeError):
+        result = None
+    return {"reply": result, "ms": round((monotonic()-start)*1000, 3)}
+
+
+def authority_addresses(resolver=None):
+    """Verify exact delegation on each independent shadow experiment. Do not
+    count different NS hostnames on the same address as independent."""
+    r = resolver or dns.resolver.Resolver()
+    names = {str(item.target).lower() for item in r.resolve(ZONE, "NS", lifetime=1.5)}
+    if names != set(AUTHORITIES):
+        raise ValueError("Bunny delegation changed")
+    def lookup(name):
+        values = sorted({ip(item.address, 4) for item in r.resolve(name, "A", lifetime=1.5)})
+        if not values:
+            raise ValueError("missing authority address")
+        return values[0]
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        addresses = dict(zip(AUTHORITIES, pool.map(lookup, AUTHORITIES)))
+    if len(set(addresses.values())) != len(AUTHORITIES):
+        raise ValueError("shared authority address")
+    return addresses
+
+
+def compare(ecs_by_authority, manila_by_authority):
+    """Observational only. No fallback, union, or eligibility decision."""
+    valid = {k: set(v["records"]) for k, v in ecs_by_authority.items() if v is not None}
+    actual = {k: set(v) for k, v in manila_by_authority.items() if v is not None}
+    pairs = sorted(valid.keys() & actual.keys())
+    direct = set().union(*valid.values()) if valid else set()
+    manila = set().union(*actual.values()) if actual else set()
+    return {"matched_authorities": sum(valid[k] == actual[k] for k in pairs),
+            "overlap_authorities": sum(bool(valid[k] & actual[k]) for k in pairs),
+            "comparisons": len(pairs), "ecs_only": sorted(direct-manila),
+            "manila_only": sorted(manila-direct), "shared": sorted(direct&manila),
+            "complete": set(valid) == set(actual) == set(AUTHORITIES)}
+
+
+def survey(manila, *, resolver=None, query=dns.query.udp):
+    """Fresh bounded out-of-band comparison; never invoke inline with START.
+    Caller supplies already validated Manila replies by family/authority."""
+    addresses = authority_addresses(resolver)
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        jobs = {(rr, hint, ns): pool.submit(observe_pair, rr, hint, address, query=query)
+                for rr in FAMILIES for hint in HINTS for ns, address in addresses.items()}
+        raw = {k: j.result() for k, j in jobs.items()}
+    return {rr: {hint: {"observations": {ns: raw[rr, hint, ns] for ns in AUTHORITIES},
+                       "comparison": compare({ns:raw[rr,hint,ns]["reply"] for ns in AUTHORITIES},
+                                             manila.get(rr, {}))}
+                 for hint in HINTS} for rr in FAMILIES}

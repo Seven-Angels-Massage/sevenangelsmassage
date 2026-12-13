@@ -1,0 +1,139 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {createHmac} from 'node:crypto';
+import {initialState,transition} from './state.mjs';
+import {applyHandoff,verifyHandoff,snapshot,sha256,signedBytes} from './operator_handoff.mjs';
+const h=x=>x.repeat(64);
+const env={APEX_OPERATOR_APPROVAL_KEY:h('a'),APEX_OPERATOR_VERIFIER_KEY:h('b'),APEX_ADMISSION_ACTIONS_KEY:h('c'),APEX_ADMISSION_NORTHFLANK_KEY:h('d')};
+const now=1797123200000;
+const blank=()=>({lastNow:0,entries:[]});
+const control=Object.fromEntries(['4','25','32'].map(k=>[k,{mode:'START',revision:'2000-01-01T00:00:00Z'}]));
+const cp={digest:h('e'),records:['192.0.2.10','2001:db8::10']};
+const initial=()=>transition(initialState(),'operator',{op:'activate',epoch:0,owner:'actions',control,ordinaryCheckpoint:cp,evidence:h('f')}).state;
+const reserve=()=>transition(initial(),'actions',{op:'reserve',epoch:1,kind:'ordinary-normal',issue:null,mode:null,control,
+ previousOrdinaryCheckpoint:cp.digest,plan:{source:h('1'),targets:{recovery:h('2'),desec:h('3')},ordinaryCheckpoint:cp}}).state;
+const pending=()=>transition(reserve(),'actions',{op:'begin-stage',epoch:2,stage:'desec',source:h('1')}).state;
+const unknown=()=>transition(pending(),'actions',{op:'receipt',epoch:2,stage:'desec',readback:null}).state;
+const sinks=['cloudflare','desec','recovery'];
+const evidence=()=>({at:now,receipt:h('4')});
+async function body(s,op,{nonce='1'.repeat(32),from='actions',to='northflank'}={}){
+  return {version:1,scope:'apex-a-aaaa-only',op,epoch:s.epoch,stateDigest:await sha256(snapshot(s)),from,to,stamp:now,nonce,
+    drain:{writer:from,schedulerDisabled:true,runningJobs:0,activeProcesses:0,clientRequests:0,evidence:evidence()},
+    fences:Object.fromEntries(sinks.map(k=>[k,{scope:'apex-a-aaaa-only',oldGrant:h('5'),oldGrantDenied:true,newGrant:op==='activate'?h('6'):null,newGrantScoped:op==='activate',evidence:evidence()}])),
+    settlement:Object.fromEntries(sinks.map(k=>[k,{stage:s.active?.stages[k]??'not-in-plan',terminal:true,pending:0,disposition:'settled',baseline:h('7'),readback:h('7'),evidence:evidence()}])),
+    control:op==='activate'?control:null,ordinaryCheckpoint:op==='activate'?cp:null};
+}
+async function sign(b,keys=env){
+  const raw=JSON.stringify(b),digest=await sha256(raw);
+  const mac=(key,role)=>createHmac('sha256',Buffer.from(key,'hex')).update(signedBytes(role,digest)).digest('hex');
+  return {body:raw,approval:mac(keys.APEX_OPERATOR_APPROVAL_KEY,'approval'),verification:mac(keys.APEX_OPERATOR_VERIFIER_KEY,'verification')};
+}
+async function apply(s,b,l=blank(),t=now){return applyHandoff(s,l,await verifyHandoff(await sign(b),env,s,t),t);}
+test('two independent signatures, fixed scope, exact snapshot, and freshness',async()=>{
+  const s=initial(),b=await body(s,'freeze'),ok=await sign(b);
+  assert.ok(await verifyHandoff(ok,env,s,now));
+  for(const e of [{...ok,body:ok.body+' '},{...ok,approval:h('0')},{...ok,verification:h('0')},
+    await sign(b,{...env,APEX_OPERATOR_APPROVAL_KEY:env.APEX_ADMISSION_ACTIONS_KEY})]){
+    assert.equal(await verifyHandoff(e,env,s,now),null);
+  }
+  assert.equal(await verifyHandoff(ok,{...env,APEX_OPERATOR_VERIFIER_KEY:env.APEX_OPERATOR_APPROVAL_KEY},s,now),null);
+  assert.equal(await verifyHandoff(ok,env,reserve(),now),null);
+  assert.equal(await verifyHandoff(ok,env,s,now+30001),null);
+  assert.equal(await verifyHandoff(await sign({...b,scope:'www'}),env,s,now),null);
+});
+test('cannot freeze an active plan or recover without independent settlement',async()=>{
+  const s=unknown();
+  assert.equal((await apply(s,await body(s,'freeze'))).accepted,false);
+  const changes=[
+    b=>{b.drain.schedulerDisabled=false;},b=>{b.drain.runningJobs=1;},b=>{b.drain.activeProcesses=1;},
+    b=>{b.drain.clientRequests=1;},b=>{delete b.fences.recovery;},
+    b=>{b.fences.desec.oldGrantDenied=false;},b=>{b.fences.cloudflare.scope='all-zone';},
+    b=>{b.settlement.desec.pending=1;},b=>{b.settlement.desec.terminal=false;},
+    b=>{b.settlement.desec.readback=h('8');},b=>{b.settlement.desec.disposition='never-submitted';},
+    b=>{b.settlement.desec.evidence.at=now-30001;},b=>{b.settlement.desec.stage='reserved';},
+  ];
+  for(const mutate of changes){const b=await body(s,'recover');mutate(b);const a=await apply(s,b);assert.equal(a.accepted,false);assert.equal(a.state.active.stages.desec,'uncertain');}
+});
+test('a revoked grant does not settle a late accepted provider mutation',async()=>{
+  const s=pending(),b=await body(s,'recover');
+  // Model revocation racing an already accepted PATCH. GET happens to
+  // match the baseline, yet the request can still complete afterward.
+  b.settlement.desec.pending=1;b.settlement.desec.terminal=false;
+  assert.equal((await apply(s,b)).accepted,false);
+  b.settlement.desec.pending=0;b.settlement.desec.terminal=true;b.settlement.desec.disposition='committed';
+  b.settlement.desec.readback=h('8');
+  assert.equal((await apply(s,b)).accepted,false);
+  b.settlement.desec.baseline=h('8');
+  const a=await apply(s,b);assert.equal(a.accepted,true);assert.equal(a.state.owner,null);
+});
+test('separate recovery and enrollment; no same key or new custody before freeze',async()=>{
+  const s=unknown();assert.equal((await apply(s,await body(s,'activate'))).accepted,false);
+  const a=await apply(s,await body(s,'recover'));assert.equal(a.accepted,true);assert.equal(a.state.owner,null);
+  const b=await body(a.state,'activate',{nonce:'2'.repeat(32)});
+  const wrongOld=structuredClone(b);wrongOld.fences.cloudflare.oldGrant=h('9');
+  assert.equal((await apply(a.state,wrongOld,a.ledger)).accepted,false);
+  assert.equal((await apply(a.state,b,blank())).accepted,false);
+  const reused=structuredClone(b);reused.fences.recovery.newGrant=reused.fences.recovery.oldGrant;
+  assert.equal((await apply(a.state,reused,a.ledger)).accepted,false);
+  const missing=structuredClone(b);missing.fences.desec.newGrantScoped=false;
+  assert.equal((await apply(a.state,missing,a.ledger)).accepted,false);
+  const stale=structuredClone(b);stale.control['4'].revision='1999-01-01T00:00:00Z';
+  assert.equal((await apply(a.state,stale,a.ledger)).accepted,false);
+  const c=await apply(a.state,b,a.ledger);assert.equal(c.accepted,true);assert.equal(c.state.owner,'northflank');
+  assert.throws(()=>transition(c.state,'actions',{op:'observe',control}));
+});
+test('replay and intervening durable state changes fail closed',async()=>{
+  const s=initial(),b=await body(s,'freeze');const admitted=await verifyHandoff(await sign(b),env,s,now);
+  assert.equal(applyHandoff(reserve(),blank(),admitted,now).accepted,false);
+  const a=applyHandoff(s,blank(),admitted,now);assert.equal(a.accepted,true);
+  assert.equal(applyHandoff(a.state,a.ledger,admitted,now+1).accepted,false);
+  assert.equal(applyHandoff(s,a.ledger,admitted,now+1).accepted,false);
+  assert.equal(applyHandoff(s,{...blank(),lastNow:now+1},admitted,now).accepted,false);
+});
+test('completed idle handoff and rollback use fresh evidence from each previous owner',async()=>{
+  const s=initial(),a=await apply(s,await body(s,'freeze'));assert.equal(a.accepted,true);
+  const b=await apply(a.state,await body(a.state,'activate',{nonce:'2'.repeat(32)}),a.ledger);assert.equal(b.state.owner,'northflank');
+  const c=await apply(b.state,await body(b.state,'freeze',{nonce:'3'.repeat(32),from:'northflank',to:'actions'}),b.ledger);assert.equal(c.state.owner,null);
+  const d=await apply(c.state,await body(c.state,'activate',{nonce:'4'.repeat(32),from:'northflank',to:'actions'}),c.ledger);assert.equal(d.state.owner,'actions');
+});
+
+test('frozen pending handoff ledger survives serialization and requires matching evidence',async()=>{
+  const a=await apply(initial(),await body(initial(),'freeze'));
+  const durable=JSON.parse(JSON.stringify(a));
+  const b=await body(durable.state,'activate',{nonce:'8'.repeat(32)});
+  const mutated=structuredClone(b);mutated.settlement.recovery.evidence.at=now-1;
+  assert.equal((await apply(durable.state,mutated,durable.ledger)).accepted,false);
+  const out=await apply(durable.state,b,durable.ledger);assert.equal(out.accepted,true);assert.equal(out.ledger.handoff,null);
+});
+test('synthetic asynchronous provider: revocation blocks new writes but not an already accepted write',async()=>{
+  const s=pending();
+  let value=h('7'), oldAllowed=true, outstanding=0, release;
+  const gate=new Promise(resolve=>{release=resolve;});
+  // This fake sink accepts a write before revocation and deliberately
+  // commits only when released. It is not a real provider transport.
+  async function oldWrite(next){
+    if(!oldAllowed)throw new Error('old grant denied');
+    outstanding++;
+    await gate;
+    value=next;outstanding--;
+  }
+  const writing=oldWrite(h('8'));oldAllowed=false;
+  await assert.rejects(oldWrite(h('9')),/old grant denied/);
+  const first=await body(s,'recover');
+  first.settlement.desec.readback=value;
+  first.settlement.desec.pending=outstanding;
+  first.settlement.desec.terminal=outstanding===0;
+  assert.equal((await apply(s,first)).accepted,false);
+  // Old grant denial plus a matching GET cannot clear the reservation.
+  release();await writing;assert.equal(value,h('8'));
+  const verified=await body(s,'recover',{nonce:'9'.repeat(32)});
+  verified.settlement.desec={...verified.settlement.desec,pending:outstanding,terminal:outstanding===0,
+    disposition:'committed',readback:value,baseline:value};
+  const frozen=await apply(s,verified);
+  assert.equal(frozen.state.owner,null);assert.equal(frozen.accepted,true);
+  const enrollment=await body(frozen.state,'activate',{nonce:'a'.repeat(32)});
+  enrollment.settlement.desec={...enrollment.settlement.desec,baseline:value,readback:value};
+  const active=await apply(frozen.state,enrollment,frozen.ledger);
+  assert.equal(active.state.owner,'northflank');
+  await assert.rejects(oldWrite(h('9')),/old grant denied/);
+});
