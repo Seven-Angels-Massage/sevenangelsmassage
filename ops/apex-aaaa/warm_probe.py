@@ -1,0 +1,225 @@
+"""Warm, cancellable DNS/HTTPS children; only parent can reserve a probe.
+
+The fixed child entry point has no provider/issue/notification credentials in
+its environment or request. This is a trusted-code process boundary, not an
+OS security sandbox. Never send a provider mutation through this protocol.
+"""
+from copy import deepcopy
+from dataclasses import asdict
+import json
+import os
+from pathlib import Path
+import select
+import socket
+import subprocess
+import sys
+from threading import Event, Lock
+from time import monotonic
+
+import controller as dns
+import ipv6_witness
+import managed_discovery
+
+TASKS = frozenset({"cf-start", "bunny-start", "A", "AAAA", "bunny", "publication"})
+BUDGETED = frozenset({"bunny-start", "bunny"})
+MAX_FRAME = 128 * 1024
+CHECK_INTERVAL = 5.0
+POLL = .10
+DEADLINE = 180.0
+
+
+class Superseded(dns.ControllerError):
+    """A fresh trusted control revision superseded the read-only task."""
+
+
+def frame(value):
+    raw = json.dumps(value, separators=(",", ":"), allow_nan=False).encode()
+    if len(raw) > MAX_FRAME:
+        raise dns.ControllerError("Probe frame exceeds bound")
+    return raw + b"\n"
+
+
+def read_frame(stream):
+    raw = stream.readline(MAX_FRAME + 2)
+    if not raw or len(raw) > MAX_FRAME + 1 or not raw.endswith(b"\n"):
+        raise dns.ControllerError("Invalid probe frame")
+    value = json.loads(raw)
+    if not isinstance(value, dict):
+        raise dns.ControllerError("Invalid probe message")
+    return value
+
+
+def child_env(env, task):
+    allowed = {"PATH", "HOME", "SSL_CERT_FILE", "SSL_CERT_DIR",
+               "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE"}
+    if task in {"cf-start", "bunny-start"} and ipv6_witness.selected_profile(env) == (
+            ipv6_witness.NF_PROVIDER, ipv6_witness.NF_INVOKER):
+        allowed.update({ipv6_witness.ENABLE, ipv6_witness.RUNTIME, ipv6_witness.NF_TOKEN_FILE})
+    return {**{k: v for k, v in env.items() if k in allowed},
+            "PYTHONUNBUFFERED": "1", "PYTHONDONTWRITEBYTECODE": "1"}
+
+
+class Supervisor:
+    def __init__(self, read_controls, env, *, command=None, interval=CHECK_INTERVAL,
+                 poll=POLL, deadline=DEADLINE):
+        self.read_controls, self.env = read_controls, env
+        self.command = command or [sys.executable, "-u", str(Path(__file__).resolve())]
+        self.interval, self.poll, self.deadline = interval, poll, deadline
+        self.shutdown = Event()
+        self.lock = Lock()
+        self.generation = 0
+
+    def wake(self):
+        with self.lock:
+            self.generation += 1
+
+    def close(self):
+        self.shutdown.set()
+
+    def revision(self):
+        with self.lock:
+            return self.generation
+
+    def run(self, task, payload, *, control, reserve_probe=None):
+        if task not in TASKS or (task in BUDGETED) != callable(reserve_probe):
+            raise dns.ControllerError("Invalid warm probe task/budget")
+        control = deepcopy(control)
+        # A hint is never authoritative. Read the complete immutable issue vector
+        # before launch, promptly on authenticated hints, periodically if lost,
+        # and after completion. Never reset the service's own wake event.
+        checked = 0.0
+        observed_generation = -1
+
+        def guard(force=False):
+            nonlocal checked, observed_generation
+            if self.shutdown.is_set():
+                raise dns.ControllerError("Warm probe shutdown")
+            generation = self.revision()
+            if force or observed_generation != generation or monotonic() - checked >= self.interval:
+                if self.read_controls() != control:
+                    raise Superseded("Warm managed discovery superseded")
+                checked, observed_generation = monotonic(), generation
+
+        guard(force=True)
+        request = frame({"task": task, "payload": payload})
+        parent, child = socket.socketpair()
+        process = None
+        success = False
+        try:
+            parent.settimeout(1)
+            process = subprocess.Popen([*self.command, str(child.fileno())],
+                        env=child_env(self.env, task), pass_fds=(child.fileno(),),
+                        start_new_session=True, stdin=subprocess.DEVNULL)
+            child.close()
+            parent.sendall(request)
+            deadline = monotonic() + self.deadline
+            buffer = b""
+            while monotonic() < deadline:
+                guard()
+                ready, _, _ = select.select([parent], [], [], self.poll)
+                if not ready:
+                    continue
+                piece = parent.recv(16384)
+                if not piece:
+                    raise dns.ControllerError("Warm probe exited without result")
+                buffer += piece
+                if len(buffer) > MAX_FRAME + 1:
+                    raise dns.ControllerError("Warm probe response exceeds bound")
+                while b"\n" in buffer:
+                    line, buffer = buffer.split(b"\n", 1)
+                    message = json.loads(line)
+                    if not isinstance(message, dict):
+                        raise dns.ControllerError("Invalid warm probe response")
+                    if set(message) == {"reserve"}:
+                        count = message["reserve"]
+                        if task not in BUDGETED or type(count) is not int or count not in (1, 4):
+                            raise dns.ControllerError("Invalid warm probe charge")
+                        guard()
+                        # Parent-only coordinator call. If killed mid-reserve,
+                        # a confirmed or uncertain spend is never refunded.
+                        allowed = reserve_probe(count) is True
+                        guard()
+                        parent.sendall(frame({"reserved": allowed}))
+                    elif set(message) == {"result"} and isinstance(message["result"], dict):
+                        if buffer:
+                            raise dns.ControllerError("Unexpected trailing probe frame")
+                        exit_deadline = monotonic() + 2
+                        while process.poll() is None and monotonic() < exit_deadline:
+                            guard()
+                            try:
+                                process.wait(timeout=self.poll)
+                            except subprocess.TimeoutExpired:
+                                pass
+                        if process.poll() != 0:
+                            raise dns.ControllerError("Warm probe did not finish cleanly")
+                        guard(force=True)
+                        success = True
+                        return message["result"]
+                    else:
+                        raise dns.ControllerError("Invalid warm probe response")
+            raise dns.ControllerError("Warm probe deadline exceeded")
+        except (ValueError, OSError, subprocess.SubprocessError) as exc:
+            raise dns.ControllerError("Warm probe transport failed") from exc
+        finally:
+            parent.close()
+            child.close()
+            if process is not None and not success:
+                managed_discovery.terminate(process)
+
+
+def dispatch(task, payload, reserve):
+    if task == "cf-start":
+        import apex_switch
+        cp = payload["checkpoint"]
+        if set(cp) != {"A", "AAAA"}:
+            raise dns.ControllerError("Incomplete warm Cloudflare checkpoint")
+        return apex_switch.cloudflare_start_discover(cp, witness=ipv6_witness.start_if_enabled())
+    if task == "bunny-start":
+        import apex_switch
+        return apex_switch.candidates(25, token="", bunny_checkpoint=payload["checkpoint"], reserve_probe=reserve)
+    if task == "bunny":
+        import bunny_watch
+        from chat_notify import parsed_time
+        state = payload["state"]
+        checks, alerts, desired = bunny_watch.observe(state, parsed_time(payload["now"]),
+                         published=payload["published"], reserve_probe=reserve)
+        return {"state": state, "checks": checks, "alerts": [asdict(a) for a in alerts],
+                "desired": {k: sorted(v) for k, v in desired.items()}}
+    if task == "publication":
+        import apex_ipv4
+        return {"verified": apex_ipv4.verify_publication(tuple(payload["expected"]), rrtype=payload["rrtype"])}
+    if task in {"A", "AAAA"}:
+        return managed_discovery.child(task, payload)
+    raise dns.ControllerError("Unsupported warm probe")
+
+
+def child_main(fd):
+    with socket.socket(fileno=fd) as conn, conn.makefile("rwb") as stream:
+        # Do not let subprocess descendants inherit the protocol fd.
+        os.set_inheritable(fd, False)
+        spec = read_frame(stream)
+        if set(spec) != {"task", "payload"} or spec["task"] not in TASKS:
+            raise dns.ControllerError("Invalid warm probe request")
+        lock = Lock()
+
+        def reserve(count):
+            with lock:
+                stream.write(frame({"reserve": count}))
+                stream.flush()
+                response = read_frame(stream)
+                if set(response) != {"reserved"} or type(response["reserved"]) is not bool:
+                    raise dns.ControllerError("Invalid parent reservation response")
+                return response["reserved"]
+
+        result = dispatch(spec["task"], spec["payload"], reserve if spec["task"] in BUDGETED else None)
+        stream.write(frame({"result": result}))
+        stream.flush()
+
+
+if __name__ == "__main__":
+    try:
+        child_main(int(sys.argv[1]))
+    except Exception:
+        # Do not log request, environment, token or arbitrary exception strings.
+        print("Warm read-only probe failed", file=sys.stderr, flush=True)
+        raise SystemExit(2)

@@ -133,6 +133,37 @@ class DurablePlannerTests(TestCase):
         self.t.test.discover.assert_not_called()
         self.assertTrue(any(c["op"]=="probe-reserve" and c["scope"]=="start" for c in self.commands))
 
+    def test_warm_probe_planner_and_start_budget_wiring(self):
+        import apex_ipv4
+        tasks=[]
+        def result(task,payload,*,control,reserve_probe=None):
+            self.assertEqual(control,self.fixture.controls)
+            tasks.append(task)
+            if task in {"bunny","bunny-start"}:
+                self.assertTrue(reserve_probe(4))
+                if task=="bunny-start": return self.t.bunny
+                return {"state":payload["state"],"checks":{},"alerts":[],
+                        "desired":self.t.bunny}
+            if task=="A":
+                return {"state":payload["state"],"diagnostics":{"bootstrap_diagnostics":{}},
+                        "answer":["sync",self.t.desired["A"],"DUAL_SYNC",1]}
+            if task=="AAAA":
+                return {"state":payload["state"],"diagnostics":{},
+                        "answer":["sync",self.t.desired["AAAA"],"DUAL_SYNC"]}
+            if task=="publication": return {"verified":True}
+            self.fail(task)
+        self.t.planner.probes=Mock(run=result)
+        self.t.planner.a_observer=apex_ipv4.observe
+        self.t.planner.start_token="fixture"
+        self.t.planner(self.fixture.controls)
+        self.assertTrue({"A","AAAA","bunny"}.issubset(tasks))
+        self.assertEqual(self.t.planner.start_bunny(self.fixture.controls),self.t.bunny)
+        self.assertIn("bunny-start",tasks)
+        self.assertEqual({c["scope"] for c in self.commands if c["op"]=="probe-reserve"},
+                         {"routine","start"})
+        self.assertNotIn("checkpoint-save",[c["op"] for c in self.commands])
+        self.assertEqual(self.fixture.wire.calls,[])
+
     def test_unknown_alert_and_oversize_checkpoint_fail_closed(self):
         bad=deepcopy(self.cp["payload"]);bad["alerts"]=[{"bad":True}]
         with self.assertRaises(dns.ControllerError): validated(bad)

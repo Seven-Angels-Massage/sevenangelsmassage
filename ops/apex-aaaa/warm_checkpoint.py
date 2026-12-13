@@ -128,7 +128,10 @@ class Durable:
                          "control":control,"generation":prepared.durable["generation"],
                          "source":digest(live_view(prepared.before)), "payload":prepared.durable["payload"]})
 
-    def start_bunny(self, *, control, token, discover=apex_switch.candidates):
+    def start_bunny(self, *, control, token, discover=apex_switch.candidates, probe_runner=None):
         loaded=self.load(control)
-        return discover(25,token=token,bunny_checkpoint=loaded["payload"]["bunny"],
-                        reserve_probe=self.budget(epoch=loaded["epoch"],control=control,scope="start"))
+        reserve = self.budget(epoch=loaded["epoch"],control=control,scope="start")
+        if probe_runner is not None:
+            return probe_runner("bunny-start", {"checkpoint": loaded["payload"]["bunny"]},
+                                control=control, reserve_probe=reserve)
+        return discover(25,token=token,bunny_checkpoint=loaded["payload"]["bunny"],reserve_probe=reserve)

@@ -1138,3 +1138,28 @@ tests non-owner no-write standby. No synthetic sink test establishes actual
 regional eligibility, remote DO persistence, live provider latency or
 exclusive fencing. Production launch explicitly requires enrolled configuration
 and --serve-enrolled; no default auto-enrollment or production registry push.
+
+
+## STOP-priority cancellable managed discovery (2026-12-13)
+
+The warm parent remains listening and owns all mutations. The fixed trusted
+read-only child tasks are Cloudflare/Bunny START, managed A/AAAA and Bunny
+routine discovery, and Bunny overlap publication observation. A new admitted
+webhook wakes checks of the complete authoritative issue vector; a five-second
+fallback poll while probes are running covers a missed webhook. A fresh vector
+is checked before launch and acceptance. Any changed vector discards the
+result and terminates the child process group (including curl descendants).
+The service requests prompt reconciliation again. A STOP neither terminates
+the warm parent nor interrupts an active or uncertain reserved provider write.
+Ordinary records do not run discovery. Legacy Actions paths remain unchanged.
+
+The child receives no provider-write, GitHub, reporting, or coordinator
+secrets in its explicit payload or environment. A scoped witness profile and
+token-file path are retained only for START, and only fixed trusted code runs;
+this is not an OS-level security sandbox for untrusted code. Globalping
+reservations are mediated by the parent with the independent durable budget;
+no refund for a cancelled or ambiguous measurement. Additional control reads
+and synchronous bounded RPCs may affect latency/quota, which requires actual
+Northflank qualification. The image closure adds warm_probe (38 modules).
+The PR-only CI runs the synthetic process cancellation suite in the same
+credential-free resource-limited image. No image publish or deployment.

@@ -548,7 +548,7 @@ def publication_transitions(state, snapshot, verify, *, control):
     return transitions
 
 
-def production_cycle(state, now, api, read_state, *, verify=None, stop_only=False, reserve_probe=None):
+def production_cycle(state, now, api, read_state, *, verify=None, stop_only=False, reserve_probe=None, probe_runner=None):
     from bunny_cloudflare import BunnyCloudflare, reconcile, verify_publication
     from dual_controller import CFError
 
@@ -560,9 +560,11 @@ def production_cycle(state, now, api, read_state, *, verify=None, stop_only=Fals
     audit = cache(verify if verify is not None else verify_publication)
     if control == "open":
         import managed_discovery
-        if reserve_probe is None and managed_discovery.enabled():
-            proof = managed_discovery.run("bunny", {"state": state, "now": chat.stamp(now),
-                                                    "published": sorted(initial.owned)})
+        if probe_runner is not None or (reserve_probe is None and managed_discovery.enabled()):
+            probe = (lambda task, payload: probe_runner(task, payload, reserve_probe=reserve_probe)
+                     ) if probe_runner is not None else managed_discovery.run
+            proof = probe("bunny", {"state": state, "now": chat.stamp(now),
+                                     "published": sorted(initial.owned)})
             state.update(proof["state"])
             checks = proof["checks"]
             transitions = [Alert(**{**row, **{k: tuple(row[k]) for k in ("records", "added", "removed")}})

@@ -126,6 +126,15 @@ jobs:
             --entrypoint python sam-apex-warm-ci -u /qualification.py
           docker image inspect --format 'Qualified local image ID {{.Id}}; bytes {{.Size}}' sam-apex-warm-ci
 
+      - name: Verify STOP-priority process cancellation at free-tier capacity
+        run: |
+          docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
+            --cpus .1 --memory 256000000 --memory-swap 256000000 --pids-limit 64 \
+            --tmpfs /tmp:rw,noexec,nosuid,size=8m \
+            -v "$PWD/ops/apex-aaaa/test_warm_probe.py:/qualification-probe.py:ro" \
+            --entrypoint python sam-apex-warm-ci -u /qualification-probe.py -v
+
+
   apex-a-helper:
     name: Test apex A helper in Windows PowerShell
     runs-on: windows-latest

@@ -15,6 +15,7 @@ import warm_admission
 import warm_shadow
 import warm_reporting
 import warm_routine
+import warm_probe
 
 
 @dataclass(frozen=True)
@@ -29,13 +30,14 @@ class Outcome:
 
 class Runtime:
     def __init__(self, *, actor, rpc, read_states, reserved, discover_managed,
-                 managed_history, managed_plan=None, clock=monotonic):
+                 managed_history, managed_plan=None, clock=monotonic, controlled_discover=None):
         if actor not in ("actions", "northflank"):
             raise dns.ControllerError("Unknown writer identity")
         self.actor, self.rpc, self.read_states = actor, rpc, read_states
         self.reserved, self.discover_managed = reserved, discover_managed
         self.managed_history, self.clock = managed_history, clock
         self.managed_plan = managed_plan
+        self.controlled_discover = controlled_discover
         self._lock = Lock()
 
     def wake(self, secret, headers, body, received):
@@ -121,7 +123,8 @@ class Runtime:
                             and self.managed_plan.durable is not None):
                         desired = self.managed_plan.start_bunny(control)
                     else:
-                        desired = self.discover_managed(number)
+                        desired = (self.controlled_discover(number, control) if self.controlled_discover is not None
+                                   else self.discover_managed(number))
                     if not isinstance(desired, dict) or set(desired) != {"A", "AAAA"} or not all(desired.values()):
                         return result("held-eligibility", number, mode)
             current = warm_admission.validated_vector(self.read_states())
@@ -143,6 +146,8 @@ class Runtime:
             except (dns.ControllerError, KeyError, TypeError, ValueError, OSError):
                 return result("api-verified-report-held", number, mode)
             return Outcome("api-verified", number, mode, self.clock()-began, work)
+        except warm_probe.Superseded:
+            return Outcome("discovery-superseded", elapsed=self.clock()-began)
         except (dns.ControllerError, KeyError, TypeError, ValueError, OSError):
             return Outcome("held", elapsed=self.clock()-began)
         finally:

@@ -26,6 +26,7 @@ import warm_checkpoint
 import warm_notifications
 import warm_provider_adapters as adapters
 import warm_routine
+import warm_probe
 import warm_runtime
 import warm_service
 from desec_bulk_transport import BulkTransport
@@ -78,6 +79,7 @@ def build(env, *, log=lambda _:None):
         return adapters.Providers(dual_controller.Cloudflare(cf,read_attempts=1),
                     BulkTransport(bulk,requests.Session(),requests.RequestException),store)
 
+    probes=warm_probe.Supervisor(controls,env)
     writer=providers()
     durable=warm_checkpoint.Durable(rpc,providers=writer,read_controls=controls)
     def checkpoint():
@@ -91,11 +93,14 @@ def build(env, *, log=lambda _:None):
             return set(b["published"])|{ip for group in b["reported_publication"].values() for ip in group}
         raise dns.ControllerError("Unknown managed history group")
 
-    def discover(number):
+    def discover(number, control):
         if number!=4:
             raise dns.ControllerError("Bunny must use the budgeted durable START route")
-        saved=checkpoint()
-        return apex_switch.candidates(number,token=cf,cloudflare_checkpoint={k:saved[k] for k in ("A","AAAA")})
+        saved=durable.load(control)["payload"]
+        # Bounded configuration GETs remain with the credentialed parent.
+        # The read-only child can be killed without touching a provider write.
+        apex_switch.cloudflare_start_ready(cf)
+        return probes.run("cf-start", {"checkpoint":{k:saved[k] for k in ("A","AAAA")}}, control=control)
 
     def minimum_ttl():
         with requests.Session() as session:
@@ -103,16 +108,16 @@ def build(env, *, log=lambda _:None):
     planner=warm_routine.ManagedPlanner(providers=writer,read_states=states,
             load_checkpoints=checkpoint,source_ready=writer.cf.source_ready,minimum_ttl=minimum_ttl,
             verify_bunny_mirror=apex_ipv4.verify_publication,now=chat_notify.utcnow,
-            durable=durable,start_token=cf)
+            durable=durable,start_token=cf,probes=probes)
     runtime=warm_runtime.Runtime(actor="northflank",rpc=rpc,read_states=states,
-            reserved=adapters.Reserved(rpc,controls,writer),discover_managed=discover,
-            managed_history=history,managed_plan=planner)
+            reserved=adapters.Reserved(rpc,controls,writer),discover_managed=None,
+            managed_history=history,managed_plan=planner,controlled_discover=discover)
     def reporter():
         return warm_notifications.Reporter(rpc,send_chat=warm_notifications.ChatOnce(chat),
               heartbeat=warm_notifications.HeartbeatOnce(beat),read_controls=controls,
               providers=providers())  # monthly_authorized remains false
     return warm_service.Service(runtime,reporter(),rpc=rpc,actor="northflank",
-                secret=webhook.encode(),log=log,notice_reporter=reporter(),heartbeat_reporter=reporter())
+                secret=webhook.encode(),log=log,notice_reporter=reporter(),heartbeat_reporter=reporter(),probes=probes)
 
 
 def main(argv=None):

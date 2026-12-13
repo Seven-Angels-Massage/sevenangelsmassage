@@ -34,7 +34,7 @@ class Service:
     """
     def __init__(self, runtime, reporter, *, rpc, actor, secret, log=lambda _:None,
                  clock=monotonic, wall=lambda:datetime.now(timezone.utc),
-                 poll=POLL, report_interval=REPORT_INTERVAL, notice_reporter=None, heartbeat_reporter=None):
+                 poll=POLL, report_interval=REPORT_INTERVAL, notice_reporter=None, heartbeat_reporter=None, probes=None):
         if (actor not in ("actions","northflank") or not isinstance(secret,bytes)
                 or len(secret)<32 or poll<=0 or report_interval<=0):
             raise ValueError("Invalid warm service configuration")
@@ -42,6 +42,7 @@ class Service:
         self.notice_reporter=notice_reporter if notice_reporter is not None else reporter
         self.heartbeat_reporter=heartbeat_reporter if heartbeat_reporter is not None else reporter
         self.secret,self.log,self.clock,self.wall=secret,log,clock,wall
+        self.probes=probes
         self.poll_period,self.report_interval=poll,report_interval
         self.stop=Event()
         self.control_hint,self.switch_hint,self.notice_hint,self.beat_hint,self.switch_interrupt=(Event() for _ in range(5))
@@ -66,6 +67,7 @@ class Service:
                 self.seen[evidence["delivery"]]=None
                 if len(self.seen)>REPLAY_CAP:
                     self.seen.popitem(last=False)
+                if self.probes is not None:self.probes.wake()
                 self.control_hint.set()
         return 204  # admission only, never a DNS completion receipt
 
@@ -99,6 +101,7 @@ class Service:
 
     def request_stop(self):
         self.stop.set()
+        if self.probes is not None:self.probes.close()
         for hint in (self.control_hint,self.switch_hint,self.notice_hint,self.beat_hint,self.switch_interrupt):
             hint.set()
 
@@ -132,11 +135,14 @@ class Service:
                     # Continue with one fresh vector: one operation at a time,
                     # STOP priority, never assume the event requested a write.
                     self.control_hint.set()
+                if outcome.status == "discovery-superseded":
+                    # Fresh vector evidence, not an untrusted webhook decision.
+                    self.control_hint.set()
                 if scheduled:
                     with self.lock:
                         self.beat=outcome
                         self.beat_hint.set()
-                if outcome.status in {"held","held-unsettled","held-eligibility","superseded"}:
+                if outcome.status in {"held","held-unsettled","held-eligibility","superseded","discovery-superseded"}:
                     self.emit("control-"+outcome.status)
             except Exception:
                 self.emit("control-held")

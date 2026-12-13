@@ -25,7 +25,7 @@ COPY apex_ipv4.py apex_priority.py apex_publication.py apex_switch.py bunny_clou
      ipv6_witness.py managed_discovery.py monthly_event.py monthly_report.py ordinary_apex.py \
      ordinary_fanout_preview.py ordinary_state.py provider_settlement.py publication_handoff.py publication_watch.py \
      reconcile_state.py routine_atomic.py switch_atomic_adapter.py switch_receipt.py warm_admission.py \
-     warm_checkpoint.py warm_entrypoint.py warm_notifications.py warm_provider_adapters.py warm_reporting.py \
+     warm_checkpoint.py warm_entrypoint.py warm_notifications.py warm_probe.py warm_provider_adapters.py warm_reporting.py \
      warm_routine.py warm_runtime.py warm_service.py warm_shadow.py witness_evidence.py /controller/
 USER 10001:10001
 EXPOSE 8080

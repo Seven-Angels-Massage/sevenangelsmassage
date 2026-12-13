@@ -318,6 +318,12 @@ def candidates(number, *, token, bunny_checkpoint=None, reserve_probe=None, clou
         return answers
     if cloudflare_checkpoint is not None and set(cloudflare_checkpoint) != {"A","AAAA"}:
         raise dns.ControllerError("Incomplete durable Cloudflare START checkpoint")
+    cloudflare_start_ready(token)
+    return cloudflare_start_discover(cloudflare_checkpoint, witness=witness)
+
+
+def cloudflare_start_ready(token):
+    """Provider configuration GETs stay in the parent of warm discovery."""
     # Both family validators consume one complete live apex listing, and
     # both have the identical www CNAME eligibility requirement. The two
     # independent GETs overlap, using separate HTTP sessions.
@@ -332,6 +338,12 @@ def candidates(number, *, token, bunny_checkpoint=None, reserve_probe=None, clou
         v6 = api.apex_snapshot(rows=rows)
         if not (source.result() and v4.ready and v6.ready):
             raise cloudflare.CFError("CF_CONFIG_GUARD")
+
+
+def cloudflare_start_discover(cloudflare_checkpoint, *, witness=None):
+    """DNS/HTTPS only; warm children receive checkpoint data, not provider tokens."""
+    if cloudflare_checkpoint is not None and set(cloudflare_checkpoint) != {"A","AAAA"}:
+        raise dns.ControllerError("Incomplete durable Cloudflare START checkpoint")
     # Share only this START's first nameserver discovery, not source answers
     # or HTTPS results. Subsequent discovery retries and family observations
     # stay independent. Do not cache discovery across events.

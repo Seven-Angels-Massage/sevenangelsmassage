@@ -132,23 +132,28 @@ class ManagedPlanner:
     """
     def __init__(self, *, providers, read_states, load_checkpoints, source_ready,
                  minimum_ttl, verify_bunny_mirror, now, a_observer=apex_ipv4.observe,
-                 bunny_cycle=bunny_watch.production_cycle, durable=None, start_token=None):
+                 bunny_cycle=bunny_watch.production_cycle, durable=None, start_token=None, probes=None):
         self.providers, self.read_states, self.load = providers, read_states, load_checkpoints
         self.source_ready, self.minimum_ttl = source_ready, minimum_ttl
         self.verify_bunny_mirror, self.now = verify_bunny_mirror, now
         self.a_observer, self.bunny_cycle = a_observer, bunny_cycle
-        self.durable, self.start_token = durable, start_token
+        self.durable, self.start_token, self.probes = durable, start_token, probes
 
     def start_bunny(self, control):
         require(self.durable is not None and isinstance(self.start_token,str) and self.start_token,
                 "Durable Bunny START not configured")
-        return self.durable.start_bunny(control=control,token=self.start_token)
+        return self.durable.start_bunny(control=control,token=self.start_token,
+                  **({"probe_runner":self.probes.run} if self.probes is not None else {}))
 
     def __call__(self, control):
         import warm_admission
         def fresh_states():
             value = self.read_states()
-            require(warm_admission.validated_vector(value) == control, "Routine superseded")
+            if warm_admission.validated_vector(value) != control:
+                if self.probes is not None:
+                    from warm_probe import Superseded
+                    raise Superseded("Routine superseded")
+                require(False, "Routine superseded")
             return value
         captured = fresh_states()
         # Legacy barrier guards may be called repeatedly; they are checking
@@ -175,19 +180,33 @@ class ManagedPlanner:
                          if loaded else {})
         # All learned state is local; no provisional flags written externally.
         now = self.now()
+        probe_args = {}
+        verify = self.verify_bunny_mirror
+        if self.probes is not None:
+            require(loaded is not None, "Warm probe planning requires durable budget")
+            def probe(task, payload, **kwargs):
+                return self.probes.run(task, payload, control=control, **kwargs)
+            probe_args = {"probe_runner": probe}
+            def verify(expected, *, rrtype):
+                return probe("publication", {"expected": list(expected), "rrtype": rrtype})["verified"] is True
         _, alerts, _, bunny_control, error = self.bunny_cycle(
-            saved["bunny"], now, aaaa, lambda: states()[25].state, verify=self.verify_bunny_mirror, **probe_options)
+            saved["bunny"], now, aaaa, lambda: states()[25].state, verify=verify, **probe_options, **probe_args)
         require(error is None and bunny_control == states()[25].state, "Bunny routine held")
         coordinator = routine_atomic.RoutineBulk(inventory.ds_request, read_pair=inventory.pair,
                                                   cf_initial_rows=inventory.list_name(dns.DOMAIN),
                                                   wait=lambda _: None)
-        ar, vr = coordinator.execute(
-            lambda bulk: apex_ipv4.run(saved["A"],apply=True,environ=ENV,reader=lambda:states()[4],
-                cf_api=a,ds_api=DS(inventory,"A",self.minimum_ttl),invalidate=lambda:None,
-                now=now,observer=self.a_observer,bulk=bulk),
-            lambda bulk: dual_controller.run(apply=True,environ=ENV,maintenance_reader=lambda:states()[4],
-                cf_api=aaaa,ds_api=DS(inventory,"AAAA",self.minimum_ttl),saved=saved["AAAA"],
-                invalidate=lambda:None,now=now,bulk=bulk))
+        try:
+            ar, vr = coordinator.execute(
+                lambda bulk: apex_ipv4.run(saved["A"],apply=True,environ=ENV,reader=lambda:states()[4],
+                    cf_api=a,ds_api=DS(inventory,"A",self.minimum_ttl),invalidate=lambda:None,
+                    now=now,observer=self.a_observer,bulk=bulk,**probe_args),
+                lambda bulk: dual_controller.run(apply=True,environ=ENV,maintenance_reader=lambda:states()[4],
+                    cf_api=aaaa,ds_api=DS(inventory,"AAAA",self.minimum_ttl),saved=saved["AAAA"],
+                    invalidate=lambda:None,now=now,bulk=bulk,**probe_args))
+        except Exception:
+            if self.probes is not None:
+                fresh_states()
+            raise
         require(coordinator.cf_result.done() and coordinator.cf_result.exception() is None
                 and coordinator.result.done() and coordinator.result.exception() is None
                 and set(coordinator.plans)=={"A","AAAA"}, "Managed routine pair held")
