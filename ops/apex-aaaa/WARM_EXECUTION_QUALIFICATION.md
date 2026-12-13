@@ -761,3 +761,52 @@ preload requirements; retain production Manila gate and independent
 IPv6 witness until qualification demonstrates safe equivalence.
 No production changes, merges, issue toggles, paid upgrades, recurring
 probes, TTL or delegation changes. No automatic DNS writes or union.
+
+### Bunny-only recursive background comparison (2026-12-13, 11:01 PHT)
+
+Nathan approved Google, Quad9 and Cloudflare (not OpenDNS) specifically
+for Bunny's independent recursive comparison. This does NOT replace
+the shared controller's Google/Quad9/OpenDNS DNSSEC/Cloudflare resolver
+policy, or the existing Bunny apex inventory fallback. Foreground
+Bunny discovery remains authoritative plus required regional and HTTPS
+eligibility. Globalping is not background-only until qualified equivalent
+regional evidence exists.
+
+New standalone `bunny_recursive_shadow.py` has exact source hostname,
+three fixed RFC 8484 DNS wire-format HTTPS endpoints, six parallel
+queries (A/AAAA), ordinary RD without ECS, TLS-verified HTTP/2-capable
+client using the repo's pinned httpx[http2] 0.28.1, no redirects or
+environment proxy, bounded response size and connect/read timeouts.
+Reject missing/wrong owner/type, private/wrong-family values, DNS errors,
+truncation, unmatched query, missing recursion availability, transport
+errors; unavailable response stays unknown, not absence. AD is only
+reported, never treated as a local DNSSEC proof. No writer imports,
+recurring schedule, alternate eligibility input, or production credential.
+
+Sources: https://developers.google.com/speed/public-dns/docs/doh/migration,
+https://docs.quad9.net/services/,
+https://developers.cloudflare.com/1.1.1.1/encryption/dns-over-https/make-api-requests/dns-wireformat/.
+
+One-shot Northflank test used exact final shadow module and temporary
+dnspython 2.9.2/httpx[http2] 0.28.1; 4 focused unit tests passed in
+both environments. Initial HTTP/1.1-only experiment returned 4/6 valid,
+Quad9 both HTTP 505 verified in two diagnostic requests. HTTP/2-capable
+transport corrected the issue. Final round 6/6 recursive, all HTTP/2,
+TTL 35, AD false; 54/54 direct ECS with 12 A + 12 AAAA; all six actual
+Manila authoritative DNS measurements valid, 3 unique per family.
+None of the 6 recursive answers overlapped either sampled ECS or
+Manila records:
+
+| Resolver | A | AAAA | A/AAAA request ms |
+| --- | --- | --- | --- |
+| Google | 185.93.1.249 | 2400:52e0:1a00::1070:1 | 2200.267 / 2201.094 |
+| Quad9 | 169.150.236.98 | 2400:52e0:1a00::718:1 | 2300.39 / 2116.608 |
+| Cloudflare | 185.93.1.251 | 2400:52e0:1a00::1069:1 | 2298.027 / 2233.666 |
+
+Recursive matrix 2999.731 ms, direct 2704.512 ms, combined standalone
+3002.787 ms including Manila; startup/dependency install excluded.
+This is a comparison, not HTTPS tests, a full START timing or proof of
+regional eligibility. US-central recursive egress/cache may differ from
+Philippine clients. Separate observer must not block publication or
+authorize addresses. All temporary dependencies/scripts removed; exit 0.
+No production writes, schedule, merge, permission or resolver-policy changes.
