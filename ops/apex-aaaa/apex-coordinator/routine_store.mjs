@@ -4,7 +4,12 @@ const CP='routine-checkpoint-v1', BUDGET='globalping-budget-v1';
 const LIMIT=250, WINDOW=63; // conservative minute buckets + dispatch grace
 const HEX=/^[a-f0-9]{64}$/;
 const hash=x=>typeof x==='string'&&HEX.test(x);
-const eq=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
+// Python and JavaScript may encode the same control vector/object with
+// different property insertion order. Preserve array ordering, normalize
+// object keys before equality; this is not a relaxation of value matching.
+const stable=v=>Array.isArray(v)?v.map(stable):v!==null&&typeof v==='object'?
+  Object.fromEntries(Object.keys(v).sort().map(k=>[k,stable(v[k])])):v;
+const eq=(a,b)=>JSON.stringify(stable(a))===JSON.stringify(stable(b));
 const keys=(v,k)=>v&&typeof v==='object'&&!Array.isArray(v)&&Object.keys(v).length===k.length&&k.every(s=>Object.hasOwn(v,s));
 const bounded=v=>new TextEncoder().encode(JSON.stringify(v)).length<=32*1024;
 function payloadValid(p){

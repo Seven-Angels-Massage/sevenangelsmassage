@@ -4,13 +4,16 @@ import {initialState,transition} from './state.mjs';
 import {verify,applyVerified} from './writer_admission.mjs';
 import {writerAllowed,claimDispatch,finishDispatch} from './broker_dispatch.mjs';
 import {verifyHandoff,applyHandoff,snapshot} from './operator_handoff.mjs';
+import {initializeReports,enqueueReport,operateReport,enqueueRoutine,readRoutine} from './report_store.mjs';
+import {operateNotification,recordCompletion} from './notification_store.mjs';
+import {routineOperation,routineIntent,completeRoutine,bunnyStartAdmitted} from './routine_store.mjs';
 const keys=['APEX_ADMISSION_ACTIONS_KEY','APEX_ADMISSION_NORTHFLANK_KEY','APEX_OPERATOR_APPROVAL_KEY','APEX_OPERATOR_VERIFIER_KEY','SHADOW_BROKER_KEY'];
 const hex=x=>typeof x==='string'&&/^[0-9a-f]{64}$/.test(x);
 const exact=(x,k)=>x!==null&&typeof x==='object'&&!Array.isArray(x)&&Object.keys(x).length===k.length&&k.every(v=>Object.hasOwn(x,v));
 const denied={accepted:false};
 const enc=new TextEncoder();
 const unhex=s=>Uint8Array.from(s.match(/../g),x=>parseInt(x,16));
-const cases=['switches','normal','competition','drift','crash-claim','crash-send','handoff','ambiguous','superseded'];
+const cases=['switches','normal','competition','drift','crash-claim','crash-send','handoff','ambiguous','superseded','service'];
 const validEnv=(env,now)=>keys.every(k=>hex(env[k]))&&new Set(keys.map(k=>env[k])).size===keys.length&&
  /^[0-9a-f]{32}$/.test(env.SHADOW_RUN??'')&&/^\d{13}$/.test(env.SHADOW_EXPIRES??'')&&now<Number(env.SHADOW_EXPIRES);
 const fresh=(req,env,now)=>validEnv(env,now)&&req.stamp>=now-30000&&req.stamp<=now+5000;
@@ -54,17 +57,40 @@ export async function invoke(storage,env,envelope,instance,abort,clock=Date.now)
       else if(req.op==='instance'&&req.data===null)out=success(row,{instance,calls:row.calls});
       else if(req.op==='restart'&&req.data===null&&row.initialized){restart=true;out=success(row);}
       else if(req.op==='bootstrap'&&!row.initialized&&exact(req.data,['control','ordinaryCheckpoint'])){
-        row.state=transition(row.state,'operator',{op:'activate',owner:'actions',epoch:0,evidence:'a'.repeat(64),...req.data}).state;
+        row.state=transition(row.state,'operator',{op:'activate',owner:req.case==='service'?'northflank':'actions',epoch:0,evidence:'a'.repeat(64),...req.data}).state;
         row.initialized=true;out=success(row);
       }else if(req.op==='writer'&&a&&row.initialized&&snapshot(row.state)===snapshot(req.data.before)){
-        const next=applyVerified(row.state,row.nonces,a,now);
+        const service=req.case==='service';
+        if(service)initializeReports(storage.sql);
+        const special=service&&(a.command.op.startsWith('notification-')||a.command.op.startsWith('cycle-')||
+          a.command.op.startsWith('report-')||a.command.op.startsWith('routine-report-')||
+          a.command.op.startsWith('checkpoint-')||a.command.op==='probe-reserve');
+        const next=applyVerified(row.state,row.nonces,a,now,service&&req.data.verified===null?
+          (c,actor,id,t)=>c.op.startsWith('notification-')||c.op.startsWith('cycle-')?
+            operateNotification(storage,row.state,c,actor,id,t):c.op.startsWith('report-')?
+            operateReport(storage.sql,row.state,c,actor,id,t):c.op.startsWith('routine-report-')?
+            readRoutine(storage.sql,c):routineOperation(storage.kv,row.state,c,actor,t):null);
         if(next.nonces!==row.nonces){
           row.nonces=next.nonces;
           if(a.command.op==='dispatch'){
             const c=claimDispatch(row.state,a.actor,a.command,req.data.verified);
             if(c.accepted){row.state=c.state;out=success(row,c.dispatch);}
-          }else if(writerAllowed(a.command)&&next.accepted&&req.data.verified===null){
-            row.state=next.state;out=success(row,next.result);
+          }else if((writerAllowed(a.command)||special)&&next.accepted&&req.data.verified===null){
+            const active=next.state.active,last=next.state.last;
+            const invalid=service&&a.command.op==='reserve'&&(
+              (active?.kind==='routine'&&!routineIntent(storage.kv,row.state,active))||
+              (active?.kind==='switch'&&active.issue==='25'&&active.mode==='START'&&!bunnyStartAdmitted(storage.kv,row.state,active,now)));
+            if(!invalid){
+              if(service&&a.command.op==='complete'){
+                if(last?.kind==='routine'){
+                  completeRoutine(storage.kv,next.state,last,now);
+                  enqueueRoutine(storage.sql,last,now);
+                }
+                if(last?.kind==='switch')enqueueReport(storage.sql,last,now);
+                recordCompletion(storage.sql,last,now);
+              }
+              row.state=next.state;out=success(row,next.result);
+            }
           }
         }
       }else if(req.op==='finish'&&row.initialized&&exact(req.data,['claim','evidence'])){

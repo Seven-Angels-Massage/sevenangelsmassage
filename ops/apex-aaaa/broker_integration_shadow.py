@@ -32,9 +32,9 @@ def raw(value):
 def mac(key, value):
     return hmac.new(bytes.fromhex(key), value.encode(), hashlib.sha256).hexdigest()
 
-def writer_envelope(actor, key, command, *, path="/v1/apex-broker-shadow", nonce=None):
+def writer_envelope(actor, key, command, *, path="/v1/apex-broker-shadow", nonce=None, stamp=None):
     body = raw(command)
-    stamp = str(int(time.time() * 1000))
+    stamp = str(int(time.time() * 1000)) if stamp is None else str(stamp)
     nonce = nonce or secrets.token_hex(16)
     text = f"sam-apex-writer-v1\nPOST\n{path}\n{actor}\n{stamp}\n{nonce}\n{hashlib.sha256(body.encode()).hexdigest()}"
     return {"body": body, "actor": actor, "stamp": stamp, "nonce": nonce,
@@ -56,10 +56,16 @@ class Coordinator:
                                 text=True,capture_output=True,env=env,timeout=15,check=True)
         return json.loads(result.stdout)
 
+    def now(self):
+        return int(time.time()*1000)
+
+    def writer_envelope(self, actor, key, command):
+        return writer_envelope(actor,key,command,stamp=self.now())
+
     def authenticate_writer(self, envelope):
         require(set(envelope)=={"actor","stamp","nonce","body","signature"}, "Writer envelope")
         actor,stamp,nonce,body,signature=(envelope[k] for k in ("actor","stamp","nonce","body","signature"))
-        now=int(time.time()*1000)
+        now=self.now()
         require(actor in ("actions","northflank") and re.fullmatch(r"[0-9]{13}",stamp)
                 and now-30000<=int(stamp)<=now+5000 and re.fullmatch(r"[a-f0-9]{32}",nonce)
                 and re.fullmatch(r"[a-f0-9]{64}",signature) and len(body.encode())<=65536,
@@ -156,6 +162,9 @@ class Broker:
         if stage=="desec": return pair(r.bulk.snapshot_pair())
         return r.store.read()[0]
 
+    def finish_claim(self,claim,evidence):
+        return self.coordinator.call("finish",{"claim":claim,"evidence":evidence})
+
     def request(self,envelope,*,after_claim=lambda:None,after_send=lambda:None):
         """Broker alone compiles and dispatches; writer gets no raw request."""
         try:
@@ -193,7 +202,7 @@ class Broker:
                           "readback":digest(self._readback(stage))}
             except Exception:
                 pass
-            return self.coordinator.call("finish",{"claim":claim,"evidence":evidence})
+            return self.finish_claim(claim,evidence)
         except Exception:
             # A crash before receipt remains held. No repeat submit.
             return {"accepted":False}

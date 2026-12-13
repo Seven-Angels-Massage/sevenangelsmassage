@@ -1,7 +1,12 @@
 // Durable, owner-only notification claims. External sends never happen here.
 // A lost acknowledgement holds the row; a restart cannot re-send it.
 const CP='routine-checkpoint-v1';
-const eq=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
+// Python and JavaScript may encode the same control vector/object with
+// different property insertion order. Preserve array ordering, normalize
+// object keys before equality; this is not a relaxation of value matching.
+const stable=v=>Array.isArray(v)?v.map(stable):v!==null&&typeof v==='object'?
+  Object.fromEntries(Object.keys(v).sort().map(k=>[k,stable(v[k])])):v;
+const eq=(a,b)=>JSON.stringify(stable(a))===JSON.stringify(stable(b));
 const positive=x=>Number.isSafeInteger(x)&&x>0;
 const safeText=x=>typeof x==='string'&&x.length>0&&x.length<=12000;
 const dayAt=ms=>new Date(ms).toISOString().slice(0,10);

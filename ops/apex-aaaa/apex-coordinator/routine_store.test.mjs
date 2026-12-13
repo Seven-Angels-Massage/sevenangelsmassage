@@ -198,3 +198,14 @@ test('separate legacy Chat artifact import is durable, deduplicated and never se
   assert.equal(items.length,1);assert.equal(items[0].status,'held-legacy');
   assert.equal(f.request({op:'notification-begin',seq:items[0].seq}).accepted,false);
 });
+
+test('Python control property order matches canonical JS vector without accepting stale values',ctx=>{
+  const f=fixture(ctx);
+  const reversed=Object.fromEntries(Object.entries(control).map(([k,v])=>[k,{mode:v.mode,revision:v.revision}]));
+  const request={op:'checkpoint-seed',epoch:f.get().epoch,control:reversed,source:h('a'),payload};
+  assert.equal(f.request(request).accepted,true);
+  f.advance(64*60000);
+  assert.equal(f.request({op:'probe-reserve',epoch:f.get().epoch,control:reversed,scope:'routine',count:4}).result.used,4);
+  const changed={...reversed,'4':{mode:'STOP',revision:reversed['4'].revision}};
+  assert.equal(f.request({op:'probe-reserve',epoch:f.get().epoch,control:changed,scope:'routine',count:4}).accepted,false);
+});
