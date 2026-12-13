@@ -103,6 +103,11 @@ class TestECSShadow(unittest.TestCase):
             reply.answer.append(dns.rrset.from_text(ecs.SOURCE,30,"IN",rr,"84.17.38.232" if rr=="A" else "2400:52e0:1500::1092:1"))
             return reply
         result=ecs.survey({},resolver=resolver,query=query)
+        self.assertEqual(sum(len(row["observations"]) for family in result.values() for row in family.values()),54)
+        for rr in ecs.FAMILIES:
+            self.assertIn("2405:3200::/32",result[rr])
+            self.assertIn("2403:4c0::/32",result[rr])
+            self.assertNotIn("131.226.0.0/16",result[rr])
         values=result["A"][ecs.HINTS[0]]["observations"]
         self.assertEqual(tuple(values),ecs.ORDER)
         self.assertEqual(values[ecs.PRIMARY[0]]["source_name"],"kiki.bunny.net.")

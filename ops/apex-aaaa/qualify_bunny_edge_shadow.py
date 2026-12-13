@@ -1,5 +1,5 @@
 """Bounded, one-shot Northflank read-only experiment.
-48 direct DNS queries; <=6 Manila DNS and <=4 pinned Manila HTTP(S) probes.
+54 direct DNS queries; <=6 Manila DNS and <=4 pinned Manila HTTP(S) probes.
 Does not modify DNS, storage, issue state, routing, credentials or schedules.
 """
 from concurrent.futures import ThreadPoolExecutor

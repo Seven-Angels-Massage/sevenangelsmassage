@@ -686,3 +686,20 @@ Local full 585 apex Python + 41 JS passed; previous exact PR head
 605f2ebaf72aad173ef9740a11590af61fe0a365 hosted CI 49054663717 passed.
 No production write, issue toggle, credential change, ownership change,
 WWW controller change, paid upgrade, delegation/TTL change or merge.
+
+### Additional Converge BGP correction (2026-12-13)
+
+Nathan supplied the corrected BGP table. Both 2403:4c0::/32 and
+2405:3200::/32 are observed under Converge AS17639, with valid ROAs:
+https://bgp.he.net/AS17639 and https://bgp.he.net/net/2405%3A3200%3A%3A/32.
+Retain both as representative ECS hints (not assumed Manila locations).
+DITO AS139831 advertises 131.226.64.0/18 and 131.226.74.0/24
+(https://bgp.he.net/AS139831); keep the previously tested /24, not
+the screenshot's overly broad 131.226.0.0/16.
+Next bounded matrix 54 direct queries (9 hints, 2 RR types, 3 authorities);
+same maximum 6 Manila DNS and 4 pinned HTTP(S) observations. Twelve
+focused shadow tests passed, including 54-query mock coverage and both
+Converge prefixes. New exact profile not yet tested live; retained
+previous 48-query live results as historical observations, not as proof
+of the ninth hint. Prior head 52ec90c529e6f604e4b3c045d8dc1ee5ce94d2f6
+hosted CI 49056501612 succeeded. No production changes.
