@@ -333,7 +333,8 @@ class Reserved:
                 ("cloudflare", "desec"), ("recovery",)]
         return self.run(status=status, control=control, kind="switch", issue=issue, mode=mode,
                         before=before, initial=initial, targets=targets, next_checkpoint=cp,
-                        journal={"batch": plan.cloudflare_batch, "prior_recovery": loaded},
+                        journal={"batch": plan.cloudflare_batch, "prior_recovery": loaded,
+                                 "event_at": state.closed_at if mode == "STOP" else state.updated_at},
                         actions=actions, source_ok=lambda rows: rows == before or
                         live_view(rows) == plan.cloudflare_target, groups=groups,
                         final_source_ok=lambda rows: live_view(rows) == plan.cloudflare_target)

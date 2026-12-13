@@ -15,6 +15,8 @@ const FIELDS = Object.freeze({
   'begin-stage':['op','epoch','stage','source'], guard:['op','epoch','stage','source'],
   receipt:['op','epoch','stage','readback'], complete:['op','epoch','source'],
   'cancel-unstarted':['op','epoch'],
+  'report-list':['op','after'], 'report-get':['op','epoch'],
+  'report-begin':['op','epoch','stage','seconds','operational'], 'report-ack':['op','epoch','stage','claim'],
 });
 const encoder = new TextEncoder();
 const validTime = (stamp,now) => Number.isSafeInteger(stamp) && Number.isSafeInteger(now) && stamp <= now+FUTURE && stamp >= now-MAX_AGE;
@@ -52,7 +54,7 @@ export async function verify(envelope, env, now=Date.now()) {
 // Only call inside a trusted durable transaction after verify(). Invalid
 // or replayed requests never enter state.transition; a valid but rejected
 // transition still consumes its nonce, including after a restart.
-export function applyVerified(current, priorNonces, admitted, now=Date.now()) {
+export function applyVerified(current, priorNonces, admitted, now=Date.now(), reports=null) {
   const old=current??initialState();
   const deny={state:old,nonces:priorNonces,accepted:false,result:null};
   // Persist an increasing time floor: pruning expired nonces must never
@@ -66,6 +68,14 @@ export function applyVerified(current, priorNonces, admitted, now=Date.now()) {
   const live=priorNonces.entries.filter(n=>n.until>=now);
   if(live.some(n=>n.id===id)||live.length>=MAX_NONCES)return deny;
   const nonces={lastNow:now,entries:[...live,{id,until:admitted.stamp+MAX_AGE}]};
+  // Reporting is separately admitted; no DNS state transition, and only
+  // the enrolled owner may operate the outbox. Storage failures must escape
+  // this function so the outer transaction rolls back rather than commit.
+  if(admitted.command.op.startsWith('report-')){
+    if(!reports||old.owner!==admitted.actor)return {state:old,nonces,accepted:false,result:null};
+    const result=reports(admitted.command,admitted.actor,id,now);
+    return {state:old,nonces,accepted:result!==null,result};
+  }
   try{
     const {state,result}=transition(old,admitted.actor,admitted.command);
     return {state,nonces,accepted:true,result};

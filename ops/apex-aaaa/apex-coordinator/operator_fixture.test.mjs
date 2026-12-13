@@ -4,6 +4,7 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {registerHooks} from 'node:module';
 import {createHmac,createHash} from 'node:crypto';
+import {DatabaseSync} from 'node:sqlite';
 const hooks=registerHooks({resolve(specifier,context,next){
   if(specifier==='cloudflare:workers')return {url:'data:text/javascript,export class DurableObject { constructor(ctx,env) { this.ctx=ctx; this.env=env; } }',shortCircuit:true};
   return next(specifier,context);
@@ -19,10 +20,12 @@ const env={SHADOW_TEST_EXPIRES_MS:String(Date.now()+120000),SHADOW_SIGNED_ADMIN_
   APEX_ADMISSION_ACTIONS_KEY:H('c'),APEX_ADMISSION_NORTHFLANK_KEY:H('d')};
 function fixture(){
   let data=new Map(),instance,seq=0;
+  const db=new DatabaseSync(':memory:');
   const storage={kv:{get:k=>structuredClone(data.get(k)),put:(k,v)=>data.set(k,structuredClone(v))},
-    transactionSync:fn=>{const before=structuredClone(data);try{return fn();}catch(e){data=before;throw e;}}};
+    sql:{exec(query,...args){const st=db.prepare(query);if(query.startsWith('SELECT'))return {toArray:()=>st.all(...args)};st.run(...args);}},
+    transactionSync:fn=>{const before=structuredClone(data);db.exec('BEGIN');try{const value=fn();db.exec('COMMIT');return value;}catch(e){db.exec('ROLLBACK');data=before;throw e;}}};
   const runtime={...env,SHADOW_LOCK:{getByName(name){assert.equal(name,'qualification-operator-v1');return instance;}}};
-  function restart(){instance=new ApexCoordinator({storage,abort(){restart();throw Error('aborted');}},runtime);}
+  function restart(){instance=new ApexCoordinator({storage,blockConcurrencyWhile:fn=>fn(),abort(){restart();throw Error('aborted');}},runtime);}
   restart();
   async function call(path,options,expected){
     const r=await worker.fetch(new Request('https://shadow.example'+path,{method:'POST',...options}),runtime);

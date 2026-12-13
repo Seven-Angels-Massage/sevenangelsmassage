@@ -1,0 +1,201 @@
+"""Read-only planning bridge for the existing managed routine controllers.
+
+All writes made by legacy routines land on private in-memory inventory copies.
+Only the fenced Reserved.managed_normal path can apply the returned proposal.
+No synthetic verification or notification escapes this module as live evidence.
+"""
+from copy import deepcopy
+from dataclasses import dataclass
+from threading import Lock
+
+import apex_ipv4
+import apex_switch
+import bunny_watch
+import controller as dns
+import dual_controller
+import ordinary_apex
+import routine_atomic
+from desec_atomic import BULK_URL
+from warm_provider_adapters import live_view, require
+
+ENV = {"APEX_A_BACKUP_MODE":"enabled", "EXCLUSIVE_APEX_A_OWNER":"true",
+       "APEX_AAAA_DUAL_MODE":"enabled", "EXCLUSIVE_APEX_AAAA_OWNER":"true"}
+
+
+class Inventory:
+    def __init__(self, before, read_pair):
+        self.rows = {identifier: {**deepcopy(row), "id":identifier}
+                     for identifier, row in before.values()}
+        self.read_pair = read_pair
+        self.initial = self.current = None
+        self.lock = Lock()
+
+    def list_name(self, name):
+        require(name == dns.DOMAIN, "Planner apex scope only")
+        with self.lock:
+            return deepcopy(list(self.rows.values()))
+
+    def cf_request(self, method, *, payload):
+        require(method == "POST" and set(payload) <= {"deletes","patches","posts"}
+                and not payload.get("patches"), "Planner metadata repair held")
+        with self.lock:
+            for row in payload.get("deletes", []):
+                require(set(row) == {"id"} and row["id"] in self.rows, "Unexpected planned deletion")
+                self.rows.pop(row["id"])
+            for row in payload.get("posts", []):
+                normalized = ordinary_apex.record(row)
+                require(normalized == row, "Invalid planned addition")
+                # IDs are never sent to a provider. Reserve arbitrary unique
+                # virtual IDs only to let original readback logic inspect rows.
+                n = 1
+                while f"{n:032x}" in self.rows:
+                    n += 1
+                identifier = f"{n:032x}"
+                self.rows[identifier] = {**row, "id":identifier}
+
+    def pair(self):
+        with self.lock:
+            if self.current is None:
+                self.initial = deepcopy(self.read_pair())
+                require(set(self.initial) == {"A","AAAA"}, "Incomplete planned pair")
+                self.current = deepcopy(self.initial)
+            return deepcopy(self.current)
+
+    def ds_request(self, method, url, payload):
+        require(method == "PATCH" and url == BULK_URL, "Planner deSEC scope only")
+        self.pair()
+        with self.lock:
+            for row in payload:
+                require(row["subname"] == "" and row["type"] in ("A","AAAA"), "Planner deSEC scope only")
+                records = apex_switch.VALIDATE[row["type"]](row["records"])
+                require(not records or row["ttl"] == apex_switch.TTL, "Planner TTL mismatch")
+                self.current[row["type"]] = dns.Snapshot(records, row["ttl"]) if records else None
+
+
+class _CF:
+    def __init__(self, inventory, source_ready):
+        self.inventory, self._source_ready = inventory, source_ready
+
+    def list_name(self, name):
+        return self.inventory.list_name(name)
+
+    def request(self, method, *, payload):
+        return self.inventory.cf_request(method, payload=payload)
+
+    def source_ready(self):
+        return self._source_ready() is True
+
+
+class CFA(_CF, apex_ipv4.CloudflareA):
+    pass
+
+
+class CFAAAA(_CF, dual_controller.Cloudflare):
+    pass
+
+
+class DS:
+    def __init__(self, inventory, kind, minimum):
+        self.inventory, self.kind, self.minimum = inventory, kind, minimum
+
+    def snapshot(self):
+        return self.inventory.pair()[self.kind]
+
+    def minimum_ttl(self):
+        return self.minimum()
+
+
+@dataclass(frozen=True)
+class Prepared:
+    before: dict
+    initial: dict
+    plan: apex_switch.Plan
+    checkpoints: dict
+
+    def __iter__(self):
+        yield self.before
+        yield self.initial
+        yield self.plan
+
+
+class ManagedPlanner:
+    """Qualified source/ownership/checkpoint readers supplied by the caller.
+
+    Original routines maintain discovery state and determine safe changes.
+    Checkpoints are proposals only; a separate verified persistence step is
+    necessary after actual provider settlement, never from virtual readbacks.
+    Bunny's existing overlap publication guard reads real signed authorities,
+    before the virtual Cloudflare inventory changes. It is not fabricated.
+    """
+    def __init__(self, *, providers, read_states, load_checkpoints, source_ready,
+                 minimum_ttl, verify_bunny_mirror, now, a_observer=apex_ipv4.observe,
+                 bunny_cycle=bunny_watch.production_cycle):
+        self.providers, self.read_states, self.load = providers, read_states, load_checkpoints
+        self.source_ready, self.minimum_ttl = source_ready, minimum_ttl
+        self.verify_bunny_mirror, self.now = verify_bunny_mirror, now
+        self.a_observer, self.bunny_cycle = a_observer, bunny_cycle
+
+    def __call__(self, control):
+        import warm_admission
+        def fresh_states():
+            value = self.read_states()
+            require(warm_admission.validated_vector(value) == control, "Routine superseded")
+            return value
+        captured = fresh_states()
+        # Legacy barrier guards may be called repeatedly; they are checking
+        # virtual sinks only. Re-read the complete vector at the boundary
+        # rather than multiplying GitHub reads in the planning sandbox.
+        def states():
+            return captured
+        before = self.providers.source()
+        inventory = Inventory(before, self.providers.bulk.snapshot_pair)
+        ready = None
+        ready_lock = Lock()
+        def source_ready():
+            nonlocal ready
+            with ready_lock:
+                if ready is None:
+                    ready = self.source_ready() is True
+                return ready
+        a, aaaa = CFA(inventory, source_ready), CFAAAA(inventory, source_ready)
+        saved = deepcopy(self.load())
+        require(set(saved) == {"A","AAAA","bunny"}, "Incomplete managed checkpoints")
+        # All learned state is local; no provisional flags written externally.
+        now = self.now()
+        _, _, _, bunny_control, error = self.bunny_cycle(
+            saved["bunny"], now, aaaa, lambda: states()[25].state, verify=self.verify_bunny_mirror)
+        require(error is None and bunny_control == states()[25].state, "Bunny routine held")
+        coordinator = routine_atomic.RoutineBulk(inventory.ds_request, read_pair=inventory.pair,
+                                                  cf_initial_rows=inventory.list_name(dns.DOMAIN),
+                                                  wait=lambda _: None)
+        ar, vr = coordinator.execute(
+            lambda bulk: apex_ipv4.run(saved["A"],apply=True,environ=ENV,reader=lambda:states()[4],
+                cf_api=a,ds_api=DS(inventory,"A",self.minimum_ttl),invalidate=lambda:None,
+                now=now,observer=self.a_observer,bulk=bulk),
+            lambda bulk: dual_controller.run(apply=True,environ=ENV,maintenance_reader=lambda:states()[4],
+                cf_api=aaaa,ds_api=DS(inventory,"AAAA",self.minimum_ttl),saved=saved["AAAA"],
+                invalidate=lambda:None,now=now,bulk=bulk))
+        require(coordinator.cf_result.done() and coordinator.cf_result.exception() is None
+                and coordinator.result.done() and coordinator.result.exception() is None
+                and set(coordinator.plans)=={"A","AAAA"}, "Managed routine pair held")
+        fresh_states()
+        if ready is True:
+            require(self.source_ready() is True, "Managed source changed during planning")
+        after = ordinary_apex.inventory_rows(inventory.list_name(dns.DOMAIN))
+        live, target = live_view(before), live_view(after)
+        targets = {kind: coordinator.plans[kind].target for kind in ("A","AAAA")}
+        require(all(live[ip] == target[ip] for ip in live.keys() & target.keys()),
+                "Planner metadata repair held")
+        # No read of deSEC solely to recreate an unchanged checkpoint.
+        if target == live and inventory.initial is None:
+            return None
+        current = inventory.pair()
+        require(all(dns.matches(current[k],targets[k],apex_switch.TTL) for k in targets),
+                "Virtual routine targets incomplete")
+        initial = inventory.initial
+        if target == live and current == initial:
+            return None
+        batch = {"deletes":[{"id":before[ip][0]} for ip in sorted(live.keys()-target.keys())],
+                 "posts":[target[ip] for ip in sorted(target.keys()-live.keys())]}
+        return Prepared(before, initial, apex_switch.Plan(batch,target,targets),
+                        {"A":ar[1],"AAAA":vr.get("checkpoint",saved["AAAA"]),"bunny":saved["bunny"]})

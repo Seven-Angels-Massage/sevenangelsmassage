@@ -3,8 +3,8 @@
 No server, scheduler, credential loading, network client, automatic takeover,
 or production entry point. Only the enrolled writer may apply a plan. Webhooks
 are authenticated wake-up hints; a fresh complete issue vector is authoritative.
-The caller must still qualify managed routine integration, remote settlement,
-publication/receipt persistence and provider-side exclusive fencing.
+The caller must still qualify managed checkpoint persistence, the reporting
+executor, remote settlement and provider-side exclusive fencing.
 """
 from dataclasses import dataclass
 from threading import Lock
@@ -112,7 +112,8 @@ class Runtime:
                 return result("held-unsettled", number, mode)
             # Extract the exact epoch receipt before releasing this runtime's
             # lock; a later operation must not cause a stale "last" report.
-            # The caller still needs an independently durable outbox.
+            # Candidate writer DO also persists the exact report atomically;
+            # this preview is not the durable delivery source.
             try:
                 work = warm_reporting.capture(self.rpc({"op":"status"}), prior_epoch=status["epoch"],
                                               control=control, number=number, state=states[number])

@@ -917,3 +917,36 @@ a work item is not a durable outbox or delivery; durable enqueue, event/current
 target rechecks, retry/notification/monthly/heartbeat integration and actual
 service timer remain unqualified. No production workflow, writer, issue,
 DNS, provider credential, WWW VM or schedule changes. Do not merge PR #45 yet.
+
+### 13 December 2026 — Real managed routine planning and durable receipt outbox
+
+Draft warm_routine.ManagedPlanner runs the existing Bunny production-cycle
+decision and the actual joined Cloudflare routine_atomic A/AAAA controllers
+against isolated in-memory provider copies. No legacy controller has a live
+mutation transport in this planner. The exact normalized proposal goes through
+the existing fenced Reserved.managed_normal path. Existing Bunny add-before-
+retire and real signed overlap guard retained; no fabricated authority evidence.
+Healthy matched managed planner cycle requires zero deSEC reads (does not
+measure entire ordinary + managed scheduler). Full immutable issue vector
+captured and checked again; read-only source readiness is sampled and rechecked.
+Unknown ownership, metadata repair and emergency deSEC-only paths are held.
+Proposed next checkpoints are not production-verified by simulated writes;
+persistent routine/no-change discovery checkpoints, pending alerts, budget
+reservation across crashes and production service/timer remain open. Do not
+run this planner on a recurring live schedule until these are qualified.
+
+Candidate writer's SQLite transaction now atomically commits completion, replay
+ledger and per-epoch switch report journal, distinct from mutable last operation.
+Authenticated current owner only can page 16 pending epochs, read exact receipt,
+claim and acknowledge an individual timestamped delivery. Stale success claims
+are rejected by the coordinator and independently checked immediately before
+transport. In-flight claims survive restart and prevent automatic re-send after
+uncertain external acknowledgement. No report pruning or silently dropped
+receipts; storage retention/uncertain-delivery settlement remain open. Ordinary
+terminal API-only; managed publication driver reuses existing signed Hazel/Nick
+foreground and deSEC NS1/NS2 background watcher, with exact durable API timing
+and stage claims. Recovered receipts derive from original event and actual
+coordinator completion timestamps, not restart time. Delivery driver tested
+with synthetic notification and authority sinks. No live Google Chat delivery,
+no public service, no new Globalping probes, no DNS, IAM, schedules, billing,
+provider credentials, or WWW changes. PR #45 remains draft.

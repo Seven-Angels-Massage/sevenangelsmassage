@@ -148,3 +148,63 @@ class IntegrationTests(TestCase):
         options["prior_epoch"] = status["last"]["epoch"]
         with self.assertRaises(dns.ControllerError):
             capture(status, **options)
+
+    def test_recover_original_completion_after_later_routine(self):
+        from warm_reporting import recover, Delivery
+        self.test.change(4, "STOP", STOP)
+        self.test.runtime.tick()
+        completed = deepcopy(self.fixture.coordinator.state["last"])
+        now = datetime(2026,12,13,0,0,4,tzinfo=timezone.utc)
+        item = {"completion":completed, "completed_at":int(now.timestamp()*1000),"delivery":{}}
+        work = recover(item)
+        self.assertEqual(work.epoch, completed["epoch"])
+        self.assertEqual(work.receipt["operation"]["issue"],4)
+        self.assertEqual(work.receipt,capture(self.fixture.coordinator.state,prior_epoch=0,
+                control=self.fixture.controls,number=4,state=self.test.states[4],now=now).receipt)
+        self.fixture.coordinator.state["last"] = {"kind":"routine"}
+        self.assertEqual(recover(item),work)
+        # A confirmed claim + unconfirmed external send remains held after restart.
+        def rpc(command):
+            if command["op"] == "report-get": return deepcopy(item)
+            if command["op"] == "report-begin":
+                item["delivery"][command["stage"]] = {"status":"in-flight","claim":"fixture"}
+                return item["delivery"][command["stage"]]
+            raise AssertionError("Unexpected acknowledgement")
+        transport = Mock(return_value=False)
+        delivery = Delivery(rpc,current=lambda _:True,deliver=transport)
+        self.assertEqual(delivery.send(work.epoch,"api"),"held-uncertain")
+        self.assertEqual(Delivery(rpc,current=lambda _:True,deliver=transport).send(work.epoch,"api"),"in-flight")
+        transport.assert_called_once()
+        item["completion"]["plan"]["journal"]["targets"]["cloudflare"].clear()
+        with self.assertRaises(dns.ControllerError):
+            recover(item)
+
+    def test_durable_delivery_driver_runs_managed_stages_once(self):
+        from warm_reporting import Delivery
+        self.test.change(4,"STOP",STOP)
+        self.test.runtime.tick()
+        now=datetime(2026,12,13,0,0,4,tzinfo=timezone.utc)
+        completed=deepcopy(self.fixture.coordinator.state["last"])
+        item={"completion":completed,"completed_at":int(now.timestamp()*1000),"delivery":{}}
+        def rpc(c):
+            stage=c.get("stage")
+            if c["op"]=="report-get": return deepcopy(item)
+            if c["op"]=="report-begin":
+                self.assertNotIn(stage,item["delivery"])
+                item["delivery"][stage]={"status":"in-flight","claim":stage,"seconds":c["seconds"]}
+                return item["delivery"][stage]
+            if c["op"]=="report-ack":
+                self.assertEqual(item["delivery"][stage]["claim"],c["claim"])
+                item["delivery"][stage]["status"]="acknowledged"
+                return item["delivery"][stage]
+            raise AssertionError("Unexpected reporting RPC")
+        deliver=Mock(return_value=True)
+        auth=Mock(side_effect=[True,BackgroundSample(True,True)])
+        options=dict(still_current=lambda:True,target_status=lambda:"current",now=now,authoritative=auth)
+        job=Delivery(rpc,current=lambda _:True,deliver=deliver)
+        self.assertEqual(job.process(completed["epoch"],**options),"full")
+        self.assertEqual([call.args[1] for call in deliver.call_args_list],
+                         ["api","cloudflare","operational","full"])
+        self.assertEqual(Delivery(rpc,current=lambda _:True,deliver=deliver).process(
+                         completed["epoch"],**options),"finished")
+        self.assertEqual(deliver.call_count,4)
