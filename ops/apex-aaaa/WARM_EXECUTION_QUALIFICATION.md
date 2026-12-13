@@ -90,3 +90,67 @@ The pinned prior draft qualified on the free running Northflank container
 with 14 targeted tests and 150 fixture previews (25 per switch), without
 network access during fixture execution. This is planner CPU timing only,
 not provider mutation or DNS publication timing.
+
+## Isolated apex ownership coordinator (candidate)
+
+The approved ordinary fan-out applies ONLY to a confirmed normal active
+interval. It is not the START or STOP execution path. START retains the
+saved inventory, provider API confirmations, then active finalization;
+STOP verifies the saved inventory and pause fence before withdrawing.
+Existing provider concurrency is unchanged. Never send a switch through
+the normal-operation executor.
+
+The new `apex-coordinator/` state machine and private Durable Object RPC
+adapter are candidates for a separate SQLite-backed namespace, not a
+change to the WWW coordinator. The lock starts frozen without a writer.
+An operator must first establish a verified baseline, then explicitly
+enroll one writer. It stores monotonically increasing reservation epochs,
+all three control revisions, exact expected source/readback digests,
+per-stage admission and verification status, and the prior and proposed
+ordinary address ownership sets. The caller must also persist its
+recoverable exact provider plan in a durable journal, validate canonical
+digests against the real provider payloads, and independently authenticate
+all actors. The digest is not proof of provider state or of a drained
+writer.
+
+A normal ordinary reservation admits recovery and deSEC stages in either
+order. Both are independently acknowledged, and old address ownership is
+retained until both are durably verified. An ordinary STOP cannot admit
+provider withdrawal before a verified recovery stage; ordinary START
+cannot admit final recovery state before both verified provider stages.
+These are grouped stage receipts, not permissions to skip existing
+per-request guards or provider settlement. A changed issue revision
+fences further mutations under the stale operation, and an unstarted
+reservation can be cancelled to admit a pending STOP. A started or
+uncertain reservation stays held until its outcomes are settled, even
+after process restart. Operator recovery first freezes the coordinator;
+activation must be separate. No expiry-based takeover.
+
+Important deployment boundary: the private RPC adapter presently has a
+404-only public handler; no credentials, public write route, service
+binding configuration, deployment, or production workflow hookup. The
+future authenticated gateway must bind the actor to a distinct identity
+and independently verify the current three issue revisions, source and
+provider receipts. Only the independently qualified operator identity may
+enroll/freeze/recover. A distributed lock alone cannot fence a provider
+request already sent; a previous writer must be positively drained and
+its access fenced before new enrollment, and uncertain provider
+settlement must be independently resolved. GitHub Actions remains the
+sole production writer. Do not grant both writers unrestricted provider
+credentials or use a time-based lease to bypass this gate.
+
+The routine/ordinary-normal command variants must be integrated under a
+single apex writer reservation, not independently scheduled competing
+writers. The routine adapter must preserve all managed and protected
+records, use the existing combined A+AAAA writer, and not introduce an
+alternate ordinary write path.
+
+`node --test ops/apex-aaaa/apex-coordinator/state.test.mjs` runs the
+state machine against real local SQLite transactions, including database
+close/reopen. This qualifies local persistence and state transitions;
+it does not demonstrate Cloudflare runtime storage gates, deployed
+authentication, provider settlement, latency, or live ownership. A
+read-only hosted CI job repeats the local SQLite suite. Before any
+isolated free-tier deployment, confirm Cloudflare runtime behavior,
+available shared quota, and narrowly scoped test identity; no provider
+credentials should be present in that environment.

@@ -73,6 +73,20 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
         run: python -u ops/apex-aaaa/apex_ipv4.py
 
+  apex-coordinator:
+    name: Test isolated apex ownership coordinator
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+          sparse-checkout: ops/apex-aaaa/apex-coordinator
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - run: node --test ops/apex-aaaa/apex-coordinator/state.test.mjs
+
   apex-a-helper:
     name: Test apex A helper in Windows PowerShell
     runs-on: windows-latest
