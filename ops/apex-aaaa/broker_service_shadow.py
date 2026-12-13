@@ -33,9 +33,9 @@ class BrokerReserved(Reserved):
             except dns.ControllerError:
                 return "unconfirmed"
 
-        # Only the ordinary *normal* fan-out is parallel. Manual switches
-        # retain recovery ordering and process Cloudflare then deSEC.
-        if kind!="ordinary-normal":
+        # Ordinary normal and manual provider fan-out are independent.
+        # Manual STOP persists recovery first; START finalizes it last.
+        if kind!="ordinary-normal" and not (kind=="switch" and issue=="32"):
             groups=[(stage,) for group in groups for stage in group]
         outcomes={}
         for group in groups:
@@ -77,7 +77,7 @@ class ServiceBroker(base.Broker):
 
     def _compile(self,state,stage):
         active=state["active"]
-        if active["kind"] in ("routine","switch") and stage=="desec":
+        if (active["kind"]=="routine" or (active["kind"]=="switch" and active["issue"]!="32")) and stage=="desec":
             require(active["stages"]["cloudflare"]=="verified","Cloudflare routine first")
         return super()._compile(state,stage)
 

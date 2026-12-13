@@ -13,7 +13,8 @@ const exact=(x,k)=>x!==null&&typeof x==='object'&&!Array.isArray(x)&&Object.keys
 const denied={accepted:false};
 const enc=new TextEncoder();
 const unhex=s=>Uint8Array.from(s.match(/../g),x=>parseInt(x,16));
-const cases=['switches','normal','competition','drift','crash-claim','crash-send','handoff','ambiguous','superseded','service'];
+const serviceCases=new Set(['service','service-switches','service-routine','service-normal','service-manual','service-webhook']);
+const cases=['switches','normal','competition','drift','crash-claim','crash-send','handoff','ambiguous','superseded',...serviceCases];
 const validEnv=(env,now)=>keys.every(k=>hex(env[k]))&&new Set(keys.map(k=>env[k])).size===keys.length&&
  /^[0-9a-f]{32}$/.test(env.SHADOW_RUN??'')&&/^\d{13}$/.test(env.SHADOW_EXPIRES??'')&&now<Number(env.SHADOW_EXPIRES);
 const fresh=(req,env,now)=>validEnv(env,now)&&req.stamp>=now-30000&&req.stamp<=now+5000;
@@ -57,10 +58,22 @@ export async function invoke(storage,env,envelope,instance,abort,clock=Date.now)
       else if(req.op==='instance'&&req.data===null)out=success(row,{instance,calls:row.calls});
       else if(req.op==='restart'&&req.data===null&&row.initialized){restart=true;out=success(row);}
       else if(req.op==='bootstrap'&&!row.initialized&&exact(req.data,['control','ordinaryCheckpoint'])){
-        row.state=transition(row.state,'operator',{op:'activate',owner:req.case==='service'?'northflank':'actions',epoch:0,evidence:'a'.repeat(64),...req.data}).state;
+        row.state=transition(row.state,'operator',{op:'activate',owner:serviceCases.has(req.case)?'northflank':'actions',epoch:0,evidence:'a'.repeat(64),...req.data}).state;
         row.initialized=true;out=success(row);
+      }else if(req.op==='fixture-known-zero-spend'&&req.data===null&&row.initialized&&
+          req.case!=='service'&&serviceCases.has(req.case)&&!row.fixtureBudgetQualified&&
+          row.state.owner==='northflank'&&row.state.active===null){
+        // Fresh synthetic run: no external probes or actual provider grants exist.
+        // First prove conservative seed, then open an independent known-zero fixture
+        // ledger once. This branch is never included in the production broker.
+        const prior=storage.kv.get('globalping-budget-v1'),cp=storage.kv.get('routine-checkpoint-v1');
+        if(cp?.generation===1&&cp.verified===false&&prior&&Object.values(prior.minutes).reduce((a,b)=>a+b,0)===250&&
+            prior.authorization==null){
+          storage.kv.put('globalping-budget-v1',{lastNow:now,minutes:{}});
+          row.fixtureBudgetQualified=true;out=success(row);
+        }
       }else if(req.op==='writer'&&a&&row.initialized&&snapshot(row.state)===snapshot(req.data.before)){
-        const service=req.case==='service';
+        const service=serviceCases.has(req.case);
         if(service)initializeReports(storage.sql);
         const special=service&&(a.command.op.startsWith('notification-')||a.command.op.startsWith('cycle-')||
           a.command.op.startsWith('report-')||a.command.op.startsWith('routine-report-')||

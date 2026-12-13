@@ -40,3 +40,17 @@ test('gate authenticates before routing and selects only run-bound synthetic obj
  assert.equal((await gateway(request(sign('inspect',null)),e)).status,200);
  assert.deepEqual(called,['broker-network-shadow-v1-'+env.SHADOW_RUN+'-switches']);
 });
+test('known-zero spend fixture unavailable outside fresh isolated integrated case',async()=>{
+ const s=storage();const go=(op,data,caseName)=>invoke(s,env,sign(op,data,{case:caseName}),'first',()=>{});
+ assert.equal((await go('fixture-known-zero-spend',null,'switches')).accepted,false);
+ assert.equal((await go('bootstrap',{control,ordinaryCheckpoint:cp},'switches')).accepted,true);
+ assert.equal((await go('fixture-known-zero-spend',null,'switches')).accepted,false);
+ const x=storage(),call=(op,data)=>invoke(x,env,sign(op,data,{case:'service-manual'}),'first',()=>{});
+ assert.equal((await call('bootstrap',{control,ordinaryCheckpoint:cp})).state.owner,'northflank');
+ assert.equal((await call('fixture-known-zero-spend',null)).accepted,false);
+ x.kv.put('routine-checkpoint-v1',{generation:1,verified:false});
+ x.kv.put('globalping-budget-v1',{lastNow:Date.now(),minutes:{[Math.floor(Date.now()/60000)]:250}});
+ assert.equal((await call('fixture-known-zero-spend',null)).accepted,true);
+ assert.equal((await call('fixture-known-zero-spend',null)).accepted,false);
+ assert.deepEqual(x.kv.get('globalping-budget-v1').minutes,{});
+});

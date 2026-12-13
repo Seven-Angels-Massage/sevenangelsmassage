@@ -45,6 +45,7 @@ class LocalCoordinator(core.Coordinator):
         self.run=secrets.token_hex(16)
         self.clock_lock=RLock()
         self.offset=-65*60*1000
+        self.case="service"
         self.expiry=int(time.time()*1000)+15*60*1000
 
     def now(self): return int(time.time()*1000)+self.offset
@@ -57,7 +58,7 @@ class LocalCoordinator(core.Coordinator):
     def _call(self,op,data=None,*,key=None):
         now=self.now()
         body=core.raw({"stamp":now,"nonce":secrets.token_hex(16),"run":self.run,
-              "case":"service","op":op,"data":data})
+              "case":self.case,"op":op,"data":data})
         envelope={"body":body,"signature":core.mac(key or self.keys["SHADOW_BROKER_KEY"],
                   "sam-private-broker-network-v1\n"+body)}
         env={"PATH":os.environ["PATH"],**self.keys,"SHADOW_RUN":self.run,"SHADOW_EXPIRES":str(self.expiry)}
@@ -127,7 +128,7 @@ class IntegratedService(TestCase):
         self.cf=deepcopy(fixtures.SwitchTests.cf);self.bunny=deepcopy(fixtures.SwitchTests.bunny)
         self.alert=False;self.fixed_now=datetime.now(timezone.utc).replace(microsecond=0)
         self.keys={k:secrets.token_hex(32) for k in core.KEYS}
-        self.co=LocalCoordinator(Path(tmp.name)/"coordinator.db",self.keys)
+        self.co=self.make_coordinator(Path(tmp.name)/"coordinator.db")
         self.assertTrue(self.co.call("bootstrap",{"control":self.sink.controls(),
                              "ordinaryCheckpoint":checkpoint(self.sink.recovery()[0])})["accepted"])
         self.seed_payload={"A":apex_ipv4.empty(),"AAAA":reconcile_state.empty(),"bunny":bunny_watch.empty(),"alerts":[]}
@@ -148,7 +149,7 @@ class IntegratedService(TestCase):
         self.assertEqual(self.durable.seed(epoch=status["epoch"],control=self.sink.controls(),
                          verified_payload=self.seed_payload,before=self.sink.source())["generation"],1)
         self.assertFalse(self.durable.budget(epoch=status["epoch"],control=self.sink.controls(),scope="routine")(4))
-        self.co.offset=0  # advance fixture clock beyond conservative prior-spend window
+        self.age_probe_seed()
         self.planner=self.make_planner(self.durable)
         self.runner=service_broker.BrokerReserved(self.rpc,self.sink.controls,self.sink.readers)
         self.runtime=Runtime(actor="northflank",rpc=self.rpc,read_states=self.states,reserved=self.runner,
@@ -156,6 +157,11 @@ class IntegratedService(TestCase):
                         managed_history=lambda _:(),managed_plan=self.planner)
         self.sent=[];self.beats=[]
         self.reporter=self.make_reporter()
+
+    def make_coordinator(self,path):
+        return LocalCoordinator(path,self.keys)
+    def age_probe_seed(self):
+        self.co.offset=0  # advance fixture clock beyond conservative prior-spend window
 
     @staticmethod
     def stamp(dt):return dt.strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -287,6 +293,38 @@ class IntegratedService(TestCase):
         self.assertEqual(self.sink.calls(),["desec","recovery"])
         self.assertIn("9.9.9.9",checkpoint(self.sink.recovery()[0])["records"])
 
+    def test_ordinary_switch_parallel_with_recovery_boundaries(self):
+        initial=live_view(self.sink.source())
+        original=self.sink.send
+        for i,mode in enumerate(("STOP","START")):
+            entered,release=Event(),Event()
+            results=[];errors=[]
+            base_calls=len(self.sink.calls())
+            # Delay Cloudflare before mutation; deSEC must finish while it waits.
+            def delayed(stage,request):
+                if stage=="cloudflare":
+                    entered.set()
+                    if not release.wait(15):raise RuntimeError("synthetic Cloudflare timeout")
+                return original(stage,request)
+            self.sink.send=delayed
+            self.change(32,mode,i)
+            def run():
+                try:results.append(self.runtime.tick(scheduled=False))
+                except Exception as exc:errors.append(type(exc).__name__)
+            worker=Thread(target=run,daemon=True);worker.start()
+            try:
+                self.assertTrue(entered.wait(15))
+                deadline=time.monotonic()+15
+                while "desec" not in self.sink.calls()[base_calls:] and time.monotonic()<deadline:time.sleep(.1)
+                self.assertEqual(self.sink.calls()[base_calls:],["recovery","desec"] if mode=="STOP" else ["desec"])
+                self.assertEqual(self.sink.recovery()[0]["phase"],"paused")
+            finally:
+                release.set();worker.join(25);self.sink.send=original
+            self.assertFalse(worker.is_alive());self.assertEqual(errors,[])
+            self.assertEqual(results[0].status,"api-verified")
+            self.assertEqual(self.sink.calls()[base_calls:],["recovery","desec","cloudflare"] if mode=="STOP" else ["desec","cloudflare","recovery"])
+        self.assertEqual(live_view(self.sink.source()),initial)
+
     def test_real_webhook_listener_and_same_process(self):
         # Real scheduled normal cycle/heartbeat first, then signed HTTP STOP/START.
         secret=secrets.token_bytes(32)
@@ -330,7 +368,11 @@ class IntegratedService(TestCase):
             event("STOP",0);event("START",1)
             self.assertEqual(req("GET","/health"),204)
             self.assertTrue(service.alive())
-            self.assertEqual(self.sink.calls(),["recovery","cloudflare","desec","cloudflare","desec","recovery"])
+            calls=self.sink.calls()
+            self.assertEqual(calls[0],"recovery")
+            self.assertEqual(set(calls[1:3]),{"cloudflare","desec"})
+            self.assertEqual(set(calls[3:5]),{"cloudflare","desec"})
+            self.assertEqual(calls[5:],["recovery"])
         finally:
             server.shutdown();server.server_close()
             self.assertTrue(service.close())

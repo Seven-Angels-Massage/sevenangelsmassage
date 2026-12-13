@@ -1358,3 +1358,28 @@ Exact preceding PR #45 head 7a2610c7acaab1929e09c670d27661bebb913b9f, tree f46fd
 - Confirmed durable heartbeat and duplicate suppression, routine/Bunny notice collect/delivery, held uncertain notification across coordinator subprocess reopening, monthly queue remains fenced, standby denied checkpoint/notice/receipt, forged checkpoint save rejected. Actual loopback HTTP listener starts a scheduled normal cycle, emits synthetic heartbeat, accepts signed ordinary STOP/START and rejects bad HMAC, duplicate deliveries do not reapply, same resident service remains healthy and shuts down gracefully. Latest full local run recorded six synthetic runtime ticks (seconds) 1.486, 1.489, 1.281, 1.579, 1.290, 1.811 (32 STOP/START, 4 STOP/START, 25 STOP/START); loopback webhook-to-applied 2.252 and 3.770 seconds. These include local subprocess/SQLite and fixtures only, not GitHub delivery, Northflank network, actual provider or DNSSEC publication.
 - No production DNS, provider secrets, Cloudflare route, WWW controller, schedule, alert, billing or PR merge changes. Test-only files excluded from the prebuilt production-candidate image; existing warm entrypoint still uses direct writer adapter, must never activate alongside broker mode. Next separately approved stage: remote integrated service on existing Free Northflank and shadow DO, use synthetic sinks/expiring test-only credentials, preserve real seed budget protection (virtual time only in offline fixture or isolated no-external-spend test ledger), verify cleanup, qualify prebuilt resident broker mode explicitly; actual independent discovery/witness proof, production token custody, positive drain and terminal settlement, live comparison and migration still outstanding.
 - Local validation: full 680/680 Python regression (106.254 s), separately added delayed-storage fan-out test 1/1 (1.043 s), 681 distinct Python cases; 74/74 JavaScript tests. The new four local integration cases do not certify real provider or deployment performance.
+
+### Ordinary manual fan-out clarification and remote service harness (2026-12-13)
+
+Nathan clarified the previously conservative shadow adapter: normal operation
+fans out directly from the Cloudflare snapshot to recovery storage and deSEC.
+For ordinary STOP, durably preserve the exact paused inventory **before** the
+Cloudflare and deSEC withdrawal stages fan out in parallel. For ordinary
+START, read the preserved inventory once, restore both provider stages in
+parallel, and finalize active storage after both API-confirmed receipts.
+There is no discovery, eligibility, or authoritative-publication check for
+ordinary addresses. Managed switch/routine ordering and checks remain unchanged.
+Parallel does not mean atomically simultaneous across providers; an uncertain
+or partial result retains the fenced reservation and preserved inventory.
+A delayed Cloudflare synthetic stage confirms deSEC is not dependent on it in
+either ordinary manual direction; storage ordering remains mandatory.
+
+The remote integrated service harness uses fresh run/case-isolated shadow DO
+objects and the real service/worker transaction. It first proves denial under
+the conservative full initial probe budget, then a one-time private
+fixture-known-zero-spend command initializes a known-zero synthetic ledger.
+Only fresh service fixture cases support this; no production code, actual
+external Globalping call, or provider grant is involved. Checkpoint/report/
+outbox restart, all six switch scenarios, ordinary fan-outs and signed
+loopback webhook admission are separately exercised. No production deployment
+or comparison is authorized by these tests.

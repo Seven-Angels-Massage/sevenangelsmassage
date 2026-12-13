@@ -33,6 +33,8 @@ CASES={
     "test_ambiguous_matching_readback_is_not_receipt":"ambiguous",
     "test_change_after_claim_blocks_provider_send":"superseded",
 }
+SERVICE_CASES={"service-switches","service-routine","service-normal","service-manual","service-webhook"}
+
 class RemoteCoordinator(integration.Coordinator):
     def __init__(self, endpoint, run, case, keys):
         super().__init__("/unused",keys)
@@ -41,7 +43,7 @@ class RemoteCoordinator(integration.Coordinator):
                 r"sam-apex-coordinator-shadow\.[a-z0-9-]+\.workers\.dev",u.hostname or "")
                 and u.path=="/v1/private-broker-network-shadow" and not u.query and not u.fragment):
             raise ValueError("Only exact isolated workers.dev route permitted")
-        if not re.fullmatch(r"[0-9a-f]{32}",run) or case not in CASES.values():
+        if not re.fullmatch(r"[0-9a-f]{32}",run) or case not in set(CASES.values())|SERVICE_CASES:
             raise ValueError("Invalid isolated run/case")
         self.endpoint,self.run,self.case=endpoint,run,case
         self.local=threading.local()
