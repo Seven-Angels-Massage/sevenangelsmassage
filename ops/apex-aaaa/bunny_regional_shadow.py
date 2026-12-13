@@ -39,6 +39,86 @@ def qualified_asns(address, measurements):
                      if asn not in bad and protocols == {"HTTP", "HTTPS"})
 
 
+
+def plan_measurements(rrtype, observations, edge_feed, available_asns, *,
+                      remaining_tests, reserve_tests=32, verified_asns=None,
+                      attempted=()):
+    """Read-only planning, not qualification and never a publication decision.
+
+    A pair (edge, Philippine ASN) costs two measurements: HTTP and HTTPS.
+    Plan across *all* nine ECS hints for either record family, in order of
+    marginal two-authority coverage; no fixed candidate count per ISP.
+    Only the caller's freshly verified provider quota may set the budget.
+    Probe inventory is merely availability, not proof of IPv6 capability.
+    The caller must charge before dispatch, keep failed/unknown attempts
+    charged, and recompute from actual same-ASN proof before publication.
+    """
+    if (type(remaining_tests) is not int or not 0 <= remaining_tests <= 250
+            or type(reserve_tests) is not int or not 0 <= reserve_tests <= 250):
+        raise ValueError("invalid measurement budget")
+    available_asns = frozenset(available_asns)
+    if any(type(asn) is not int or asn <= 0 for asn in available_asns):
+        raise ValueError("invalid ASN inventory")
+    family = FAMILIES[rrtype]
+    if edge_feed is None or set(observations) != set(NARROW_HINTS):
+        return {"pairs": [], "planned_tests": 0, "uncovered": list(NARROW_HINTS),
+                "no_probe": [], "possible": False, "complete_plan": False}
+    verified_asns = verified_asns or {}
+    attempted = set(attempted)
+    offered, covered = {}, set()
+    for hint in NARROW_HINTS:
+        replies = observations[hint]["observations"]
+        if set(replies) != set(AUTHORITIES):
+            raise ValueError("unexpected authority set")
+        for ns, row in replies.items():
+            reply = row["reply"]
+            if reply is None:
+                continue
+            for address in reply["records"]:
+                ip = literal(address, family)
+                if ip not in edge_feed:
+                    continue
+                if set(verified_asns.get(ip, ())) & HINT_ASNS[hint]:
+                    covered.add((hint,ns))
+                for asn in available_asns & HINT_ASNS[hint]:
+                    pair = (ip,asn)
+                    if pair not in attempted and asn not in verified_asns.get(ip, ()):
+                        offered.setdefault(pair,set()).add((hint,ns))
+
+    def uncovered(pairs):
+        return [h for h in NARROW_HINTS if sum(a == h for a,_ in pairs) < 2]
+    def score(pairs):
+        return sum(min(2,sum(a == h for a,_ in pairs)) for h in NARROW_HINTS)
+
+    # Determine whether current inventory can even theoretically cover all
+    # hints independently of the measurement budget. Never infer success.
+    possible = not uncovered(covered | set().union(*offered.values()))
+    no_probe = [h for h in uncovered(covered) if not HINT_ASNS[h] & available_asns]
+    chosen = []
+    initial = covered.copy()
+    capacity = max(0, remaining_tests-reserve_tests)//2
+    while uncovered(covered) and len(chosen) < capacity:
+        remaining = [p for p in offered if p not in chosen]
+        if not remaining:
+            break
+        best = min(remaining,key=lambda p:(-score(covered | offered[p]), int(ipaddress.ip_address(p[0])), p[1]))
+        if score(covered | offered[best]) == score(covered):
+            break
+        chosen.append(best)
+        covered |= offered[best]
+    # Remove a redundant planned pair only if the already achievable
+    # capped coverage score is preserved. Never remove recorded proof.
+    target = score(covered)
+    for pair in chosen[:]:
+        without = initial | set().union(*(offered[x] for x in chosen if x != pair))
+        if score(without) == target:
+            chosen.remove(pair)
+            covered = without
+    return {"pairs": chosen, "planned_tests": 2*len(chosen),
+            "uncovered": uncovered(covered), "no_probe": no_probe,
+            "possible": possible, "complete_plan": not uncovered(covered)}
+
+
 def shortlist(rrtype, observations, edge_feed, regional_asns):
     """Greedy covering set, then remove redundant members; never truncate.
 

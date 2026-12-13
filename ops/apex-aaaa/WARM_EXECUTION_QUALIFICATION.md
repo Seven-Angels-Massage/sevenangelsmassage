@@ -1163,3 +1163,51 @@ and synchronous bounded RPCs may affect latency/quota, which requires actual
 Northflank qualification. The image closure adds warm_probe (38 modules).
 The PR-only CI runs the synthetic process cancellation suite in the same
 credential-free resource-limited image. No image publish or deployment.
+
+### Regional qualification — fresh Philippine ECS and pinned ISP checks (2026-12-13)
+
+Read-only disposable run on the existing Free Northflank shadow service
+(0.1 vCPU/256 MB), same source modules and dependency dnspython 2.9.2,
+installed in a temporary isolated target using the pinned wheel hash.
+No provider, issue, webhook, coordinator, alert or registry credential
+used. 54/54 authoritative ECS answers for the nine narrow hints; A 13 and
+AAAA 12 unique candidates, all found in the two fresh official edge feeds
+(603 A / 350 AAAA entries). Combined DNS/feed/probe-inventory and quota
+wall 1.595 s. Six independent Manila Globalping DNS observations from
+AS136907 all in the simultaneous ECS union (A 84.17.38.228 and
+84.17.38.231; AAAA 2400:52e0:1500::1092:1 and
+2400:52e0:1500::1095:1). This is overlap evidence, not global or Philippine
+eligibility of the entire union.
+
+13 available PH probes; PLDT AS9299 Taguig passed HTTP/HTTPS for two IPv4
+and two IPv6 candidates; Globe AS4775 Cebu City and Converge AS17639
+Quezon City passed both protocols for two IPv4 candidates each. No suitable
+IPv6 probe (HTTP 422) for the four Globe/Converge IPv6 pairs; DITO AS139831
+absent from inventory. Do not equate a missing probe with endpoint outage.
+All successful checks included pinned address, allowed permanent HTTP
+redirect, HTTPS exact 301 to WWW, authorized TLS, HSTS max-age >=31536000,
+includeSubDomains and preload. The 30 attempted measurements consumed an
+observed 22 from the IP free allowance (250 before, 228 after); eight
+HTTP 422 responses not charged in that observation; account/shared-egress
+usage not independently knowable. One-shot wall 11.424 s, not START/API
+settlement timing. Temporary directory removed, shadow receiver health 204,
+OOM counters zero; no service change.
+
+The intentionally bounded diagnostic sampled at most two candidates per
+ISP/family. It returned no complete shadow shortlist in either family:
+A 5/9 hints covered, AAAA 2/9 covered. This is not proof that no possible
+eligible pool exists. New pure `plan_measurements` builds a shadow test plan
+from fresh validated ECS/feed/inventory and actual already verified
+same-ASN evidence, selecting further pairs by marginal two-authority
+coverage; no fixed per-ISP cap. The quota input must be a fresh
+unauthenticated remaining test count, with explicit reserve; two
+measurements per HTTP+HTTPS pair. Planned coverage is hypothetical,
+never a publication proof; no automatic retry, no schedule, no new
+external calls or production imports. A caller must share the budget
+across both families and other observations and use the durable reservation
+path for recurring tests. A missing ISP, exhausted probe budget or
+incomplete actual evidence holds the proposed qualification. Keep
+incumbent Globalping foreground and mandated broader regional checks
+until equivalent foreground eligibility is independently proven. A
+Cloud Run IPv6 witness outside the Philippines cannot prove actual
+Philippine ISP reachability.

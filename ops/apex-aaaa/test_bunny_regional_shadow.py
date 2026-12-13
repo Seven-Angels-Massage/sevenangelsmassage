@@ -54,3 +54,53 @@ class RegionTests(TestCase):
         self.assertEqual(r,{"selected":[IP,IP2],"uncovered":[],"complete":True})
         r=region.shortlist("AAAA",answers,{IP,IP2,IP3},{IP:ASNS})
         self.assertFalse(r["complete"])
+
+    def test_planner_preserves_rotating_coverage_without_fixed_isp_cap(self):
+        answers=matrix()
+        # Distinct address pairs per every hint. Converge has three hints,
+        # hence six measurements pairs; a two-pair per-ISP cap would fail.
+        feed=set()
+        for i,hint in enumerate(ecs.NARROW_HINTS):
+            left=f"2400:52e0:1500::{2*i+20:x}:1"
+            right=f"2400:52e0:1500::{2*i+21:x}:1"
+            feed.update((left,right))
+            a,b,c=ecs.AUTHORITIES
+            answers[hint]["observations"]={a:{"reply":{"records":[left]}},
+                b:{"reply":{"records":[right]}},c:{"reply":None}}
+        plan=region.plan_measurements("AAAA",answers,feed,ASNS,remaining_tests=250)
+        self.assertTrue(plan["possible"])
+        self.assertTrue(plan["complete_plan"])
+        self.assertEqual(plan["planned_tests"],36)
+        self.assertEqual(sum(asn==17639 for _,asn in plan["pairs"]),6)
+        # Planned pairs are not actual proof and cannot authorize publication.
+        self.assertFalse(region.shortlist("AAAA",answers,feed,{})["complete"])
+
+    def test_planner_respects_budget_and_missing_asn(self):
+        answers=matrix()
+        plan=region.plan_measurements("AAAA",answers,{IP,IP2},{9299,4775,17639},remaining_tests=250)
+        self.assertFalse(plan["possible"])
+        self.assertFalse(plan["complete_plan"])
+        self.assertIn("2405:8d40:4400::/48",plan["no_probe"])
+        self.assertIn("131.226.64.0/24",plan["uncovered"])
+        plan=region.plan_measurements("AAAA",answers,{IP,IP2},ASNS,remaining_tests=35)
+        self.assertTrue(plan["possible"])
+        self.assertFalse(plan["complete_plan"])
+        self.assertLessEqual(plan["planned_tests"],3)
+        self.assertEqual(plan["no_probe"],[])
+        self.assertEqual(region.plan_measurements("AAAA",answers,{IP,IP2},ASNS,
+                         remaining_tests=32)["pairs"],[])
+        for bad in (True,-1,251):
+            with self.assertRaises(ValueError):
+                region.plan_measurements("AAAA",answers,{IP},ASNS,remaining_tests=bad)
+
+    def test_planner_uses_only_fresh_eligible_feed_and_existing_proof(self):
+        answers=matrix()
+        proof={IP:{9299}}
+        plan=region.plan_measurements("AAAA",answers,{IP},ASNS,remaining_tests=250,
+                                      verified_asns=proof,attempted=[(IP,17639)])
+        self.assertNotIn((IP,9299),plan["pairs"])
+        self.assertNotIn((IP,17639),plan["pairs"])
+        self.assertNotIn(IP2,[ip for ip,_ in plan["pairs"]])
+        self.assertFalse(plan["possible"])
+        self.assertFalse(plan["complete_plan"])
+        self.assertIn("136.158.0.0/24",plan["uncovered"])
