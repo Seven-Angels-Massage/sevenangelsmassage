@@ -28,6 +28,7 @@ const FIELDS = Object.freeze({
   'cycle-record':['op','status','duration_ms','epoch','control','generation','saved_at'],
   'cycle-ack':['op','minute','claim'],
   'report-list':['op','after'], 'report-get':['op','epoch'],
+  'report-observe':['op','epoch','stage','seconds','operational'],
   'report-begin':['op','epoch','stage','seconds','operational'], 'report-ack':['op','epoch','stage','claim'],
 });
 const encoder = new TextEncoder();

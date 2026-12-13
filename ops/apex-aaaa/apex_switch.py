@@ -300,7 +300,7 @@ def bunny_state():
     return store.restore()[0] or bunny_watch.empty()
 
 
-def candidates(number, *, token, bunny_checkpoint=None, reserve_probe=None):
+def candidates(number, *, token, bunny_checkpoint=None, reserve_probe=None, cloudflare_checkpoint=None):
     if number not in MANAGED:
         raise dns.ControllerError("Unexpected managed START group")
     witness = ipv6_witness.start_if_enabled()
@@ -316,6 +316,8 @@ def candidates(number, *, token, bunny_checkpoint=None, reserve_probe=None):
         if witness and answers.get("AAAA") and witness.matches("bunny", answers["AAAA"]):
             print("Bunny AAAA START: independent exact-set native curl corroborated", flush=True)
         return answers
+    if cloudflare_checkpoint is not None and set(cloudflare_checkpoint) != {"A","AAAA"}:
+        raise dns.ControllerError("Incomplete durable Cloudflare START checkpoint")
     # Both family validators consume one complete live apex listing, and
     # both have the identical www CNAME eligibility requirement. The two
     # independent GETs overlap, using separate HTTP sessions.
@@ -348,7 +350,8 @@ def candidates(number, *, token, bunny_checkpoint=None, reserve_probe=None):
 
         results = {kind: pool.submit(cloudflare_source, kind, True,
                                      initial_discovery=shared_discovery,
-                                     **({"witness": witness} if kind == "AAAA" and witness else {}))
+                                     **({"witness": witness} if kind == "AAAA" and witness else {}),
+                                     **({"checkpoint":cloudflare_checkpoint[kind]} if cloudflare_checkpoint is not None else {}))
                    for kind in VALIDATE}
         answers = {}
         for kind, job in results.items():
@@ -360,17 +363,17 @@ def candidates(number, *, token, bunny_checkpoint=None, reserve_probe=None):
         return answers
 
 
-def cloudflare_source(kind, ready, *, initial_discovery=None, witness=None):
+def cloudflare_source(kind, ready, *, initial_discovery=None, witness=None, checkpoint=None):
     if not ready:
         return "hold", (), "Cloudflare www source configuration is unavailable"
     if kind == "A":
-        state, _ = ipv4.Store(*gh_credentials()).restore()
+        state = checkpoint if checkpoint is not None else ipv4.Store(*gh_credentials()).restore()[0]
         action, addresses, reason, rounds = ipv4.observe(
             state or ipv4.empty(), chat.utcnow(), allow_closed_history=True, explicit_start=True,
             initial_discovery=initial_discovery)
         validation = ipv4.validate_ipv4_candidate if rounds == 1 else None
     else:
-        state, _ = ipv6.Store(*gh_credentials()).restore()
+        state = checkpoint if checkpoint is not None else ipv6.Store(*gh_credentials()).restore()[0]
         diagnostics = {}
         def validate(values):
             return witness.validate_cloudflare(values, cloudflare.https_ok)

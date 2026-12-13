@@ -1054,3 +1054,56 @@ actual legacy alert/monthly sender fencing, unattended warm service driver,
 reporting executor/background isolation, external endpoint qualification,
 operator resolution and cost/retention verification remain required.
 No DNS, production workflows, secrets, live notifications, or billing changed.
+
+## Candidate warm process driver (2026-12-13)
+
+Implemented a long-running single control loop and independent heartbeat,
+publication-observer and notification executors. A bounded HTTPS-proxy-facing
+HTTP listener authenticates exact immutable repository/issue identities and
+HMAC before admitting an ephemeral wake hint. Duplicate recent deliveries
+coalesce; hints are not authoritative and cannot directly call a provider.
+Start/restart runs a fresh issue-vector reconciliation; normal cadence 60s,
+missed intervals skipped. Four concurrent ingress workers, finite bodies,
+bounded recent-delivery memory and one latest pending heartbeat sample.
+`/health` is process liveness only, not TLS/DNS/provider health. No endpoint
+is exposed or configured in production by this branch.
+
+The dedicated entry point builds the real scoped adapters, separate
+sessions per executor, coordinator HMAC client, durable checkpoint/history
+reader, budgeted Bunny START, existing A/AAAA planner, independent publication
+observer, Google Chat one-shot sender and scheduled-only Hetrix heartbeat.
+Cloudflare START reads validated warm checkpoints instead of stale incumbent
+GitHub artifacts. Legacy Actions defaults remain unchanged. New signed
+`report-observe` stores first exact stage/timing evidence; observer progresses
+even if Chat API delivery is unacknowledged. Delivery is a separate executor,
+uses only persisted evidence and rechecks current targets, never repeats
+ambiguous claims. Hazel/Nick remain the managed foreground verification
+gate; deSEC NS1/NS2 continue in background. New switch evidence interrupts
+an older publication wait so current targets can be reconsidered promptly.
+
+`Dockerfile.warm` is a candidate non-root image definition (build context
+repository root), default command checks configuration only. Explicit
+`--serve-enrolled` plus isolated configuration is required to run. Config
+shape check is not enrollment or security proof. Coordinator's independent
+owner/reservation rule remains authoritative. No automatic seed, owner
+activation, credential provisioning, takeover, or uncertain write recovery.
+Monthly sender remains explicitly disabled pending exclusive legacy sender
+fence and UTC cutover reconciliation. Legacy pending artifacts are not
+imported automatically.
+
+Qualification fixtures use loopback HTTP only, mocked provider transports
+and exact coordinator state-machine transitions. Verified repeated webhook
+admission coalesces while control busy, reporting/heartbeat stalls do not
+delay control, standby skips reporting claims, graceful shutdown interrupts
+publication waits, completed STOP is not replayed after a new service
+instance, an ambiguous provider effect remains held after restart, and
+independent DNS observation evidence survives uncertain Chat delivery.
+A restart is a new local runtime backed by the same independent test fixture;
+SQLite reopen durability is covered separately by coordinator tests, not an
+actual Northflank container restart. Docker/Podman unavailable locally, so
+candidate image was not built. Actual Northflank launch, proxy ingress
+limits, free-tier CPU/memory/API budgets, dedicated credential enrollment,
+publisher-side fencing, independent ambiguous-alert settlement, monthly
+migration and regional IPv6/ECS checks remain separately qualified gates.
+No production DNS, issue toggles, alerts, monitor calls, schedules,
+credentials, billing, or WWW changes.

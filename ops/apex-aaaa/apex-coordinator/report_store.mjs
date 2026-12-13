@@ -30,8 +30,27 @@ export function operateReport(sql,current,c,actor,id,now){
   if(c.op==='report-get')return item;
   if(row.finished||!STAGES.has(c.stage))return null;
   if(item.completion.issue==='32'&&!['api','superseded','target_changed'].includes(c.stage))return null;
+  const historical=['superseded','target_changed'].includes(c.stage);
+  const currentTarget=current.active===null&&JSON.stringify(current.observed)===JSON.stringify(item.completion.control);
+  if(c.op==='report-observe'){
+    if(!Number.isFinite(c.seconds)||c.seconds<0||typeof c.operational!=='boolean'||(!historical&&!currentTarget))return null;
+    const observed=item.observations??{};
+    if(observed[c.stage])return observed[c.stage];
+    if(!historical&&Object.keys(observed).some(s=>TERMINAL.has(s)))return null;
+    if(!historical&&c.stage!=='api'&&!observed.api)return null;
+    if(['operational','full'].includes(c.stage)&&!observed.cloudflare)return null;
+    if(['cloudflare','operational','full'].includes(c.stage)&&!c.operational)return null;
+    observed[c.stage]={stage:c.stage,seconds:c.seconds,operational:c.operational,at:now};
+    item.observations=observed;
+    sql.exec('UPDATE switch_reports SET payload=? WHERE epoch=?',JSON.stringify(item),c.epoch);
+    return observed[c.stage];
+  }
   const old=item.delivery[c.stage];
   if(c.op==='report-begin'){
+    if(item.observations){
+      const proof=item.observations[c.stage];
+      if(!proof||proof.seconds!==c.seconds||proof.operational!==c.operational)return null;
+    }
     if(!Number.isFinite(c.seconds)||c.seconds<0||typeof c.operational!=='boolean')return null;
     // Don't claim a stale success notification. Historical/superseded work
     // can be marked separately without asserting a current DNS target.

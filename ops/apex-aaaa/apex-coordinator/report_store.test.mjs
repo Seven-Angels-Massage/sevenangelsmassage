@@ -96,3 +96,24 @@ test('real admitted complete commits exact report with state and nonce; failed e
   assert.equal(got.completed_at,t);assert.deepEqual(got.completion,storage.kv.get('apex-v1').last);
   assert.equal(commitWriterRequest(storage,admitted,t).accepted,false);
 });
+test('publication evidence proceeds with uncertain Chat claim and persists exact timings',ctx=>{
+  const f=fixture(ctx);let state=active();enqueueReport(f.sql,completion,t);
+  const run=(op,stage,seconds=5,operational=false,actor='actions')=>f.transaction(()=>
+    operateReport(f.sql,state,{op,epoch:2,stage,seconds,operational},actor,'actions:fixture',t));
+  assert.equal(run('report-observe','cloudflare',6,true),null);
+  assert.equal(run('report-observe','api',5,false,'northflank'),null);
+  assert.equal(run('report-observe','api').seconds,5);
+  assert.equal(run('report-begin','api',6),null); // cannot rewrite original timing
+  assert.equal(run('report-begin','api').status,'in-flight');
+  assert.equal(run('report-observe','cloudflare',6,true).seconds,6);
+  assert.equal(run('report-observe','full',8,true).seconds,8);
+  f.reopen();
+  assert.equal(run('report-observe','cloudflare',99,true).seconds,6);
+  const item=operateReport(f.sql,state,{op:'report-get',epoch:2},'actions','x',t);
+  assert.equal(item.delivery.api.status,'in-flight');
+  assert.equal(item.observations.full.seconds,8);
+  assert.equal(run('report-begin','cloudflare',6,true),null); // no duplicate/ambiguous Chat claim
+  state={...state,observed:{...control,'4':{mode:'STOP',revision:'2026-12-13T00:01:00Z'}}};
+  assert.equal(run('report-observe','pending',100,false),null);
+  assert.equal(run('report-observe','superseded',100,false).seconds,100);
+});

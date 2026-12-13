@@ -145,6 +145,73 @@ class Reporter:
                 results.append((epoch,"held"))
         return (epochs[-1] if epochs else 0),tuple(results)
 
+    def observe_switch(self,epoch,*,on_stage=lambda:None,**options):
+        """Persist signed DNS observation stages independently of Chat transport."""
+        item=self.rpc({"op":"report-get","epoch":epoch})
+        work=warm_reporting.recover(item)
+        observed=item.get("observations",{})
+        if any(stage in observed for stage in ("full","escalated","superseded","target_changed")):
+            return "observed"
+        if not work.publication and "api" in observed:
+            return "api-only"
+        age=(self.clock()-chat.parsed_time(work.receipt["operation"]["event_at"])).total_seconds()
+        api_seconds=work.receipt["operation"]["api_verified_seconds"]
+        require(age>=api_seconds,"Invalid report clock")
+        def record(stage,seconds,operational):
+            result=self.rpc({"op":"report-observe","epoch":epoch,"stage":stage,
+                             "seconds":seconds,"operational":operational})
+            require(result["stage"]==stage,"Observation persistence unconfirmed")
+            on_stage()
+        status=self.target_status(work)
+        if status in ("superseded","changed"):
+            record("superseded" if status=="superseded" else "target_changed",age,False)
+            return status
+        if status!="current":
+            return "held-unknown"
+        record("api",api_seconds,False)
+        if not work.publication:return "api-only"
+        # Include initial live API checks and durable API-stage persistence in
+        # the event-to-foreground time, not just the subsequent DNS probes.
+        age=(self.clock()-chat.parsed_time(work.receipt["operation"]["event_at"])).total_seconds()
+        require(age>=api_seconds,"Invalid report clock")
+        return warm_reporting.observe_publication(work,still_current=lambda:self.current(work),
+                emit=record,elapsed=age,target_status=lambda:self.target_status(work),**options)
+
+    def deliver_observed(self,epoch):
+        """Only send persisted evidence; never probe authorities in the sender."""
+        item=self.rpc({"op":"report-get","epoch":epoch})
+        if any(v["status"]=="in-flight" for v in item["delivery"].values()):
+            return "held-uncertain"
+        observed=item.get("observations",{})
+        if not observed:return "awaiting-observation"
+        work=warm_reporting.recover(item)
+        status=self.target_status(work)
+        if status in ("superseded","changed"):
+            stage="superseded" if status=="superseded" else "target_changed"
+            if stage not in observed:
+                age=(self.clock()-chat.parsed_time(work.receipt["operation"]["event_at"])).total_seconds()
+                observed[stage]=self.rpc({"op":"report-observe","epoch":epoch,"stage":stage,
+                                          "seconds":age,"operational":False})
+            stages=[stage]
+        elif status=="current":
+            # Historical terminal stages take precedence over older success.
+            stages=[x for x in ("superseded","target_changed") if x in observed]
+            if not stages:stages=list(observed)
+        else:return "held-unknown"
+        for stage in stages:
+            if item["delivery"].get(stage,{}).get("status")=="acknowledged":continue
+            proof=observed[stage]
+            result=self.switch.send(epoch,stage,proof["seconds"],proof["operational"])
+            if result!="acknowledged":return result
+        return "observed-delivered"
+
+    def deliver_switch_page(self,after=0):
+        epochs=self.switch.pending(after)
+        for epoch in epochs:
+            try:self.deliver_observed(epoch)
+            except ERRORS:pass
+        return epochs[-1] if epochs else 0
+
     def switch_one(self,epoch,**options):
         item=self.rpc({"op":"report-get","epoch":epoch})
         work=warm_reporting.recover(item)
