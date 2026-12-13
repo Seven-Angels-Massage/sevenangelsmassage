@@ -866,3 +866,54 @@ No listener, active scheduler, credential enrollment, automatic takeover,
 complete managed periodic reconciliation, publication/alert/receipt wiring,
 or real provider fencing yet. API-verified outcome is not end-to-end
 operational publication. Existing GitHub Actions remains sole live writer.
+
+### 13 December 2026 — Forced-SSL witness live shadow and routine/reporting seam
+
+Confirmed free-tier-only policy, including Globalping's documented unauthenticated
+250 tests/hour per IP (https://globalping.io/credits). Keep the existing conservative
+probe reservation, no paid credits, no catch-up bursts, no new paid recurring
+services. Use Bunny's published Manila PoP as the Philippine reference; do not
+infer separate Cebu or Davao PoPs. Preserve independently qualified PH regional
+eligibility and all existing resolver/DNSSEC/ordinary policies.
+
+Qualified the exact probe.cjs SHA-256
+cc037347eb8ae87ee3966beafa356fd6a5c5ee3116c06b85d9b194dcf37ff099
+on the existing private sam-apex-ipv6-witness Cloud Run service using its existing
+image digest, zero minimum instances, max one, request billing. Deployed
+00002-bir with no traffic, temporary authenticated tag forced-ssl-qual.
+100% production traffic explicitly pinned to incumbent 00001-tk7; no IAM,
+credential, public-access or build changes. Authenticated native probe: 876 ms,
+2 control IPv6 addresses and 2 Cloudflare + 1 Bunny discovered IPv6 targets,
+all passed; same pinned peer, valid TLS, HTTPS 301 exact WWW, HSTS with
+max-age=31536000/includesubdomains/preload and HTTP 301 HTTPS apex.
+Northflank free existing pod projected identity, exact draft Python client
+with only the final request URL temporarily redirected to tag (canonical
+service audience unchanged): 1.039 seconds identity exchange + invocation,
+745 ms server, both exact response-shape validators passed, all 5 checks
+passed. The Bunny IPv6 answer rotated between calls; this US witness is not
+Philippine geographic eligibility nor local source quorum. No Globalping tests
+needed for this native witness qualification. Temporary Python files removed;
+test tag removed, incumbent remained 100% and fresh old-schema test passed
+(534 ms). New revision retained untagged with no traffic. Do NOT change traffic
+to latest without a supervised compatible consumer/witness cutover. No new
+billing tier, min instances or paid build; free allowance usage is aggregated
+and account-wide charges were not independently audited.
+
+Draft only: warm_scheduler.Scheduler fixes a 60-second monotonic cadence,
+skips backlog bursts, invokes the same serialized/authenticated runtime and
+prioritizes issue changes before ordinary or managed routines. Managed normal
+has a conservative prequalified-plan seam and a joined, epoch-reserved exact
+Cloudflare/deSEC commit adapter; checks complete current controls, snapshots,
+managed comments and START state, preserves ordinary/protected/unknown values
+and rejects arbitrary metadata mutation. Original routine_atomic planner and
+emergency deSEC-only/metadata repair/state persistence are NOT ported into
+this seam. A real eligible proposal adapter and full unchanged-cycle cost
+qualification remain required; fixture candidates are not live eligibility.
+Captured exact durable switch completion epoch, target digests, verified stages
+and full issue vector before releasing runtime lock. Existing receipt format and
+publication watcher reused: ordinary API-only, managed signed Hazel/Nick
+foreground and NS1/NS2 background with separate elapsed reporting. Capturing
+a work item is not a durable outbox or delivery; durable enqueue, event/current
+target rechecks, retry/notification/monthly/heartbeat integration and actual
+service timer remain unqualified. No production workflow, writer, issue,
+DNS, provider credential, WWW VM or schedule changes. Do not merge PR #45 yet.

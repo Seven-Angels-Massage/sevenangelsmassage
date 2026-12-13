@@ -13,6 +13,7 @@ from time import monotonic
 import controller as dns
 import warm_admission
 import warm_shadow
+import warm_reporting
 
 
 @dataclass(frozen=True)
@@ -21,16 +22,18 @@ class Outcome:
     issue: int | None = None
     mode: str | None = None
     elapsed: float = 0.0
+    report: warm_reporting.Work | None = None
 
 
 class Runtime:
     def __init__(self, *, actor, rpc, read_states, reserved, discover_managed,
-                 managed_history, clock=monotonic):
+                 managed_history, managed_plan=None, clock=monotonic):
         if actor not in ("actions", "northflank"):
             raise dns.ControllerError("Unknown writer identity")
         self.actor, self.rpc, self.read_states = actor, rpc, read_states
         self.reserved, self.discover_managed = reserved, discover_managed
         self.managed_history, self.clock = managed_history, clock
+        self.managed_plan = managed_plan
         self._lock = Lock()
 
     def wake(self, secret, headers, body, received):
@@ -64,10 +67,28 @@ class Runtime:
             self.rpc({"op":"observe","control":control})
             pending = [number for number in states if control[str(number)] != status["applied"][str(number)]]
             if not pending:
-                if scheduled and control["32"]["mode"] == "START":
+                if not scheduled:
+                    return result("idle")
+                ordinary_complete = False
+                if control["32"]["mode"] == "START":
                     _, complete = self.reserved.ordinary_normal()
-                    return result("ordinary-verified" if complete else "held-unsettled", 32)
-                return result("idle")
+                    if not complete:
+                        return result("held-unsettled", 32)
+                    ordinary_complete = True
+                if self.managed_plan is not None:
+                    # The read-only qualified planner owns eligibility and the
+                    # normal no-change checkpoint. Do not call START discovery.
+                    current = warm_admission.validated_vector(self.read_states())
+                    self.rpc({"op":"observe","control":current})
+                    if current != control:
+                        return result("superseded")
+                    proposal = self.managed_plan(control)
+                    if proposal is not None:
+                        before, initial, plan = proposal
+                        _, complete = self.reserved.managed_normal(
+                            before, initial, plan, expected_control=control)
+                        return result("routine-verified" if complete else "held-unsettled")
+                return result("ordinary-verified", 32) if ordinary_complete else result("idle")
             # STOPs never invoke expensive managed DNS/HTTPS discovery and
             # always go first even if a START was the webhook wake-up.
             number = min(pending, key=lambda n: (control[str(n)]["mode"] != "STOP",
@@ -87,7 +108,17 @@ class Runtime:
             # Reserved.switch performs independent state/source checks and
             # one-shot admitted provider stages; ambiguous writes hold.
             _, complete = self.reserved.switch(number, states[number], desired=desired, history=history)
-            return result("api-verified" if complete else "held-unsettled", number, mode)
+            if not complete:
+                return result("held-unsettled", number, mode)
+            # Extract the exact epoch receipt before releasing this runtime's
+            # lock; a later operation must not cause a stale "last" report.
+            # The caller still needs an independently durable outbox.
+            try:
+                work = warm_reporting.capture(self.rpc({"op":"status"}), prior_epoch=status["epoch"],
+                                              control=control, number=number, state=states[number])
+            except (dns.ControllerError, KeyError, TypeError, ValueError, OSError):
+                return result("api-verified-report-held", number, mode)
+            return Outcome("api-verified", number, mode, self.clock()-began, work)
         except (dns.ControllerError, KeyError, TypeError, ValueError, OSError):
             return Outcome("held", elapsed=self.clock()-began)
         finally:

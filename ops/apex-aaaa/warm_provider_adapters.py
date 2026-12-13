@@ -229,6 +229,64 @@ class Reserved:
                         journal={"retired": plan.retired_ordinary}, actions=actions,
                         source_ok=lambda rows: rows == before, groups=[("recovery", "desec")])
 
+    def managed_normal(self, before, initial, plan, *, expected_control):
+        """Commit an exact routine proposal from a separately qualified planner.
+
+        This deliberately restrictive bridge is not a discovery or eligibility
+        planner. Emergency deSEC-only withdrawal, metadata repair, unknown
+        ownership and historical-only deletions remain outside this bridge.
+        Never call it with START discovery treated as a routine decision.
+        """
+        status, control = self.rpc({"op": "status"}), self.read_controls()
+        require(status["applied"] == control == expected_control and
+                status["active"] is None, "Routine superseded or held")
+        require(self.providers.source() == before and self.providers.bulk.snapshot_pair() == initial,
+                "Routine snapshots changed")
+        require(set(initial) == set(apex_switch.VALIDATE) and
+                set(plan.desec_targets) == set(apex_switch.VALIDATE), "Both routine families required")
+        live, target = live_view(before), plan.cloudflare_target
+
+        def managed_active(row):
+            return any(control[str(n)]["mode"] == "START" and
+                       row.get("type") in labels and row.get("comment") == labels[row["type"]]
+                       for n, labels in apex_switch.MANAGED.items())
+
+        removed, added = set(live) - set(target), set(target) - set(live)
+        require(ordinary.NETLIFY_ADDRESS in target and initial["A"] is not None and
+                ordinary.NETLIFY_ADDRESS in initial["A"].records and
+                ordinary.NETLIFY_ADDRESS in plan.desec_targets["A"],
+                "Protected routine record missing")
+        expected_batch = {"deletes": [{"id": before[ip][0]} for ip in sorted(removed)],
+                          "posts": [target[ip] for ip in sorted(added)]}
+        require({k:v for k,v in plan.cloudflare_batch.items() if v} ==
+                {k:v for k,v in expected_batch.items() if v}, "Unexpected routine batch")
+        require(all(live[ip] == target[ip] for ip in live.keys() & target.keys()) and
+                all(managed_active(live[ip]) for ip in removed) and
+                all(managed_active(target[ip]) and ordinary.record(target[ip]) == target[ip]
+                    and target[ip]["content"] == ip for ip in added),
+                "Routine proposal modifies non-managed, paused or existing metadata")
+        for kind, validate in apex_switch.VALIDATE.items():
+            previous = set(initial[kind].records if initial[kind] else ())
+            wanted = set(plan.desec_targets[kind])
+            require(tuple(plan.desec_targets[kind]) == validate(sorted(wanted)),
+                    "Routine target is not normalized")
+            validate(sorted(ip for ip, row in target.items() if row["type"] == kind))
+            eligible = {ip for ip, row in target.items() if row["type"] == kind and managed_active(row)}
+            retired = {ip for ip in removed if live[ip]["type"] == kind}
+            require(previous - wanted <= retired and wanted - previous <= eligible,
+                    "Routine proposal touches unknown or non-managed deSEC records")
+        targets = {"cloudflare": target, "desec": pair_target(plan.desec_targets)}
+        actions = {
+            "cloudflare": lambda guard: self.providers.cloudflare(before, plan, guard),
+            "desec": lambda guard: self.providers.mirror(initial, plan.desec_targets, guard),
+        }
+        return self.run(status=status, control=control, kind="routine", issue=None, mode=None,
+                        before=before, initial=initial, targets=targets, next_checkpoint=None,
+                        journal={"batch": plan.cloudflare_batch}, actions=actions,
+                        source_ok=lambda rows: rows == before or live_view(rows) == target,
+                        groups=[("cloudflare",), ("desec",)],
+                        final_source_ok=lambda rows: live_view(rows) == target)
+
     def switch(self, number, state, *, desired=None, history=()):
         """Caller must qualify managed START discovery/witness before entry."""
         status, control = self.rpc({"op": "status"}), self.read_controls()
