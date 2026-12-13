@@ -66,7 +66,8 @@ def alive(pid):
     try:
         stat = Path(f"/proc/{pid}/stat").read_text().split(") ", 1)[1]
         return stat.split()[0] != "Z"
-    except FileNotFoundError:
+    except (FileNotFoundError, ProcessLookupError):
+        # Linux procfs may race process exit between open and read.
         return False
 
 

@@ -1383,3 +1383,45 @@ external Globalping call, or provider grant is involved. Checkpoint/report/
 outbox restart, all six switch scenarios, ordinary fan-outs and signed
 loopback webhook admission are separately exercised. No production deployment
 or comparison is authorized by these tests.
+
+Remote setup requirement: install the locked dependencies into a disposable
+virtual environment (or the prebuilt image's installed site-packages), and
+launch the parent using that interpreter. Do not rely on a parent-only
+PYTHONPATH: the probe supervisor intentionally strips it from its children.
+The first remote run demonstrated this failure closed: both ordinary fan-out
+scenarios passed, ordinary STOP/START and Cloudflare STOP were API-verified
+against synthetic sinks, but managed START/routine/heartbeat held when the
+child could not import dnspython. Do not relax the child environment allowlist.
+The corrected setup verifies imports under env -i using the same interpreter
+and hash-verified dependencies before opening the temporary test route.
+
+Actual remote retry (existing Northflank Free pod, 0.1 vCPU / 256 MB;
+exact draft fixture commit 56cce77bf1911127cb8dac1d849b994b81246f34):
+all 5 integrated scenarios passed in 139.965 s. Six simulated operations
+through the actual Runtime and remote Durable Object, with mock provider
+sinks and mock discovery: ordinary STOP 2.255 s / START 2.129 s; CF STOP
+1.588 s / START 4.457 s; Bunny STOP 1.555 s / START 4.737 s (16.721 s
+combined). Signed **loopback** ordinary webhook STOP 2.045 s / START
+3.133 s. Actual remote DO restart preserved checkpoint and outbox; 60.057 s
+resident idle without duplicate writes; both ordinary fan-outs, reporting,
+held uncertain delivery, standby denial, and budget admission passed.
+714 authenticated transport calls across five distinct cases, max 299 in
+one case, median range 53.37–70.30 ms and p95 102.07–148.43 ms. Sampled
+total pod memory peak 203,780,096 bytes (79.6% of reported 256 MB), parent
+RSS 75,988 KiB, CPU usage delta 5.290271 s, no OOM; CPU throttling
+observed. This is a bounded diagnostic, not a sustained capacity proof.
+No production provider APIs, actual Globalping measurements, live alerts,
+or authoritative DNS publication tests were executed; real webhook delivery
+and end-to-end live comparison are still gates.
+
+The temporary files were removed (independent shell confirmed), original
+receiver HTTP 204. Both trial runs restored worker version
+976e82b1-0e50-44a9-9acc-45947b8bdf20 at 100%, workers.dev and previews
+disabled, current secret list empty, no plan upgrade. Historical immutable
+fixture versions and run-isolated synthetic DO records remain private; all
+test credentials are removed from the active deployment and time-limited.
+Production GitHub Actions remains sole writer; PR #45 remains draft.
+A Linux procfs race in the test-only process-aliveness helper was corrected:
+ESRCH (ProcessLookupError) during read means the child already exited,
+equivalent to FileNotFoundError. Full rerun 682 apex Python, 21 DNSSEC
+Python and 75 JS all passed. No production probe security filter changed.
