@@ -1,0 +1,92 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {initialState,transition} from './state.mjs';
+import {claimDispatch,finishDispatch,writerAllowed} from './broker_dispatch.mjs';
+const h=x=>x.repeat(64);
+const cp={digest:h('a'),records:['192.0.2.10']};
+const control=Object.fromEntries(['4','25','32'].map(k=>[k,{mode:'START',revision:'2000-01-01T00:00:00Z'}]));
+const down={...control,'32':{mode:'STOP',revision:'2000-01-02T00:00:00Z'}};
+const activate=(s,owner,c=control)=>transition(s,'operator',{op:'activate',epoch:s.epoch,owner,control:c,ordinaryCheckpoint:cp,evidence:h('f')}).state;
+function reserve(actor='actions',mode='STOP'){
+  const s=activate(initialState(),actor,mode==='STOP'?control:down);
+  const c=mode==='STOP'?down:{...control,'32':{mode:'START',revision:'2000-01-03T00:00:00Z'}};
+  const observed=transition(s,actor,{op:'observe',control:c}).state;
+  return transition(observed,actor,{op:'reserve',epoch:s.epoch,kind:'switch',issue:'32',mode,control:c,
+    previousOrdinaryCheckpoint:cp.digest,plan:{source:h('1'),targets:{cloudflare:h('2'),desec:h('3'),recovery:h('4')},
+    ordinaryCheckpoint:cp,journal:{before:{},initial:{A:null,AAAA:null},targets:{cloudflare:{},desec:{},recovery:{}},detail:{}}}}).state;
+}
+const cmd=(s,stage)=>({op:'dispatch',epoch:s.epoch,stage,source:s.active.plan.source});
+const verified=(s,stage)=>({state:structuredClone(s),stage,target:s.active.plan.targets[stage]});
+const claim=(s,stage,actor=s.owner)=>claimDispatch(s,actor,cmd(s,stage),verified(s,stage));
+const good=c=>({terminal:true,disposition:'committed',readback:c.target});
+const finish=(c,e=good(c.dispatch))=>finishDispatch(c.state,c.dispatch,e);
+
+test('writer cannot directly admit, guard or manufacture receipt',()=>{
+  for(const op of ['begin-stage','guard','receipt','dispatch','freeze','activate','recover-to-frozen','finish'])
+    assert.equal(writerAllowed({op}),false);
+  for(const op of ['status','observe','reserve','complete','cancel-unstarted'])assert.equal(writerAllowed({op}),true);
+});
+test('wrong owner, stage, epoch, source, stale independent snapshot and target rejected',()=>{
+  const s=reserve(),c=cmd(s,'recovery'),v=verified(s,'recovery');
+  assert.equal(claimDispatch(s,'northflank',c,v).accepted,false);
+  for(const bad of [{...c,epoch:s.epoch-1},{...c,source:h('0')},{...c,url:'https://example.invalid'},
+      {...c,stage:'www'}])assert.equal(claimDispatch(s,'actions',bad,v).accepted,false);
+  for(const bad of [{...v,target:h('0')},{...v,stage:'desec'},{...v,state:{...s,epoch:s.epoch-1}}])
+    assert.equal(claimDispatch(s,'actions',c,bad).accepted,false);
+  const without=structuredClone(s);delete without.active.plan.journal;
+  assert.equal(claim(without,'recovery').accepted,false);
+  assert.equal(claim(s,'recovery').accepted,true);
+});
+test('STOP recovery first; parallel provider claims are independent but one-shot',()=>{
+  const s=reserve();
+  assert.equal(claim(s,'cloudflare').accepted,false);
+  assert.equal(claim(s,'desec').accepted,false);
+  const r=claim(s,'recovery');assert.equal(r.accepted,true);
+  const saved=finish(r);assert.equal(saved.status,'verified');
+  const cf=claim(saved.state,'cloudflare');assert.equal(cf.accepted,true);
+  const ds=claim(cf.state,'desec');assert.equal(ds.accepted,true);
+  assert.equal(claim(ds.state,'cloudflare').accepted,false);
+  const c=finishDispatch(ds.state,cf.dispatch,good(cf.dispatch));
+  const d=finishDispatch(c.state,ds.dispatch,good(ds.dispatch));
+  assert.equal(d.status,'verified');
+  assert.equal(transition(d.state,'actions',{op:'complete',epoch:s.epoch,source:h('1')}).state.active,null);
+});
+test('START writes before saved inventory activation',()=>{
+  const s=reserve('northflank','START');
+  assert.equal(claim(s,'recovery').accepted,false);
+  const a=finish(claim(s,'cloudflare')),b=finish(claim(a.state,'desec'));
+  assert.equal(claim(b.state,'recovery').accepted,true);
+});
+test('restart or lost claim response does not grant replay, cancellation, freeze or standby takeover',()=>{
+  const r=claim(reserve(),'recovery'),restored=JSON.parse(JSON.stringify(r.state));
+  assert.equal(claim(restored,'recovery').accepted,false);
+  assert.equal(claim(restored,'recovery','northflank').accepted,false);
+  for(const c of [{op:'cancel-unstarted',epoch:restored.epoch},{op:'complete',epoch:restored.epoch,source:h('1')}])
+    assert.throws(()=>transition(restored,'actions',c));
+  assert.throws(()=>transition(restored,'operator',{op:'freeze',epoch:restored.epoch,evidence:h('f')}));
+});
+test('matching readback alone, rejection, wrong target, and uncertain receipt never clear claim',()=>{
+  for(const evidence of [{terminal:false,disposition:'committed',readback:h('4')},
+    {terminal:true,disposition:'unknown',readback:h('4')},
+    {terminal:true,disposition:'rejected',readback:h('4')},
+    {terminal:true,disposition:'committed',readback:h('5')}]) {
+    const a=claim(reserve(),'recovery'),b=finish(a,evidence);
+    assert.equal(b.status,'uncertain');assert.equal(claim(b.state,'recovery').accepted,false);
+    assert.equal(finishDispatch(b.state,a.dispatch,good(a.dispatch)).accepted,false);
+  }
+});
+test('superseding STOP/START prevents further stages and stale completion but records terminal receipt',()=>{
+  const r=claim(reserve(),'recovery');
+  const newer={...down,'32':{mode:'START',revision:'2000-01-03T00:00:00Z'}};
+  const changed=transition(r.state,'actions',{op:'observe',control:newer}).state;
+  const after=finishDispatch(changed,r.dispatch,good(r.dispatch));
+  assert.equal(after.status,'verified');assert.equal(claim(after.state,'cloudflare').accepted,false);
+  assert.throws(()=>transition(after.state,'actions',{op:'complete',epoch:after.state.epoch,source:h('1')}));
+});
+test('same claim cannot settle twice or alter new owner after supervised recovery',()=>{
+  const r=claim(reserve(),'recovery');
+  const frozen=transition(r.state,'operator',{op:'recover-to-frozen',epoch:r.state.epoch,evidence:h('f')}).state;
+  const next=activate(frozen,'northflank',down);
+  assert.equal(finishDispatch(next,r.dispatch,good(r.dispatch)).accepted,false);
+  const f=finish(r);assert.equal(finishDispatch(f.state,r.dispatch,good(r.dispatch)).accepted,false);
+});

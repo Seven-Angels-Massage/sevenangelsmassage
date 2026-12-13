@@ -1211,3 +1211,70 @@ incumbent Globalping foreground and mandated broader regional checks
 until equivalent foreground eligibility is independently proven. A
 Cloud Run IPv6 witness outside the Philippines cannot prove actual
 Philippine ISP reachability.
+
+### Exclusive broker boundary — offline shadow qualification (2026-12-13)
+
+Current main `4777d3fb0591de470d28fbe2f73b85d86f3c671f` still has
+legacy issue/scheduled controller, switch and publication jobs in
+`.github/workflows/apex-aaaa.yml`. Switch has per-job Contents write and
+direct Cloudflare plus individual and bulk deSEC credential references.
+The warm entrypoint likewise constructs direct provider clients. Admission
+is therefore cooperative, not independent enforcement; never enable two
+credentialed controllers simultaneously. DNSSEC monitor is a different
+read-only watchdog and shares the Google Chat sender with the apex jobs.
+Monthly reporting is a distinct workflow; do not disable the DNSSEC or WWW
+controller or blindly rotate shared credentials.
+
+Cloudflare's documented zone DNS Write scope is broader than individual
+records; GitHub Contents write is repo permission rather than path-only;
+deSEC supports explicit apex A/AAAA policies without token-management
+permission. See links in the earlier operator gate section. Cloudflare
+user API-token metadata listing returned 403 from the current connected
+OAuth session; actual grant inventory not verified. No permission expansion
+was attempted. No claim of positive production drain/terminal settlement.
+
+Proposed private broker boundary: only broker custody of apex automation
+write credentials; controllers hold distinct signed admission identities
+and read-only access. The broker must independently validate the current
+issue vector, source, plan ownership and managed eligibility, construct the
+fixed provider request, and persist the in-flight stage in the same durable
+transaction as the reservation BEFORE dispatch. No controller-reported
+receipt, general HTTP proxy, reissuance on timeout, or automatic takeover.
+Existing direct begin-stage/guard/receipt route MUST be disabled in this
+mode, not left as a bypass. Keep the existing independent operator gate,
+including all sinks' positive settlement and old-grant denial, for actual
+handoff or uncertain recovery.
+
+New unimported `broker_dispatch.mjs` and `broker_scope_shadow.py`:
+- Candidate transaction functions claim each stage once for exact current
+  owner/epoch/source and independently checked snapshot/target; maintain
+  ordinary STOP save-first/START finalize-last dependencies; reject stale
+  writer requests and replay across persisted-state restart. Private broker
+  callback requires positive terminal committed/no-op AND exact matching
+  readback; unknown/rejected/mismatch stays uncertain. A superseding control
+  vector permits receipt of already accepted work but blocks next stages.
+- Offline scope compiler derives Cloudflare batch from fresh normalized
+  apex listing matching reserved source digest (never arbitrary client
+  record IDs); protects permanent Netlify address/metadata and existing
+  metadata; checks Free plan 200-change batch limit. deSEC fixed apex bulk
+  endpoint/only A and AAAA, exact baseline, target normalization/TTL and
+  protected A. GitHub fixed repository contents path and dedicated state
+  branch, normalized ordinary inventory, prior digest, blob CAS and when
+  known exact expected revision. No caller-specified URL, headers, token,
+  branch or raw request body. No-op returns no request.
+- Seven Python scope tests and eight JS dispatch test groups passed.
+  Synthetic interleaving/restart tests are not real cross-provider fencing
+  or production capacity/latency. No actual broker endpoint, runtime
+  integration, separate signer, credential custody, provider terminal proof,
+  real drain, or free-tier broker consumption measured. The compiler is
+  scope enforcement, not independently qualified DNS-plan eligibility.
+  The proposed boundary adds a common control-plane dependency; existing
+  published DNS remains served if broker unavailable, but both writers must
+  hold rather than bypass it. Evaluate availability and free-tier cost before
+  any deployment. Integration needs real atomic persistence with authenticated
+  writer/privileged broker identity and independent scope/plan verification;
+  then isolated fake-sink tests including killed/delayed/ambiguous requests,
+  manual DNS change races and dual writer competition. Inventory real grant
+  metadata read-only with approved access; separately authorize actual
+  legacy drain, exclusive credential migration and rollback. No production
+  change, routes, alerts, issue toggles, provider secrets or billing changes.
