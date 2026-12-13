@@ -267,3 +267,62 @@ or a live performance benchmark. Existing GitHub Actions remains the sole
 production writer. Northflank may become primary only after equivalent
 qualified managed IPv6 verification and matched performance/safety tests;
 GitHub Actions remains secondary, never simultaneously authorized to write.
+
+### Keyless Northflank witness identity — live trust, draft integration
+
+The isolated Free shadow workload was deliberately enrolled in Generic OIDC
+with only its exact project/tag/service selector. The separately approved
+Google trust is `sam-apex-northflank/northflank-shadow`, issuer
+`https://api.northflank.com`, fixed subject `oidc:oidc:6b1d54a6ce24b66ebfcde15c`,
+exact provider audience, and a dedicated `sam-apex-nf-witness-invoker` account.
+Its sole newly granted account permission is `iam.serviceAccounts.getOpenIdToken`;
+Cloud Run Invoker is scoped to the existing private witness, not the project.
+Neither existing GitHub identity was changed; no service account keys or
+DNS credentials were created. The workload's platform-managed token lasts
+600 seconds. The selector is administered by Northflank, not an immutable
+pod identifier. The Google STS validates the signed assertion and condition.
+
+Actual shadow-pod qualification before this code integration: anonymous
+`/probe` returned 403; the first authenticated STS exchange returned 200,
+then IAM ID-token mint initially returned 403. After exact policy readback
+and retry (no permission expansion), three complete exchange/mint/probe
+samples passed in 1.220/0.619/0.669 seconds (mean 0.836s), with evidence for
+both Cloudflare IPv6 candidates and one Bunny IPv6 candidate. The evidence
+was checked against the witness's own discovery inventory, not the local
+controller's independent candidate set. These are witness-only timings.
+
+The draft transport now supports explicit `APEX_IPV6_WITNESS_ENABLED=true`
+plus `APEX_IPV6_WITNESS_RUNTIME=northflank-shadow` and the platform-mounted
+`OIDC_TOKEN_FILE`. The existing GitHub path remains the default when no
+runtime selector is set. Mixed explicit identities and unknown selectors
+are denied. The bounded regular-file read follows normal projected token
+rotation but rejects malformed/expired/wrong-issuer/audience/subject tokens,
+excessive lifetimes and unexpected algorithms before network transmission.
+These local claim checks are not signature verification. Each event obtains
+fresh evidence using fixed STS, ID-token and witness endpoints, no redirects,
+no response or credential cache and no fallback to a different identity.
+Existing 8s request budget, 5s receipt freshness and exact-set evidence checks
+remain. This does not add a server-side cryptographic replay challenge.
+
+The subprocess forwarding path carries identity configuration only for
+Cloudflare AAAA discovery and managed #4/#25 START candidates. Ordinary
+#32 START/STOP/normal sync, all STOPs, A discovery and Bunny routine receive
+no new checks. Existing Cloudflare AAAA changed-candidate routine behavior
+is preserved; Bunny START witness evidence is advisory and cannot replace
+its Manila-sensitive discovery or HTTPS validation. Direct local curl
+failures cannot be overridden. The existing managed child admission gate,
+production workflow, writer credentials and shadow deployment are unchanged.
+
+Six new regression tests cover profile/mixed-context denial, exact fixed
+transport and rotated assertion reads, missing/expired/malformed claims,
+auth failures with no retry/credential logging, stale/cross-event cache
+isolation and exact-set/direct-failure boundaries, and eligible child env
+forwarding. Local qualification: 569 apex + 21 DNSSEC Python + 25 JS tests
+passed (615 total), including the six adapter switch fixtures. The earlier
+live keyless test did not execute these exact newly integrated files. A
+fresh shadow-only run of the integrated code and local independent candidate
+comparison remains required; the browser connection was unavailable for
+that step. No production writer transfer, permission changes, issue toggles,
+DNS writes or PR merge. Next integrate authenticated private admission,
+positive previous-writer drain/provider fencing and independent settlement,
+then compare supervised real event-to-API and signed-authority timings.
