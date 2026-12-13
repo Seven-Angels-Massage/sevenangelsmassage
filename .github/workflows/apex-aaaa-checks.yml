@@ -96,12 +96,16 @@ jobs:
     name: Build and qualify isolated warm image (no publish)
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 25
     permissions:
       contents: read
+    outputs:
+      release: ${{ steps.resident_release.outputs.release }}
+      image_id: ${{ steps.resident_release.outputs.image_id }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
+          ref: ${{ github.event.pull_request.head.sha }}
           persist-credentials: false
           sparse-checkout: ops/apex-aaaa
       - name: Build immutable inputs
@@ -129,7 +133,7 @@ jobs:
             --entrypoint python sam-apex-warm-ci -u /qualification.py
           docker image inspect --format 'Qualified local image ID {{.Id}}; bytes {{.Size}}' sam-apex-warm-ci
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4, previously qualified
         with:
           node-version: "24.24.0"
       - name: Qualify packaged broker assembly against synthetic providers and durable SQL
@@ -164,6 +168,119 @@ jobs:
             --tmpfs /tmp:rw,noexec,nosuid,size=8m \
             -v "$PWD/ops/apex-aaaa/test_warm_probe.py:/qualification-probe.py:ro" \
             --entrypoint python sam-apex-warm-ci -u /qualification-probe.py -v
+
+
+      - name: Build distinct resident synthetic image from qualified warm base
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(node --version)" = v24.24.0
+          ctx="$(mktemp -d)"
+          trap 'rm -rf "$ctx"' EXIT
+          mkdir "$ctx/apex-coordinator"
+          install -m 0555 "$(command -v node)" "$ctx/node"
+          cp "$(dirname "$(command -v node)")/../LICENSE" "$ctx/node-LICENSE"
+          for f in resident_shadow.py broker_integration_shadow.py broker_scope_shadow.py broker_service_shadow.py test_broker_service_shadow.py test_broker_integration_shadow.py test_apex_switch.py; do
+            cp "ops/apex-aaaa/$f" "$ctx/"
+          done
+          for f in broker_service_sqlite_fixture broker_network_core state writer_admission broker_dispatch operator_handoff report_store notification_store routine_store; do
+            cp "ops/apex-aaaa/apex-coordinator/$f.mjs" "$ctx/apex-coordinator/"
+          done
+          docker build --platform linux/amd64 -f ops/apex-aaaa/Dockerfile.resident-shadow \
+            --label "org.opencontainers.image.revision=$(git rev-parse HEAD)" -t sam-apex-resident-ci "$ctx"
+          test "$(docker image inspect --format '{{.Config.User}}' sam-apex-resident-ci)" = '10001:10001'
+          test "$(docker image inspect --format '{{json .Config.Entrypoint}}' sam-apex-resident-ci)" = '["python","-u","/fixture/resident_shadow.py"]'
+
+      - name: Qualify actual resident shadow image including fresh process restart
+        shell: bash
+        run: |
+          set -euo pipefail
+          for duration in 65 5; do
+            docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
+              --cpus .1 --memory 256000000 --memory-swap 256000000 --pids-limit 64 \
+              --tmpfs /tmp:rw,noexec,nosuid,size=32m \
+              sam-apex-resident-ci --qualify-seconds "$duration" | tee "resident-$duration.log"
+            test "$(grep -c '^BROKER_RUNTIME ' "resident-$duration.log")" = 6
+            grep -q '^RESIDENT_SHADOW_READY .*synthetic-only all-stopped$' "resident-$duration.log"
+            grep -q "^RESIDENT_SHADOW_QUALIFIED $duration$" "resident-$duration.log"
+            grep -q 'oom_kill 0' "resident-$duration.log"
+          done
+
+      - name: Stage one explicitly authorized immutable image for release
+        id: resident_release
+        if: >-
+          github.repository == 'Seven-Angels-Massage/sevenangelsmassage' &&
+          github.event.pull_request.number == 45 &&
+          github.event.pull_request.head.repo.full_name == github.repository &&
+          github.event.pull_request.head.ref == 'dns/northflank-warm-preflight'
+        shell: bash
+        run: |
+          set -euo pipefail
+          # One exact approved draft-head commit subject; subsequent commits
+          # do not automatically authorize any image push.
+          if [[ "$(git log -1 --format=%s)" != 'Qualify and release one synthetic resident shadow (approved 2026-12-14)' ]]; then
+            echo "release=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          image_id="$(docker image inspect --format '{{.Id}}' sam-apex-resident-ci)"
+          mkdir -p resident-artifact
+          docker save sam-apex-resident-ci | gzip -1 > resident-artifact/image.tar.gz
+          (cd resident-artifact; sha256sum image.tar.gz > image.sha256)
+          echo "release=true" >> "$GITHUB_OUTPUT"
+          echo "image_id=$image_id" >> "$GITHUB_OUTPUT"
+
+      - name: Upload only the successfully qualified synthetic image
+        if: steps.resident_release.outputs.release == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: resident-shadow-qualified
+          path: resident-artifact/
+          retention-days: 1
+          if-no-files-found: error
+
+  publish-resident-shadow:
+    name: Publish one qualified credential-free synthetic image
+    needs: [checks, apex-coordinator, warm-image, apex-a-helper]
+    if: >-
+      github.event_name == 'pull_request' &&
+      github.repository == 'Seven-Angels-Massage/sevenangelsmassage' &&
+      github.event.pull_request.number == 45 &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.head.ref == 'dns/northflank-warm-preflight' &&
+      needs.warm-image.outputs.release == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 6
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
+        with:
+          name: resident-shadow-qualified
+          path: resident-artifact
+      - name: Verify and load the exact qualified image
+        env:
+          EXPECTED_IMAGE_ID: ${{ needs.warm-image.outputs.image_id }}
+          EXPECTED_REVISION: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          (cd resident-artifact; sha256sum -c image.sha256)
+          docker load --input resident-artifact/image.tar.gz
+          test "$(docker image inspect --format '{{.Id}}' sam-apex-resident-ci)" = "$EXPECTED_IMAGE_ID"
+          test "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' sam-apex-resident-ci)" = "$EXPECTED_REVISION"
+          test "$(docker image inspect --format '{{json .Config.Entrypoint}}' sam-apex-resident-ci)" = '["python","-u","/fixture/resident_shadow.py"]'
+      - name: Publish synthetic image only, tagged with approved source SHA
+        env:
+          GHCR_TOKEN: ${{ github.token }}
+          EXPECTED_REVISION: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          image="ghcr.io/seven-angels-massage/sam-apex-resident-shadow:sha-$EXPECTED_REVISION"
+          trap 'docker logout ghcr.io >/dev/null 2>&1 || true' EXIT
+          printf '%s' "$GHCR_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          docker tag sam-apex-resident-ci "$image"
+          docker push "$image"
+          docker image inspect --format 'QUALIFIED_RESIDENT_DIGEST {{join .RepoDigests " "}}' "$image"
 
 
   apex-a-helper:

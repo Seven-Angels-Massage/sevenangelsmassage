@@ -1,0 +1,15 @@
+# Separate synthetic-only image. Build from the tested local immutable warm image.
+# Context is constructed by CI from an explicit allowlist (no credentials or git).
+FROM sam-apex-warm-ci
+LABEL org.opencontainers.image.title="SAM Apex resident synthetic shadow" \
+      org.opencontainers.image.description="Offline synthetic qualification only; no real provider credentials or enrollment" \
+      org.opencontainers.image.source="https://github.com/Seven-Angels-Massage/sevenangelsmassage"
+COPY --chmod=0555 node /usr/local/bin/node
+COPY node-LICENSE /usr/local/share/licenses/node/LICENSE
+COPY resident_shadow.py broker_integration_shadow.py broker_scope_shadow.py broker_service_shadow.py \
+     test_broker_service_shadow.py test_broker_integration_shadow.py test_apex_switch.py /fixture/
+COPY apex-coordinator/ /fixture/apex-coordinator/
+USER 10001:10001
+WORKDIR /fixture
+ENTRYPOINT ["python","-u","/fixture/resident_shadow.py"]
+CMD []
