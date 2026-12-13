@@ -4,6 +4,7 @@
 import { initialState, transition } from './state.mjs';
 
 export const PATH = '/v1/apex-writer';
+export const BROKER_PATH = '/v1/apex-broker-shadow';
 export const MAX_BODY = 64 * 1024;
 const MAX_AGE = 30000, FUTURE = 5000, MAX_NONCES = 512;
 const HEX = /^[a-f0-9]{64}$/;
@@ -35,9 +36,9 @@ const encoder = new TextEncoder();
 const validTime = (stamp,now) => Number.isSafeInteger(stamp) && Number.isSafeInteger(now) && stamp <= now+FUTURE && stamp >= now-MAX_AGE;
 const hex = bytes => Array.from(new Uint8Array(bytes), n=>n.toString(16).padStart(2,'0')).join('');
 const unhex = s => Uint8Array.from(s.match(/../g),x=>parseInt(x,16));
-export const canonical = (actor,stamp,nonce,bodyHash)=>`sam-apex-writer-v1\nPOST\n${PATH}\n${actor}\n${stamp}\n${nonce}\n${bodyHash}`;
+export const canonical = (actor,stamp,nonce,bodyHash,path=PATH)=>`sam-apex-writer-v1\nPOST\n${path}\n${actor}\n${stamp}\n${nonce}\n${bodyHash}`;
 
-export async function verify(envelope, env, now=Date.now()) {
+export async function verify(envelope, env, now=Date.now(), brokerMode=false) {
   // Secret configuration supplies actor identity; neither request body nor an
   // externally provided operator role can select the privileged transition.
   if(!envelope || typeof envelope!=='object')return null;
@@ -51,13 +52,13 @@ export async function verify(envelope, env, now=Date.now()) {
   if(bytes.byteLength>MAX_BODY)return null;
   const key=await crypto.subtle.importKey('raw',unhex(env[ROLES[actor]]),{name:'HMAC',hash:'SHA-256'},false,['verify']);
   const digest=hex(await crypto.subtle.digest('SHA-256',bytes));
-  if(!await crypto.subtle.verify('HMAC',key,unhex(signature),encoder.encode(canonical(actor,stamp,nonce,digest))))return null;
+  if(!await crypto.subtle.verify('HMAC',key,unhex(signature),encoder.encode(canonical(actor,stamp,nonce,digest,brokerMode?BROKER_PATH:PATH))))return null;
   let command;
   try{command=JSON.parse(body);}catch{return null;}
-  if(!command||typeof command!=='object'||Array.isArray(command)||
-     typeof command.op!=='string'||!Object.hasOwn(FIELDS,command.op)||
-     Object.keys(command).length!==FIELDS[command.op].length||
-     !FIELDS[command.op].every(k=>Object.hasOwn(command,k)))return null;
+  if(!command||typeof command!=='object'||Array.isArray(command)||typeof command.op!=='string')return null;
+  const fields=brokerMode&&command.op==='dispatch'?['op','epoch','stage','source']:
+    Object.hasOwn(FIELDS,command.op)?FIELDS[command.op]:null;
+  if(!fields||Object.keys(command).length!==fields.length||!fields.every(k=>Object.hasOwn(command,k)))return null;
   // Real plans must carry the exact bounded recovery journal; isolated
   // hash-only fixture commands cannot be submitted to this candidate route.
   if(command.op==='reserve' && !Object.hasOwn(command.plan??{},'journal'))return null;

@@ -1278,3 +1278,61 @@ New unimported `broker_dispatch.mjs` and `broker_scope_shadow.py`:
   metadata read-only with approved access; separately authorize actual
   legacy drain, exclusive credential migration and rollback. No production
   change, routes, alerts, issue toggles, provider secrets or billing changes.
+
+### Integrated private-broker qualification (offline, 2026-12-13)
+
+The shadow-only `broker_integration_shadow.py` now connects the existing
+exact switch/ordinary-normal planner, independent fresh reads, scoped
+request compiler and authenticated writer command to the atomic
+`broker_sqlite_fixture.mjs` claim/receipt transaction. No public HTTP
+listener, Worker deployment, production adapter, or provider credential
+is involved. The candidate writer signature is bound to a distinct
+broker-only path; the private transaction requires its own HMAC. All
+fixture keys are generated locally; operator evidence is synthetic.
+
+- Two durable SQLite databases model separate coordinator and provider
+  state. Each transaction subprocess reopens persisted state, verifies
+  the signature, rechecks the exact snapshot and stores the nonce/claim
+  before releasing the private executor. No direct writer begin, guard,
+  receipt, raw HTTP or private credential route is admitted.
+- The private planner independently reconstructs writer proposals;
+  pre-dispatch fresh source, issue revisions, deSEC revision and inventory
+  CAS are checked, provider calls are compiled from approved targets,
+  and the broker independently reads back before receipt and completion.
+  Managed switches preserve Cloudflare-first/deSEC-second ordering;
+  ordinary STOP saves inventory before DNS withdrawal, START restores
+  DNS before inventory finalization, and ordinary normal independently
+  mirrors and persists the exact Cloudflare snapshot in parallel. A
+  delayed storage operation does not block the normal deSEC branch.
+- Tests cover all six switches and restored A/AAAA/metadata, manual
+  ordinary additions/reductions and no-op, forged target/receipt,
+  distinct signed standby identity, competing duplicate claims, old
+  route/private-key rejection, stale source/control, control superseded
+  after claim, abrupt process exits before and after provider dispatch,
+  matching GET after ambiguous submission, and delayed accepted work
+  with two-step operator recovery/freeze then activation of standby.
+  In-flight or uncertain work never replays; standby activation is
+  refused before simulated terminal settlement. New owner completes a
+  no-op operation; previous owner cannot reserve.
+- Nine integration test cases run in the ordinary Python CI job with
+  Node 24. Six synthetic switches took about 4–5 seconds **combined**
+  locally, including fixture subprocesses. This is not a network,
+  provider publication, warm Northflank or issue-to-completion benchmark.
+- Scope limit: fixture uses synthetic TLS/discovery inputs and terminal
+  settlement evidence; no production fencing, issuer, real drain, token
+  migration or provider terminal proof is established. The local
+  SQLite fixture is not the distributed Durable Object deployment.
+  No claim that API readback alone resolves a late accepted request.
+  A provider can still race an independent manual write after a fresh
+  read; provider-specific conditional/settlement semantics and
+  operational policy remain required. Managed routine scheduler,
+  durable notifications/reporting and live witness/regional eligibility
+  integration through this broker are pending; existing direct writer
+  path is unchanged and must never coexist with broker production mode.
+- Next: qualify the resident broker, coordinator and warm controller
+  together over authenticated shadow transport with synthetic sinks and
+  no real grants; measure actual service residency, free-tier budget,
+  latency, recovery and scheduled/reporting paths. Separately approve any
+  real credential transfer, old-path disablement, or live issue toggles.
+  Do not merge PR #45 or change main before the agreed live comparison
+  and acceptance gates.
