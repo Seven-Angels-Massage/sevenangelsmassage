@@ -20,6 +20,7 @@ import time
 from urllib.parse import urlencode
 
 import chat_notify as chat
+from candidate_https import hsts_ok, SECURE_LOCATIONS
 from dual_controller import TTL, confirmation_rounds
 
 
@@ -191,43 +192,65 @@ def redirect_result(result, ip):
     if result.get("status") != "finished" or public_ip(result.get("resolvedAddress")) != ip:
         return "unknown"
     tls = result.get("tls") or {}
-    headers = {key.lower(): value for key, value in (result.get("headers") or {}).items()}
+    raw = result.get("headers")
+    if not isinstance(raw, dict) or not isinstance(tls, dict):
+        return "fail"
+    headers = {key.lower(): value for key, value in raw.items()}
+    if len(headers) != len(raw):
+        return "fail"
     sts = headers.get("strict-transport-security", "")
     if not isinstance(sts, str):
         return "fail"
-    directives = {item.strip().lower() for item in sts.split(";")}
-    ages = [m[1] for item in directives if (m := re.fullmatch(r"max-age\s*=\s*(\d{1,12})", item))]
-    good_hsts = len(ages) == 1 and int(ages[0]) >= 31536000 and {"includesubdomains", "preload"} <= directives
+    good_hsts = hsts_ok(sts)
     if (tls.get("authorized") is True and tls.get("protocol") in {"TLSv1.2", "TLSv1.3"}
             and result.get("statusCode") == 301 and headers.get("location") == DESTINATION and good_hsts):
         return "pass"
     return "fail"
 
 
-def probe(http, ip, *, poll_interval=ROUTINE_POLL_SECONDS):
-    rows = measure(http, "http", ip, {"protocol": "HTTPS", "request": {
-        "host": APEX, "method": "HEAD", "path": "/",
-    }}, ("Asia", "Europe"), poll_interval=poll_interval)
-    results = [redirect_result(row, ip) for row in rows]
-    if len(results) < 2 or "unknown" in results:
+def forced_http_result(result, ip):
+    if result.get("status") != "finished" or public_ip(result.get("resolvedAddress")) != ip:
         return "unknown"
-    return "fail" if "fail" in results else "pass"
+    raw = result.get("headers")
+    if not isinstance(raw, dict):
+        return "fail"
+    headers = {key.lower(): value for key, value in raw.items()}
+    return ("pass" if len(headers) == len(raw) and result.get("statusCode") in (301, 308)
+            and headers.get("location") in SECURE_LOCATIONS else "fail")
+
+
+def probe(http, ip, *, poll_interval=ROUTINE_POLL_SECONDS):
+    # Same existing Asia/Europe eligibility, now explicitly checking forced
+    # SSL as well. Both calls use the same fixed apex SNI/Host; no redirects.
+    # Caller reserves four tests (2 regions x 2 protocols) before invoking.
+    def query(protocol):
+        return measure(http, "http", ip, {"protocol": protocol, "request": {
+            "host": APEX, "method": "HEAD", "path": "/",
+        }}, ("Asia", "Europe"), poll_interval=poll_interval)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        secure, clear = pool.map(query, ("HTTPS", "HTTP"))
+    checks = [redirect_result(row, ip) for row in secure] + [forced_http_result(row, ip) for row in clear]
+    if len(secure) != 2 or len(clear) != 2 or "unknown" in checks:
+        return "unknown"
+    return "fail" if "fail" in checks else "pass"
 
 
 def empty():
     return {"candidates": {}, "published": {}, "pending": [], "manila": {},
             "checked_at": None, "surveyed_at": None, "confirmed": {}, "probe_minutes": {},
-            "reported_publication": {}}
+            "reported_publication": {}, "eligibility_version": 2}
 
 
 def validate(state):
     if isinstance(state, dict):
-        defaults = {"surveyed_at": None, "confirmed": {}, "probe_minutes": {}, "reported_publication": {}}
+        defaults = {"surveyed_at": None, "confirmed": {}, "probe_minutes": {}, "reported_publication": {}, "eligibility_version": 1}
         missing = set(empty()) - set(state)
         if missing <= defaults.keys():
             state = {**state, **{key: defaults[key] for key in missing}}
     if not isinstance(state, dict) or set(state) != set(empty()):
         raise chat.NotificationError("Invalid Bunny checkpoint")
+    if type(state["eligibility_version"]) is not int or state["eligibility_version"] not in (1, 2):
+        raise chat.NotificationError("Unknown Bunny eligibility version")
     candidates, published, pending = (state[k] for k in ("candidates", "published", "pending"))
     if (not isinstance(candidates, dict)
             or not isinstance(published, dict)
@@ -266,6 +289,12 @@ def validate(state):
                 or type(record["failures"]) is not int or not 0 <= record["failures"] <= 2
                 or type(record["incident"]) is not bool):
             raise chat.NotificationError("Invalid Bunny health state")
+    if state["eligibility_version"] == 1:
+        # Do not authorize an addition from legacy HTTPS-only cache. Retain
+        # existing published records and ownership; fresh eligibility needed.
+        state = {**state, "eligibility_version": 2, "candidates": {
+            ip: {**record, "checked_at": None, "https": "unknown"}
+            for ip, record in candidates.items()}}
     return state
 
 
@@ -318,7 +347,7 @@ def start_candidates(state, now):
         return None
 
     def check(ip):
-        return probe(chat.Http(timeout=16), ip, poll_interval=START_POLL_SECONDS) if budget.reserve(2) else "unknown"
+        return probe(chat.Http(timeout=16), ip, poll_interval=START_POLL_SECONDS) if budget.reserve(4) else "unknown"
 
     with ThreadPoolExecutor(max_workers=PROBES_PER_RUN) as pool:
         requests = {rrtype: [pool.submit(query, rrtype, resolver) for resolver in BUNNY_AUTHORITIES]
@@ -388,7 +417,7 @@ def observe(state, now, *, published=None, sleep=None):
         return first, confirm_manila(first, state["confirmed"].get(rrtype), read, sleep)
 
     def check(ip):
-        return probe(chat.Http(timeout=16), ip) if budget.reserve(2) else "unknown"
+        return probe(chat.Http(timeout=16), ip) if budget.reserve(4) else "unknown"
 
     with ThreadPoolExecutor(max_workers=PROBES_PER_RUN) as pool:
         queries = {rrtype: pool.submit(sample, rrtype) for rrtype in FAMILIES}

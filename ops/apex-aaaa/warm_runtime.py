@@ -1,0 +1,94 @@
+"""Draft event/scheduled dispatcher for the reserved apex adapters.
+
+No server, scheduler, credential loading, network client, automatic takeover,
+or production entry point. Only the enrolled writer may apply a plan. Webhooks
+are authenticated wake-up hints; a fresh complete issue vector is authoritative.
+The caller must still qualify managed routine integration, remote settlement,
+publication/receipt persistence and provider-side exclusive fencing.
+"""
+from dataclasses import dataclass
+from threading import Lock
+from time import monotonic
+
+import controller as dns
+import warm_admission
+import warm_shadow
+
+
+@dataclass(frozen=True)
+class Outcome:
+    status: str
+    issue: int | None = None
+    mode: str | None = None
+    elapsed: float = 0.0
+
+
+class Runtime:
+    def __init__(self, *, actor, rpc, read_states, reserved, discover_managed,
+                 managed_history, clock=monotonic):
+        if actor not in ("actions", "northflank"):
+            raise dns.ControllerError("Unknown writer identity")
+        self.actor, self.rpc, self.read_states = actor, rpc, read_states
+        self.reserved, self.discover_managed = reserved, discover_managed
+        self.managed_history, self.clock = managed_history, clock
+        self._lock = Lock()
+
+    def wake(self, secret, headers, body, received):
+        if not isinstance(secret, bytes) or len(secret) < 32:
+            return Outcome("rejected-event")
+        status, evidence = warm_shadow.event_evidence(secret, headers, body, received)
+        if status != 204:
+            return Outcome("rejected-event")
+        if evidence is None:
+            return Outcome("ignored-event")
+        # Delivery need not be the newest event, nor carry trusted state.
+        # Duplicate deliveries are harmless after durable applied revision.
+        return self.tick(scheduled=False)
+
+    def tick(self, *, scheduled=True):
+        began = self.clock()
+        if not self._lock.acquire(blocking=False):
+            return Outcome("busy")
+        try:
+            def result(status, issue=None, mode=None):
+                return Outcome(status, issue, mode, self.clock()-began)
+
+            states = self.read_states()
+            control = warm_admission.validated_vector(states)
+            status = self.rpc({"op":"status"})
+            if status["owner"] != self.actor:
+                # Secondary can observe but cannot reserve or start discovery.
+                return result("standby")
+            if status["active"] is not None:
+                return result("held-unsettled")
+            self.rpc({"op":"observe","control":control})
+            pending = [number for number in states if control[str(number)] != status["applied"][str(number)]]
+            if not pending:
+                if scheduled and control["32"]["mode"] == "START":
+                    _, complete = self.reserved.ordinary_normal()
+                    return result("ordinary-verified" if complete else "held-unsettled", 32)
+                return result("idle")
+            # STOPs never invoke expensive managed DNS/HTTPS discovery and
+            # always go first even if a START was the webhook wake-up.
+            number = min(pending, key=lambda n: (control[str(n)]["mode"] != "STOP",
+                                                control[str(n)]["revision"], n))
+            mode = control[str(number)]["mode"]
+            desired, history = None, ()
+            if number in (4, 25):
+                history = self.managed_history(number)
+                if mode == "START":
+                    desired = self.discover_managed(number)
+                    if not isinstance(desired, dict) or set(desired) != {"A", "AAAA"} or not all(desired.values()):
+                        return result("held-eligibility", number, mode)
+            current = warm_admission.validated_vector(self.read_states())
+            self.rpc({"op":"observe","control":current})
+            if current != control:
+                return result("superseded", number, mode)
+            # Reserved.switch performs independent state/source checks and
+            # one-shot admitted provider stages; ambiguous writes hold.
+            _, complete = self.reserved.switch(number, states[number], desired=desired, history=history)
+            return result("api-verified" if complete else "held-unsettled", number, mode)
+        except (dns.ControllerError, KeyError, TypeError, ValueError, OSError):
+            return Outcome("held", elapsed=self.clock()-began)
+        finally:
+            self._lock.release()

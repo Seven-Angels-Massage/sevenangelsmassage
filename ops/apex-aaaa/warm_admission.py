@@ -23,15 +23,24 @@ MAX_BODY = 64 * 1024
 MAX_RESPONSE = 160 * 1024
 
 
-def control_vector(token, *, read_issue=dns.read_maintenance_state):
+def read_states(token, *, read_issue=dns.read_maintenance_state):
     """Three independently authenticated pinned issue GETs; never webhook values."""
     if not isinstance(token, str) or not token or any(c in token for c in "\r\n"):
         raise dns.ControllerError("Dedicated issue read identity required")
     with ThreadPoolExecutor(max_workers=3) as pool:
         values = list(pool.map(lambda n: read_issue(token, issue_number=n,
                          issue_id=apex_priority.ISSUES[n]), apex_priority.ISSUES))
+    states = dict(zip(apex_priority.ISSUES, values))
+    validated_vector(states)
+    return states
+
+
+def validated_vector(states):
+    if type(states) is not dict or set(states) != set(apex_priority.ISSUES):
+        raise dns.ControllerError("Incomplete immutable issue vector")
     result = {}
-    for number, value in zip(apex_priority.ISSUES, values):
+    for number in apex_priority.ISSUES:
+        value = states[number]
         if not isinstance(value, dns.MaintenanceState) or value.state not in ("open", "closed"):
             raise dns.ControllerError("Incomplete immutable issue vector")
         revision = value.updated_at
@@ -46,6 +55,10 @@ def control_vector(token, *, read_issue=dns.read_maintenance_state):
             raise dns.ControllerError("Invalid immutable issue revision")
         result[str(number)] = {"mode": "STOP" if value.state == "closed" else "START", "revision": revision}
     return result
+
+
+def control_vector(token, *, read_issue=dns.read_maintenance_state):
+    return validated_vector(read_states(token, read_issue=read_issue))
 
 
 class WriterRPC:

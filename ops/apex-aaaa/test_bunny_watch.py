@@ -92,6 +92,35 @@ class BunnyWatcherTests(unittest.TestCase):
         response["headers"]["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
         self.assertEqual(watcher.redirect_result(response, ip), "fail")
 
+    def test_forced_ssl_mandatory_in_both_regional_checks(self):
+        ip = "2400:52e0:1500::1094:1"
+        good = {"status":"finished", "resolvedAddress":ip, "statusCode":301,
+                "tls":{"authorized":True, "protocol":"TLSv1.3"},
+                "headers":{"Location":watcher.DESTINATION,
+                           "Strict-Transport-Security":"max-age=31536000; includeSubDomains; preload"}}
+        for bad, expected in ((good,"pass"), ({**good,"statusCode":200},"fail"),
+                              ({**good,"resolvedAddress":"2400:52e0:1500::1096:1"},"unknown")):
+            def measure(_http, _kind, _ip, options, regions, **kw):
+                self.assertEqual(regions, ("Asia","Europe"))
+                self.assertEqual(options["request"]["host"], watcher.APEX)
+                return [good, good] if options["protocol"] == "HTTPS" else [good,bad]
+            with patch.object(watcher,"measure",side_effect=measure) as run:
+                self.assertEqual(watcher.probe(Mock(),ip),expected)
+                self.assertEqual(run.call_count,2)
+
+    def test_legacy_https_only_checkpoint_not_eligible_for_additions(self):
+        state = watcher.empty()
+        del state["eligibility_version"]
+        stamp = "2026-12-13T00:00:00Z"
+        ip = "2400:52e0:1500::1094:1"
+        state["candidates"][ip] = {"https":"pass","first_seen":stamp,"last_seen":stamp,"checked_at":stamp}
+        state["published"][ip] = {"failures":0,"incident":False}
+        restored = watcher.validate(state)
+        self.assertEqual(restored["eligibility_version"],2)
+        self.assertEqual(restored["candidates"][ip]["https"],"unknown")
+        self.assertIsNone(restored["candidates"][ip]["checked_at"])
+        self.assertEqual(restored["published"],state["published"])
+
     def test_four_matching_observations_and_https_before_publication(self):
         ip = "169.150.207.217"
         discovered = "89.187.162.242"

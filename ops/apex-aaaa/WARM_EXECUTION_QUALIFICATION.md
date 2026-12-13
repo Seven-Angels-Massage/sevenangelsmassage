@@ -810,3 +810,59 @@ regional eligibility. US-central recursive egress/cache may differ from
 Philippine clients. Separate observer must not block publication or
 authorize addresses. All temporary dependencies/scripts removed; exit 0.
 No production writes, schedule, merge, permission or resolver-policy changes.
+
+### 13 December 2026 — Common forced-SSL policy, regional IPv6 breakthrough, runtime dispatcher
+
+Nathan confirmed that forced SSL, valid TLS and HSTS with preload apply equally to
+Cloudflare-managed #4 and Bunny-managed #25. Existing DNSSEC/source quorums,
+Cloudflare signed Hazel/Nick foreground publication, deSEC NS1/NS2 background
+publication, and ordinary #32 trusted fixed values stay unchanged.
+Draft changes only: pin both HTTP port 80 and HTTPS port 443 to the candidate,
+without redirect following; require same peer, permanent HTTP 301/308 to HTTPS
+apex or WWW, HTTPS 301 exact WWW, valid TLS and one HSTS header with max-age
+>=31536000, includeSubDomains and preload. Both requests run concurrently.
+Existing native IPv6 witness source code and consumer now require distinct
+forced_http evidence; legacy HTTPS-only witness responses fail closed. The
+private deployed witness is NOT upgraded yet and the new consumer MUST NOT be
+merged/activated until a separately approved, tested compatible witness release
+is ready. Header eligibility is not a fresh browser preload-list lookup.
+Bunny preserves existing Manila authority discovery and Asia/Europe eligibility,
+adds explicit parallel forced HTTP checks, counts four tests per candidate
+against the unchanged 250/hour budget and invalidates legacy cached eligibility
+without deleting published inventory. This extra probe load and latency need
+qualification; no change to routine production or schedule. No unconditional
+claim that every currently published address satisfies newly explicit port 80 test.
+
+One read-only Northflank experiment: Globalping /v1/probes listed 13 PH probes.
+Manila-only selection had missed IPv6-capable Philippine networks elsewhere.
+The first literal IPv6 request incorrectly included ipVersion and received HTTP
+400; corrected by omitting it for a literal IPv6 target. Previously observed
+Bunny edge 2400:52e0:1500::1092:1 (capability sample, no new ECS/edge-feed batch):
+country PH selection reached Quezon City AS150749, HTTP 301 to HTTPS apex at
+1.226 s, HTTPS 301 exact WWW authorized TLS with HSTS max-age=31536000;
+includeSubDomains; preload at 1.341 s. Explicit country PH + ASN9299 reached
+Taguig PLDT: HTTP 301 to HTTPS apex 1.932 s, HTTPS 301 exact WWW TLS1.3 authorized
+and same HSTS at 1.762 s. ASN4775 and ASN17639 both returned 422 no matching
+IPv6 probes for either protocol; DITO AS139831 absent from discovery list.
+Actual confirmed reachability from two PH networks, not a full fresh
+multi-ISP pool eligibility result. No DNS change or dependency installation.
+
+New standalone regional shadow selection requires same Philippine ASN HTTP and
+HTTPS evidence, fresh official edge feed, and two distinct direct authority
+observations for each of nine hints (may be disjoint rotating addresses).
+Select coverage-preserving candidates and remove demonstrably redundant ones;
+hold if incomplete. Still not a production write gate. Keep existing
+Globalping foreground until equivalent regional eligibility qualified. The
+Globalping probe shortage means a strict all-ISP trial is still incomplete.
+
+Draft warm runtime event/scheduled dispatcher integrates immutable issue
+vector validation, authenticated webhook wake-up, coordinator ownership,
+pending STOP priority, stale/duplicate event handling, discovery callback,
+reserved real provider adapters and ordinary-only scheduled fan-out; tests
+use exact JavaScript state and synthetic HTTP sinks, not production writers.
+Managed START requires both families, no discovery for STOP/ordinary, new
+issue revision after discovery supersedes before any provider mutation.
+No listener, active scheduler, credential enrollment, automatic takeover,
+complete managed periodic reconciliation, publication/alert/receipt wiring,
+or real provider fencing yet. API-verified outcome is not end-to-end
+operational publication. Existing GitHub Actions remains sole live writer.

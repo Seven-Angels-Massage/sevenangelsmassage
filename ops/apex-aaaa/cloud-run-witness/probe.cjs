@@ -31,7 +31,7 @@ function canonicalIP(value) {
   return new URL("http://[" + value + "]/").hostname;
 }
 
-function parseHeaders(raw, requireRedirect) {
+function parseHeaders(raw, requireRedirect, forcedHttp = false) {
   const blocks = raw.trim().split(/\r?\n\r?\n/);
   if (blocks.length !== 1) return { valid: false, reason: "header-block-count" };
   const lines = blocks[0].split(/\r?\n/);
@@ -46,6 +46,11 @@ function parseHeaders(raw, requireRedirect) {
   }
   if (!requireRedirect) return { valid: true, status: Number(code[1]) };
   const loc = fields.get("location") || [];
+  if (forcedHttp) {
+    return { valid: ["301", "308"].includes(code[1]) && loc.length === 1 &&
+      ["https://" + DOMAIN + "/", "https://www." + DOMAIN + "/"].includes(loc[0]),
+      status: Number(code[1]), location: loc.length === 1 ? loc[0] : null };
+  }
   const sts = fields.get("strict-transport-security") || [];
   const directives = sts.length === 1 ? sts[0].split(";").map(x => x.trim().toLowerCase()) : [];
   const age = directives.filter(x => /^max-age\s*=\s*\d{1,12}$/.test(x));
@@ -53,23 +58,27 @@ function parseHeaders(raw, requireRedirect) {
     loc[0] === "https://www." + DOMAIN + "/" && sts.length === 1 &&
     age.length === 1 && directives.filter(x => x.startsWith("max-age")).length === 1 &&
     Number(age[0].split("=")[1]) >= 31536000 &&
-    directives.includes("includesubdomains") && directives.includes("preload");
+    directives.filter(x => x === "includesubdomains").length === 1 &&
+    directives.filter(x => x === "preload").length === 1;
   return { valid, status: Number(code[1]), location: loc.length === 1 ? loc[0] : null,
     hsts: sts.length === 1 ? sts[0] : null };
 }
 
-function probe(label, host, ip, requireRedirect, run = execFile) {
+function probe(label, host, ip, requireRedirect, run = execFile, forcedHttp = false) {
   if (!publicV6(ip)) return Promise.resolve({ label, ip, passed: false, reason: "not-global-ipv6" });
   if ((requireRedirect && host !== DOMAIN) ||
       (!requireRedirect && !CONTROLS.some(x => x[0] === label && x[1] === host && x[2] === ip))) {
     return Promise.resolve({ label, ip, passed: false, reason: "not-allowlisted" });
   }
-  const args = ["--disable", "--noproxy", "*", "--proto", "=https", "--tlsv1.2",
+  if (forcedHttp && !requireRedirect)
+    return Promise.resolve({ label, ip, passed: false, reason: "not-allowlisted" });
+  const scheme = forcedHttp ? "http" : "https", port = forcedHttp ? 80 : 443;
+  const args = ["--disable", "--noproxy", "*", "--proto", "=" + scheme, ...(!forcedHttp ? ["--tlsv1.2"] : []),
     "-6", "--silent", "--show-error", "--head", "--connect-timeout", "3",
-    "--max-time", "5", "--resolve", host + ":443:[" + ip + "]",
+    "--max-time", "5", "--resolve", host + ":" + port + ":[" + ip + "]",
     "--dump-header", "-", "--output", "/dev/null", "--write-out",
     "\nSAM_METRICS:%{http_code}|%{ssl_verify_result}|%{remote_ip}|%{time_total}\n",
-    "https://" + host + "/"];
+    scheme + "://" + host + "/"];
   return new Promise(resolve => run("curl", args, { timeout: 6000, maxBuffer: 65536 }, (err, out) => {
     const parts = out.split("\nSAM_METRICS:");
     const metrics = (parts[1] || "").trim().split("|");
@@ -77,14 +86,22 @@ function probe(label, host, ip, requireRedirect, run = execFile) {
     const tls = metrics[1] === "0";
     const peer = publicV6(remote) && canonicalIP(remote) === canonicalIP(ip);
     const elapsed = Number(metrics[3]) * 1000;
-    const headers = parseHeaders(parts[0], requireRedirect);
-    const passed = !err && parts.length === 2 && metrics.length === 4 && tls &&
+    const headers = parseHeaders(parts[0], requireRedirect, forcedHttp);
+    const passed = !err && parts.length === 2 && metrics.length === 4 && (forcedHttp || tls) &&
       peer && headers.valid && String(headers.status) === metrics[0] &&
       Number.isFinite(elapsed);
-    resolve({ label, ip, remote, passed, tls, peer, curl_exit: err ? err.code || "terminated" : 0,
+    resolve({ label, ip, remote, passed, tls: forcedHttp ? null : tls, peer, curl_exit: err ? err.code || "terminated" : 0,
       curl_ms: Number.isFinite(elapsed) ? elapsed : null, http: Number(metrics[0]) || null,
       ...(requireRedirect ? { location: headers.location || null, hsts: headers.hsts || null } : {}) });
   }));
+}
+
+async function managedProbe(label, host, ip, requireRedirect, run = execFile) {
+  if (!requireRedirect) return probe(label, host, ip, false, run);
+  const [secure, clear] = await Promise.all([
+    probe(label, host, ip, true, run), probe(label, host, ip, true, run, true)
+  ]);
+  return { ...secure, passed: secure.passed && clear.passed, forced_http: clear };
 }
 
 async function discover() {
@@ -102,7 +119,7 @@ async function discover() {
   }));
 }
 
-function handler(probeFn = probe, discoverFn = discover) {
+function handler(probeFn = managedProbe, discoverFn = discover) {
   return async (req, res) => {
     const started = performance.now();
     if (req.method !== "GET" || !["/", "/probe", "/health"].includes(req.url)) {
@@ -131,4 +148,4 @@ if (require.main === module || process.env.SAM_PROBE_SOURCE) {
   http.createServer(handler()).listen(Number(process.env.PORT || "8080"), "0.0.0.0");
 }
 
-module.exports = { publicV6, parseHeaders, probe, handler };
+module.exports = { publicV6, parseHeaders, probe, managedProbe, handler };

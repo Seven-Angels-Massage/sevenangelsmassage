@@ -75,7 +75,8 @@ def pinned_result(result, address, protocol):
             return "fail"
         terms = [x.strip().lower() for x in sts.split(";") if x.strip()]
         ages = [m[1] for x in terms if (m := re.fullmatch(r"max-age\s*=\s*(\d{1,12})", x))]
-        valid = len(ages) == 1 and int(ages[0]) >= 31536000 and terms.count("includesubdomains") == 1 and terms.count("preload") == 1
+        valid = (len(ages) == 1 and sum(part.startswith("max-age") for part in terms) == 1
+                 and int(ages[0]) >= 31536000 and terms.count("includesubdomains") == 1 and terms.count("preload") == 1)
         return "pass" if (code == 301 and headers["location"] == DESTINATION and tls.get("authorized") is True
                           and tls.get("protocol") in ("TLSv1.2", "TLSv1.3") and valid) else "fail"
     except (ValueError, TypeError, AttributeError):
