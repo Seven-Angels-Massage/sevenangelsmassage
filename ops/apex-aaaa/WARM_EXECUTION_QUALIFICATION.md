@@ -1453,3 +1453,18 @@ Existing constrained 0.1 CPU/256 MB, read-only, nonroot and STOP-cancellation
 checks remain. Hosted build and resource numbers must be verified before
 claiming image qualification; Docker and Unix sockets are unavailable in
 the local execution environment.
+
+Hosted run 49126863801 built and verified the image (161,229,744 bytes).
+Old fake-service constrained hot standby passed. Packaged broker transaction
+tests 5/6 passed: #32 STOP/START 0.966/0.963 s, #4 0.881/7.296 s,
+#25 0.854/7.453 s; actual resident 60 s and runtime reconstruction passed.
+Managed routine/outbox and both delayed ordinary fan-out tests passed.
+Initial signed-webhook test setup failed to observe its first synthetic
+scheduled heartbeat within its 20 s deadline at 0.1 CPU, so that case and
+subsequent STOP-cancellation check are not qualified on this run.
+Total peak cgroup memory 127,418,368 bytes (~49.8% of 256 MB), RSS 75,280 KiB,
+no OOM, CPU 8.570794 s and significant throttling (784 periods).
+Adjust only the image harness initial heartbeat wait to 55 s (still within
+a 60 s routine cadence) and report that elapsed time; do not relax the
+controller, actual heartbeat policy, webhook/STOP deadlines, or validation.
+Repeat hosted CI and assess the true startup cost; no production changes.

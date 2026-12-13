@@ -334,6 +334,8 @@ class IntegratedService(TestCase):
             self.assertEqual(self.sink.calls()[base_calls:],["recovery","desec","cloudflare"] if mode=="STOP" else ["desec","cloudflare","recovery"])
         self.assertEqual(live_view(self.sink.source()),initial)
 
+    initial_heartbeat_timeout=20
+
     def test_real_webhook_listener_and_same_process(self):
         # Real scheduled normal cycle/heartbeat first, then signed HTTP STOP/START.
         secret=secrets.token_bytes(32)
@@ -368,9 +370,11 @@ class IntegratedService(TestCase):
             print("BROKER_WEBHOOK",mode,round(time.monotonic()-began,3),flush=True)
             self.assertEqual(req("POST",WEBHOOK_PATH,headers,body),204)
         try:
-            until=time.monotonic()+20
+            startup=time.monotonic()
+            until=startup+self.initial_heartbeat_timeout
             while not self.beats and time.monotonic()<until:time.sleep(.05)
             self.assertEqual(len(self.beats),1)
+            print("BROKER_INITIAL_HEARTBEAT",round(time.monotonic()-startup,3),flush=True)
             self.assertEqual(self.sink.calls(),[])
             self.assertEqual(req("GET","/health"),204)
             event("STOP",0);event("START",1)

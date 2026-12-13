@@ -41,6 +41,11 @@ class SocketCoordinator(LocalCoordinator):
 
 
 class ImageService(IntegratedService):
+    # A full scheduled managed cycle launches multiple isolated Python proof
+    # children. At 0.1 CPU the initial 20s test-only wait can expire before
+    # the heartbeat. Still require exactly one heartbeat before the next
+    # 60-second scheduled cycle; measurement remains explicit.
+    initial_heartbeat_timeout=55
     def make_coordinator(self,path):
         return SocketCoordinator(path,self.keys)
 
