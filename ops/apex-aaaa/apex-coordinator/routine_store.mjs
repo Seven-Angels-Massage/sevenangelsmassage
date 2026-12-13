@@ -1,0 +1,87 @@
+// Exclusive warm checkpoint and shared pre-spend budget. Same storage
+// transaction as authenticated nonce consumption and routine completion.
+const CP='routine-checkpoint-v1', BUDGET='globalping-budget-v1';
+const LIMIT=250, WINDOW=63; // conservative minute buckets + dispatch grace
+const HEX=/^[a-f0-9]{64}$/;
+const hash=x=>typeof x==='string'&&HEX.test(x);
+const eq=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
+const keys=(v,k)=>v&&typeof v==='object'&&!Array.isArray(v)&&Object.keys(v).length===k.length&&k.every(s=>Object.hasOwn(v,s));
+const bounded=v=>new TextEncoder().encode(JSON.stringify(v)).length<=32*1024;
+function payloadValid(p){
+  return keys(p,['A','AAAA','bunny','alerts'])&&['A','AAAA','bunny'].every(k=>p[k]&&typeof p[k]==='object'&&!Array.isArray(p[k]))&&
+    Array.isArray(p.alerts)&&p.alerts.length<=64&&bounded(p);
+}
+function matching(c, cur){
+  return c.epoch===cur.epoch && eq(c.control,cur.observed)&&cur.active===null;
+}
+function settled(cur){return eq(cur.applied,cur.observed);}
+function appendOnly(prior,p){
+  return payloadValid(p)&&prior.payload.alerts.length<=p.alerts.length&&
+    prior.payload.alerts.every((a,i)=>eq(a,p.alerts[i]));
+}
+function currentBudget(kv,now){
+  const saved=kv.get(BUDGET);
+  if(!saved||!Number.isSafeInteger(saved.lastNow)||now<saved.lastNow)return null;
+  const minute=Math.floor(now/60000);
+  const entries=Object.fromEntries(Object.entries(saved.minutes).filter(([k])=>Number(k)>=minute-WINDOW&&Number(k)<=minute));
+  return {lastNow:now,authorization:saved.authorization??null,minutes:entries,used:Object.values(entries).reduce((a,b)=>a+b,0),minute};
+}
+function keepCheckpoint(kv,c,cur,prior,now){
+  const cp={generation:prior?prior.generation+1:1,control:structuredClone(cur.observed),
+    source:c.source,epoch:cur.epoch,payload:structuredClone(c.payload),savedAt:now};
+  kv.put(CP,cp);return {generation:cp.generation};
+}
+export function routineOperation(kv,cur,c,actor,now){
+  if(cur.owner!==actor)return null;
+  const prior=kv.get(CP);
+  if(c.op==='checkpoint-get')return {checkpoint:prior??null,epoch:cur.epoch,control:cur.observed,active:cur.active!==null};
+  if(!matching(c,cur))return null;
+  if(c.op==='checkpoint-seed'){
+    // Only after separately approved artifact migration, fenced incumbent
+    // and exact provider audit. Unknown prior spend: consume the full initial
+    // window, rather than trusting an incomplete legacy artifact.
+    if(prior||kv.get(BUDGET)||!settled(cur)||!hash(c.source)||!payloadValid(c.payload))return null;
+    kv.put(BUDGET,{lastNow:now,minutes:{[Math.floor(now/60000)]:LIMIT}});
+    return keepCheckpoint(kv,c,cur,null,now);
+  }
+  if(!prior)return null;
+  if(c.op==='probe-reserve'){
+    if(!Number.isSafeInteger(c.count)||c.count<1||c.count>4||
+       cur.observed['25'].mode!=='START'||
+       Object.keys(cur.observed).some(k=>cur.observed[k].mode==='STOP'&&!eq(cur.observed[k],cur.applied[k])))return null;
+    const pending=!eq(cur.applied['25'],cur.observed['25']);
+    if(c.scope==='routine'?!settled(cur):c.scope!=='start'||!pending)return null;
+    const b=currentBudget(kv,now);
+    if(!b)return null;
+    if(b.used+c.count>LIMIT)return {reserved:false,used:b.used,limit:LIMIT};
+    b.minutes[b.minute]=(b.minutes[b.minute]??0)+c.count;
+    const authorization=c.scope==='start'?{actor,epoch:c.epoch,control:c.control,at:now}:b.authorization;
+    kv.put(BUDGET,{lastNow:now,minutes:b.minutes,authorization});
+    return {reserved:true,used:b.used+c.count,limit:LIMIT};
+  }
+  if(c.op==='checkpoint-save'){
+    if(!settled(cur)||c.generation!==prior.generation||!hash(c.source)||!appendOnly(prior,c.payload))return null;
+    if(eq(prior.payload,c.payload)&&eq(prior.control,cur.observed)&&prior.source===c.source)return {generation:prior.generation};
+    return keepCheckpoint(kv,c,cur,prior,now);
+  }
+  return null;
+}
+
+export function routineIntent(kv,cur,active){
+  const intent=active?.plan?.journal?.detail?.routineCheckpoint;
+  const prior=kv.get(CP);
+  return prior&&keys(intent,['generation','payload'])&&intent.generation===prior.generation&&
+    active.kind==='routine'&&eq(active.control,cur.observed)&&settled(cur)&&appendOnly(prior,intent.payload);
+}
+
+export function completeRoutine(kv,cur,completed,now){
+  if(!routineIntent(kv,cur,completed))throw Error('stale routine checkpoint');
+  const prior=kv.get(CP),intent=completed.plan.journal.detail.routineCheckpoint;
+  // Bind to verified full Cloudflare target hash, not speculative source.
+  keepCheckpoint(kv,{source:completed.plan.targets.cloudflare,payload:intent.payload},cur,prior,now);
+}
+
+export function bunnyStartAdmitted(kv,cur,active,now){
+  const b=kv.get(BUDGET), a=b?.authorization;
+  return !!kv.get(CP)&&a?.actor===cur.owner&&a.epoch===cur.epoch&&eq(a.control,active.control)&&Number.isSafeInteger(a.at)&&now>=a.at&&now-a.at<=180000;
+}

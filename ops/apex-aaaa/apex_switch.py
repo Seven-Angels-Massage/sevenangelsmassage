@@ -300,12 +300,17 @@ def bunny_state():
     return store.restore()[0] or bunny_watch.empty()
 
 
-def candidates(number, *, token):
+def candidates(number, *, token, bunny_checkpoint=None, reserve_probe=None):
     if number not in MANAGED:
         raise dns.ControllerError("Unexpected managed START group")
     witness = ipv6_witness.start_if_enabled()
     if number == 25:
-        answers = bunny_watch.start_candidates(bunny_state(), chat.utcnow())
+        if (bunny_checkpoint is None) != (reserve_probe is None):
+            raise dns.ControllerError("Incomplete durable Bunny START admission")
+        if reserve_probe is None:
+            answers = bunny_watch.start_candidates(bunny_state(), chat.utcnow())
+        else:
+            answers = bunny_watch.start_candidates(bunny_checkpoint, chat.utcnow(), reserve_probe=reserve_probe)
         # A US witness cannot replace Bunny's location-sensitive Manila
         # authoritative evidence or the established multi-region checks.
         if witness and answers.get("AAAA") and witness.matches("bunny", answers["AAAA"]):

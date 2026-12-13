@@ -7,6 +7,7 @@ const validEpoch=x=>Number.isSafeInteger(x)&&x>0;
 export function initializeReports(sql){
   sql.exec('CREATE TABLE IF NOT EXISTS switch_reports (epoch INTEGER PRIMARY KEY, payload TEXT NOT NULL, finished INTEGER NOT NULL DEFAULT 0)');
   sql.exec('CREATE INDEX IF NOT EXISTS switch_reports_pending ON switch_reports(finished,epoch)');
+  sql.exec('CREATE TABLE IF NOT EXISTS routine_reports (epoch INTEGER PRIMARY KEY,payload TEXT NOT NULL)');
 }
 export function enqueueReport(sql,completed,now){
   if(completed.kind!=='switch'||completed.outcome!=='verified'||!validEpoch(completed.epoch)||
@@ -44,4 +45,26 @@ export function operateReport(sql,current,c,actor,id,now){
   const finished=c.op==='report-ack'&&(TERMINAL.has(c.stage)||(c.stage==='api'&&item.completion.issue==='32'));
   sql.exec('UPDATE switch_reports SET payload=?,finished=? WHERE epoch=?',JSON.stringify(item),Number(finished),c.epoch);
   return {stage:c.stage,...item.delivery[c.stage],finished};
+}
+
+// Preserve every changed, verified managed routine journal independently of
+// the mutable last operation. Delivery adapter not yet enabled.
+export function enqueueRoutine(sql,completed,now){
+  if(completed.kind!=='routine'||completed.outcome!=='verified'||!validEpoch(completed.epoch)||!completed.plan?.journal)
+    throw Error('invalid routine completion');
+  const evidence=structuredClone(completed);
+  // The checkpoint is persisted separately in the same transaction. Retain
+  // exact provider before/after and operation/control evidence here.
+  delete evidence.plan.journal.detail.routineCheckpoint;
+  sql.exec('INSERT INTO routine_reports(epoch,payload) VALUES (?,?)',
+    completed.epoch,JSON.stringify({completion:evidence,completed_at:now}));
+}
+export function readRoutine(sql,c){
+  if(c.op==='routine-report-list'){
+    if(!Number.isSafeInteger(c.after)||c.after<0)return null;
+    return {epochs:sql.exec('SELECT epoch FROM routine_reports WHERE epoch>? ORDER BY epoch LIMIT 16',c.after).toArray().map(r=>r.epoch)};
+  }
+  if(c.op!=='routine-report-get'||!validEpoch(c.epoch))return null;
+  const row=sql.exec('SELECT payload FROM routine_reports WHERE epoch=?',c.epoch).toArray()[0];
+  return row?JSON.parse(row.payload):null;
 }

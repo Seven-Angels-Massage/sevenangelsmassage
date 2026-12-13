@@ -15,6 +15,11 @@ const FIELDS = Object.freeze({
   'begin-stage':['op','epoch','stage','source'], guard:['op','epoch','stage','source'],
   receipt:['op','epoch','stage','readback'], complete:['op','epoch','source'],
   'cancel-unstarted':['op','epoch'],
+  'checkpoint-get':['op'],
+  'checkpoint-seed':['op','epoch','control','source','payload'],
+  'checkpoint-save':['op','epoch','control','generation','source','payload'],
+  'probe-reserve':['op','epoch','control','scope','count'],
+  'routine-report-list':['op','after'], 'routine-report-get':['op','epoch'],
   'report-list':['op','after'], 'report-get':['op','epoch'],
   'report-begin':['op','epoch','stage','seconds','operational'], 'report-ack':['op','epoch','stage','claim'],
 });
@@ -71,7 +76,7 @@ export function applyVerified(current, priorNonces, admitted, now=Date.now(), re
   // Reporting is separately admitted; no DNS state transition, and only
   // the enrolled owner may operate the outbox. Storage failures must escape
   // this function so the outer transaction rolls back rather than commit.
-  if(admitted.command.op.startsWith('report-')){
+  if(admitted.command.op.startsWith('report-')||admitted.command.op.startsWith('routine-report-')||admitted.command.op.startsWith('checkpoint-')||admitted.command.op==='probe-reserve'){
     if(!reports||old.owner!==admitted.actor)return {state:old,nonces,accepted:false,result:null};
     const result=reports(admitted.command,admitted.actor,id,now);
     return {state:old,nonces,accepted:result!==null,result};

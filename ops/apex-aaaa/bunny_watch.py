@@ -299,12 +299,13 @@ def validate(state):
 
 
 class ProbeBudget:
-    def __init__(self, minutes, now):
+    def __init__(self, minutes, now, *, reserve_probe=None):
         minute = int(now.timestamp() // 60)
         self.minute = str(minute)
         self.minutes = {key: count for key, count in minutes.items() if minute - 60 <= int(key) <= minute}
         self.used = sum(self.minutes.values())
         self.lock = Lock()
+        self.reserve_probe = reserve_probe
 
     def reserve(self, count):
         with self.lock:
@@ -312,7 +313,9 @@ class ProbeBudget:
                 return False
             self.used += count
             self.minutes[self.minute] = self.minutes.get(self.minute, 0) + count
-            return True
+        # Charge durably before any external test. Uncertain or declined
+        # reservation is never refunded/replayed, even by another process.
+        return self.reserve_probe is None or self.reserve_probe(count) is True
 
 
 
@@ -334,9 +337,9 @@ def start_dns_candidates(replies):
     return tuple(sorted(votes)), True, ""
 
 
-def start_candidates(state, now):
+def start_candidates(state, now, *, reserve_probe=None):
     """Check explicit START in parallel, without running the periodic survey."""
-    budget = ProbeBudget(state["probe_minutes"], now)
+    budget = ProbeBudget(state["probe_minutes"], now, reserve_probe=reserve_probe)
 
     started = time.monotonic()
 
@@ -399,10 +402,10 @@ def confirm_manila(first, previous, observe_again, sleep=None):
     return None
 
 
-def observe(state, now, *, published=None, sleep=None):
+def observe(state, now, *, published=None, sleep=None, reserve_probe=None):
     surveyed = state["surveyed_at"]
     survey_due = surveyed is None or now - chat.parsed_time(surveyed) >= SURVEY_INTERVAL
-    budget = ProbeBudget(state["probe_minutes"], now)
+    budget = ProbeBudget(state["probe_minutes"], now, reserve_probe=reserve_probe)
     def lookup(rrtype, regions, resolver=BUNNY_AUTHORITIES[0], *, evidence=False):
         if not budget.reserve(len(regions)):
             return None if evidence else set()
@@ -545,7 +548,7 @@ def publication_transitions(state, snapshot, verify, *, control):
     return transitions
 
 
-def production_cycle(state, now, api, read_state, *, verify=None, stop_only=False):
+def production_cycle(state, now, api, read_state, *, verify=None, stop_only=False, reserve_probe=None):
     from bunny_cloudflare import BunnyCloudflare, reconcile, verify_publication
     from dual_controller import CFError
 
@@ -557,7 +560,7 @@ def production_cycle(state, now, api, read_state, *, verify=None, stop_only=Fals
     audit = cache(verify if verify is not None else verify_publication)
     if control == "open":
         import managed_discovery
-        if managed_discovery.enabled():
+        if reserve_probe is None and managed_discovery.enabled():
             proof = managed_discovery.run("bunny", {"state": state, "now": chat.stamp(now),
                                                     "published": sorted(initial.owned)})
             state.update(proof["state"])
@@ -566,7 +569,10 @@ def production_cycle(state, now, api, read_state, *, verify=None, stop_only=Fals
                            for row in proof["alerts"]]
             desired = {k: tuple(v) for k, v in proof["desired"].items()}
         else:
-            checks, transitions, desired = observe(state, now, published=initial.owned)
+            # The qualified warm path keeps the signing capability in the
+            # parent, never in a discovery subprocess. Old Actions unchanged.
+            options = {} if reserve_probe is None else {"reserve_probe":reserve_probe}
+            checks, transitions, desired = observe(state, now, published=initial.owned, **options)
         transitions = publication_transitions(state, initial, audit, control=control) + transitions
     else:
         # As for managed Cloudflare records, STOP does not require source DNS.

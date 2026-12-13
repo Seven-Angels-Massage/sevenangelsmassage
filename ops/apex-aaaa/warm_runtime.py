@@ -14,6 +14,7 @@ import controller as dns
 import warm_admission
 import warm_shadow
 import warm_reporting
+import warm_routine
 
 
 @dataclass(frozen=True)
@@ -85,8 +86,14 @@ class Runtime:
                     proposal = self.managed_plan(control)
                     if proposal is not None:
                         before, initial, plan = proposal
+                        opts={}
+                        if isinstance(proposal,warm_routine.Prepared) and proposal.durable is not None:
+                            if plan is None:
+                                self.managed_plan.durable.save_nochange(proposal,control)
+                                return result("routine-checkpoint-verified")
+                            opts={"routine_checkpoint":proposal.durable,"expected_epoch":proposal.epoch}
                         _, complete = self.reserved.managed_normal(
-                            before, initial, plan, expected_control=control)
+                            before, initial, plan, expected_control=control, **opts)
                         return result("routine-verified" if complete else "held-unsettled")
                 return result("ordinary-verified", 32) if ordinary_complete else result("idle")
             # STOPs never invoke expensive managed DNS/HTTPS discovery and
@@ -98,7 +105,11 @@ class Runtime:
             if number in (4, 25):
                 history = self.managed_history(number)
                 if mode == "START":
-                    desired = self.discover_managed(number)
+                    if (number==25 and isinstance(self.managed_plan,warm_routine.ManagedPlanner)
+                            and self.managed_plan.durable is not None):
+                        desired = self.managed_plan.start_bunny(control)
+                    else:
+                        desired = self.discover_managed(number)
                     if not isinstance(desired, dict) or set(desired) != {"A", "AAAA"} or not all(desired.values()):
                         return result("held-eligibility", number, mode)
             current = warm_admission.validated_vector(self.read_states())

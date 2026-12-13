@@ -950,3 +950,57 @@ coordinator completion timestamps, not restart time. Delivery driver tested
 with synthetic notification and authority sinks. No live Google Chat delivery,
 no public service, no new Globalping probes, no DNS, IAM, schedules, billing,
 provider credentials, or WWW changes. PR #45 remains draft.
+
+### 13 December 2026 — Durable managed checkpoints and shared probe pre-spend
+
+Draft coordinator adds separate versioned managed checkpoint, Globalping
+ledger and immutable changed-routine receipt storage. Only current signed
+writer with exact settled issue vector/epoch may seed or save a no-change
+checkpoint; exact generation CAS rejects stale proposals. Seed is explicit
+and requires independently approved exclusive handoff, matching previously
+verified A/AAAA provider state, Bunny owned tags and stable current snapshots.
+No live artifact migration performed. Unknown incumbent spend is treated as
+fully consumed at seed and expires only after the conservative 64-minute
+bucket window (63 previous minute buckets plus current, dispatch grace).
+This intentional fail-safe does NOT consume actual Globalping tests; must
+plan qualification/cutover to account for initial cooldown. Both roles share
+the ledger; restart or ownership transfer cannot restore capacity. No paid
+credits or account/token changes. Existing unregistered 250-tests/hour ceiling
+reconfirmed at https://globalping.io/credits, applied conservatively across
+the warm controllers rather than independently per egress.
+
+Warm Bunny START and normal routine use actual legacy regional DNS and
+HTTP+HTTPS eligibility with reservation before measurement (1 per Manila
+query, 4 per two-region/two-protocol health check; routine geographic query
+counts each requested location). Debit commits with replay nonce before
+any external call; denied, unconfirmed, duplicate or expired admission
+cannot authorize a test; no refunds after timeout/crash. Coordinator wall
+clock and conservative bucket window enforce allowance, fresh immutable
+control and exclusive owner; pending STOP and stale vectors suppress new
+reservations. Bunny START additionally needs recent exact-epoch pre-spend
+admission before provider reserve, not a substitute for eligibility evidence.
+Read-only child of prior production remains unchanged; warm mode performs
+budgeted Bunny discovery in parent so signing key never enters child.
+Direct external/manual consumption outside this coordinator and shared-IP
+other users are not measured by this ledger; provider rate-limit remains
+authoritative. ECS regional shadow is not yet on recurring budgeted path.
+
+No-change planning persists validated discovery timestamps/checkpoints and
+Bunny alerts only after exact epoch/generation/control/source recheck
+(and deSEC snapshot recheck only if already read). Healthy managed
+no-change planner still has zero deSEC reads. Changed checkpoint is part
+of exact reserved routine journal and atomically advances only on verified
+both-provider completion, alongside durable routine receipt and replay
+ledger. Failed/ambiguous write or transaction rollback leaves prior
+checkpoint. Old switch revisions invalidate cached source/publication
+eligibility while preserving ownership history. Typed Bunny alerts append
+without truncation; changed routine receipts remain queryable by epoch
+even after last overwritten. Existing pending artifact alerts preserved.
+Alert delivery/independent unknown-delivery settlement, retention and
+backlog pressure remain pending: bounded 64 queued new alerts, 32 KiB
+checkpoint and existing 48 KiB journal; oversized/incomplete intent holds,
+never silently drops notification evidence or changes STOP ordering.
+Emergency deSEC-only/metadata repair and whole-scheduler API/cost parity,
+regional IPv6, actual runtime deployment and matched benchmarks remain.
+No production DNS, schedule, billing, credentials, webhook, WWW, live
+Google Chat or Globalping measurement changes.

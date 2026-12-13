@@ -109,8 +109,11 @@ class DS:
 class Prepared:
     before: dict
     initial: dict
-    plan: apex_switch.Plan
+    plan: apex_switch.Plan | None
     checkpoints: dict
+    durable: dict | None = None
+    epoch: int | None = None
+    control: dict | None = None
 
     def __iter__(self):
         yield self.before
@@ -129,11 +132,17 @@ class ManagedPlanner:
     """
     def __init__(self, *, providers, read_states, load_checkpoints, source_ready,
                  minimum_ttl, verify_bunny_mirror, now, a_observer=apex_ipv4.observe,
-                 bunny_cycle=bunny_watch.production_cycle):
+                 bunny_cycle=bunny_watch.production_cycle, durable=None, start_token=None):
         self.providers, self.read_states, self.load = providers, read_states, load_checkpoints
         self.source_ready, self.minimum_ttl = source_ready, minimum_ttl
         self.verify_bunny_mirror, self.now = verify_bunny_mirror, now
         self.a_observer, self.bunny_cycle = a_observer, bunny_cycle
+        self.durable, self.start_token = durable, start_token
+
+    def start_bunny(self, control):
+        require(self.durable is not None and isinstance(self.start_token,str) and self.start_token,
+                "Durable Bunny START not configured")
+        return self.durable.start_bunny(control=control,token=self.start_token)
 
     def __call__(self, control):
         import warm_admission
@@ -158,12 +167,16 @@ class ManagedPlanner:
                     ready = self.source_ready() is True
                 return ready
         a, aaaa = CFA(inventory, source_ready), CFAAAA(inventory, source_ready)
-        saved = deepcopy(self.load())
+        loaded = self.durable.load(control) if self.durable is not None else None
+        saved = ({k:deepcopy(loaded["payload"][k]) for k in ("A","AAAA","bunny")} if loaded
+                 else deepcopy(self.load()))
         require(set(saved) == {"A","AAAA","bunny"}, "Incomplete managed checkpoints")
+        probe_options = ({"reserve_probe":self.durable.budget(epoch=loaded["epoch"],control=control,scope="routine")}
+                         if loaded else {})
         # All learned state is local; no provisional flags written externally.
         now = self.now()
-        _, _, _, bunny_control, error = self.bunny_cycle(
-            saved["bunny"], now, aaaa, lambda: states()[25].state, verify=self.verify_bunny_mirror)
+        _, alerts, _, bunny_control, error = self.bunny_cycle(
+            saved["bunny"], now, aaaa, lambda: states()[25].state, verify=self.verify_bunny_mirror, **probe_options)
         require(error is None and bunny_control == states()[25].state, "Bunny routine held")
         coordinator = routine_atomic.RoutineBulk(inventory.ds_request, read_pair=inventory.pair,
                                                   cf_initial_rows=inventory.list_name(dns.DOMAIN),
@@ -186,16 +199,21 @@ class ManagedPlanner:
         targets = {kind: coordinator.plans[kind].target for kind in ("A","AAAA")}
         require(all(live[ip] == target[ip] for ip in live.keys() & target.keys()),
                 "Planner metadata repair held")
+        checkpoints={"A":ar[1],"AAAA":vr.get("checkpoint",saved["AAAA"]),"bunny":saved["bunny"]}
+        durable=self.durable.prepared(loaded,checkpoints,alerts) if loaded else None
+        epoch=loaded["epoch"] if loaded else None
         # No read of deSEC solely to recreate an unchanged checkpoint.
+        def unchanged():
+            return Prepared(before, inventory.initial, None, checkpoints,durable,epoch,deepcopy(control)) if loaded else None
         if target == live and inventory.initial is None:
-            return None
+            return unchanged()
         current = inventory.pair()
         require(all(dns.matches(current[k],targets[k],apex_switch.TTL) for k in targets),
                 "Virtual routine targets incomplete")
         initial = inventory.initial
         if target == live and current == initial:
-            return None
+            return unchanged()
         batch = {"deletes":[{"id":before[ip][0]} for ip in sorted(live.keys()-target.keys())],
                  "posts":[target[ip] for ip in sorted(target.keys()-live.keys())]}
         return Prepared(before, initial, apex_switch.Plan(batch,target,targets),
-                        {"A":ar[1],"AAAA":vr.get("checkpoint",saved["AAAA"]),"bunny":saved["bunny"]})
+                        checkpoints,durable,epoch,deepcopy(control))

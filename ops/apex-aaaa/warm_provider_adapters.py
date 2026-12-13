@@ -229,7 +229,7 @@ class Reserved:
                         journal={"retired": plan.retired_ordinary}, actions=actions,
                         source_ok=lambda rows: rows == before, groups=[("recovery", "desec")])
 
-    def managed_normal(self, before, initial, plan, *, expected_control):
+    def managed_normal(self, before, initial, plan, *, expected_control, routine_checkpoint=None, expected_epoch=None):
         """Commit an exact routine proposal from a separately qualified planner.
 
         This deliberately restrictive bridge is not a discovery or eligibility
@@ -238,6 +238,7 @@ class Reserved:
         Never call it with START discovery treated as a routine decision.
         """
         status, control = self.rpc({"op": "status"}), self.read_controls()
+        require(expected_epoch is None or status["epoch"]==expected_epoch, "Routine epoch changed")
         require(status["applied"] == control == expected_control and
                 status["active"] is None, "Routine superseded or held")
         require(self.providers.source() == before and self.providers.bulk.snapshot_pair() == initial,
@@ -282,7 +283,8 @@ class Reserved:
         }
         return self.run(status=status, control=control, kind="routine", issue=None, mode=None,
                         before=before, initial=initial, targets=targets, next_checkpoint=None,
-                        journal={"batch": plan.cloudflare_batch}, actions=actions,
+                        journal={"batch": plan.cloudflare_batch, **({"routineCheckpoint":routine_checkpoint}
+                                 if routine_checkpoint is not None else {})}, actions=actions,
                         source_ok=lambda rows: rows == before or live_view(rows) == target,
                         groups=[("cloudflare",), ("desec",)],
                         final_source_ok=lambda rows: live_view(rows) == target)
