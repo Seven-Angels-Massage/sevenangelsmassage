@@ -235,7 +235,7 @@ jobs:
           set -euo pipefail
           # One exact approved draft-head commit subject; subsequent commits
           # do not automatically authorize any image push.
-          if [[ "$(git log -1 --format=%s)" != 'Qualify and release one synthetic resident shadow (approved 2026-12-14)' ]]; then
+          if [[ "$(git log -1 --format=%s)" != 'Qualify and release optimized synthetic resident shadow (approved 2026-12-14)' ]]; then
             echo "release=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
