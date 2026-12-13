@@ -20,7 +20,8 @@ import time
 import broker_scope_shadow as scope
 import controller as dns
 import ordinary_apex as ordinary
-from warm_provider_adapters import Reserved, digest, require, pair, live_view
+from warm_provider_adapters import digest, require, pair, live_view
+from warm_broker import Capture
 
 KEYS = ("APEX_ADMISSION_ACTIONS_KEY", "APEX_ADMISSION_NORTHFLANK_KEY",
         "APEX_OPERATOR_APPROVAL_KEY", "APEX_OPERATOR_VERIFIER_KEY", "SHADOW_BROKER_KEY")
@@ -77,18 +78,6 @@ class Coordinator:
 
     def state(self):
         return self.call("inspect")["state"]
-
-class Capture(Reserved):
-    """Use exact existing planner, stop before any reservation or provider call."""
-    def run(self, *, status, control, kind, issue, mode, before, initial, targets,
-            next_checkpoint, journal, **unused):
-        prior = status["ordinaryCheckpoint"]
-        return {"op":"reserve","epoch":status["epoch"],"kind":kind,"issue":issue,"mode":mode,
-                "control":control,"previousOrdinaryCheckpoint":prior["digest"] if prior else None,
-                "plan":{"source":digest(before),"targets":{k:digest(v) for k,v in targets.items()},
-                        "ordinaryCheckpoint":next_checkpoint,
-                        "journal":{"before":before,"initial":{k:None if v is None else asdict(v) for k,v in initial.items()},
-                                   "targets":targets,"detail":journal}}}
 
 class Broker:
     def __init__(self, coordinator, sink, controls, discovery, history=lambda _: ()):

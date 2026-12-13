@@ -1425,3 +1425,31 @@ A Linux procfs race in the test-only process-aliveness helper was corrected:
 ESRCH (ProcessLookupError) during read means the child already exited,
 equivalent to FileNotFoundError. Full rerun 682 apex Python, 21 DNSSEC
 Python and 75 JS all passed. No production probe security filter changed.
+
+### Prebuilt broker-only candidate (2026-12-13)
+
+The image now includes the same BrokerReserved/Capture logic as the shadow
+integration, not the old direct-writer entrypoint. The assembled runtime receives
+only inventory readers, an authenticated broker RPC, controlled discovery,
+and reporting interfaces; synthetic and future private broker transports
+must independently authorize reserve/dispatch/complete. The old
+`warm_entrypoint.py` stays in the repository for regression tests but is not
+copied into this image. The image CLI deliberately exits 2 even if an old
+enrollment flag is supplied. No production or Northflank enrollment, route,
+credential, image publish, or writer ownership change is included here.
+
+The local exact assembled runtime's five integration tests passed (40.244 s);
+synthetic switch processing durations in STOP/START order: #32 1.824/1.607 s,
+#4 1.504/1.819 s, #25 1.397/1.887 s. Signed loopback #32 2.364/3.803 s.
+These are synthetic controller timings, not live GitHub-to-DNS timings.
+
+The pull-request-only image job separately mounts only fixture files and a
+bounded Unix socket to a synthetic SQLite transaction on the hosted runner;
+the container has no external network, no provider keys and no Node/test
+tools baked in. It tests packaged module provenance, all six commands,
+parallel ordinary recovery boundaries, routine/outbox, signed webhook,
+all-STOPPED resident health, and reconstruction against retained state.
+Existing constrained 0.1 CPU/256 MB, read-only, nonroot and STOP-cancellation
+checks remain. Hosted build and resource numbers must be verified before
+claiming image qualification; Docker and Unix sockets are unavailable in
+the local execution environment.

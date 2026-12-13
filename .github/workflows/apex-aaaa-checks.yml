@@ -111,7 +111,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$(docker image inspect --format '{{.Config.User}}' sam-apex-warm-ci)" = '10001:10001'
-          docker run --rm --network none --read-only --cap-drop ALL --entrypoint python sam-apex-warm-ci -c 'import os, sys, warm_entrypoint; assert os.getuid()==10001 and sys.version_info[:3]==(3,12,16)'
+          docker run --rm --network none --read-only --cap-drop ALL --entrypoint python sam-apex-warm-ci -c 'import os, sys, warm_broker_entrypoint; assert os.getuid()==10001 and sys.version_info[:3]==(3,12,16)'
           docker run --rm --network none --read-only --entrypoint curl sam-apex-warm-ci --version
           docker run --rm --network none --read-only --entrypoint python sam-apex-warm-ci -m pip check
           set +e
@@ -128,6 +128,34 @@ jobs:
             -v "$PWD/ops/apex-aaaa/qualify_warm_image.py:/qualification.py:ro" \
             --entrypoint python sam-apex-warm-ci -u /qualification.py
           docker image inspect --format 'Qualified local image ID {{.Id}}; bytes {{.Size}}' sam-apex-warm-ci
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24.24.0"
+      - name: Qualify packaged broker assembly against synthetic providers and durable SQL
+        shell: bash
+        run: |
+          set -euo pipefail
+          root="$(mktemp -d)"
+          trap 'if [ -n "${bridge:-}" ]; then kill "$bridge" 2>/dev/null || true; wait "$bridge" 2>/dev/null || true; fi; rm -rf "$root"' EXIT
+          mkdir "$root/fixture"
+          for f in qualify_broker_image.py test_broker_service_shadow.py test_broker_integration_shadow.py test_apex_switch.py broker_integration_shadow.py broker_service_shadow.py broker_scope_shadow.py; do
+            cp "ops/apex-aaaa/$f" "$root/fixture/$f"
+          done
+          python3 ops/apex-aaaa/qualify_broker_image_host.py "$root/broker" &
+          bridge=$!
+          for i in $(seq 1 100); do
+            test -S "$root/broker/broker.sock" && break
+            sleep .1
+          done
+          test -S "$root/broker/broker.sock"
+          docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
+            --cpus .1 --memory 256000000 --memory-swap 256000000 --pids-limit 64 \
+            --tmpfs /tmp:rw,noexec,nosuid,size=8m \
+            -e SAM_FIXTURE_SOCKET=/fixture-broker.sock \
+            -v "$root/fixture:/qualification:ro" \
+            -v "$root/broker/broker.sock:/fixture-broker.sock:ro" \
+            --entrypoint python sam-apex-warm-ci -u /qualification/qualify_broker_image.py
 
       - name: Verify STOP-priority process cancellation at free-tier capacity
         run: |

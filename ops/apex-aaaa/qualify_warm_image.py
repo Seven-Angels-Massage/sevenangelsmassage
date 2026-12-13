@@ -19,7 +19,7 @@ import secrets
 
 import controller as dns
 import warm_admission
-import warm_entrypoint
+import warm_broker_entrypoint
 import warm_runtime as wr
 import warm_service as ws
 import warm_shadow
@@ -143,7 +143,7 @@ def main():
               "elapsed_s", round(monotonic()-began, 3), "pid", pid, flush=True)
 
     # Explicit default path rejects an unconfigured service without contacting a provider.
-    assert warm_entrypoint.main(["--check-config"]) == 2
+    assert warm_broker_entrypoint.main(["--check-config"]) == 2
     service.start()
     thread.start()
     try:

@@ -5,49 +5,14 @@ The writer has read-only inventory adapters; only the test broker dispatches
 to synthetic sinks. Independent planning uses injected *fixture* evidence;
 this does not independently attest real discovery, TLS or provider settlement.
 """
-from concurrent.futures import ThreadPoolExecutor
 from threading import RLock
 from copy import deepcopy
 import json
 
 import broker_integration_shadow as base
 import controller as dns
-from warm_provider_adapters import Reserved, digest, require, live_view
-
-
-class BrokerReserved(Reserved):
-    """Reuse all exact planner methods, but never call their mutation callbacks."""
-    def run(self, *, status, control, kind, issue, mode, before, initial, targets,
-            next_checkpoint, journal, actions, source_ok, groups, final_source_ok=None):
-        proposed = base.Capture.run(self, status=status, control=control, kind=kind,
-                    issue=issue, mode=mode, before=before, initial=initial, targets=targets,
-                    next_checkpoint=next_checkpoint, journal=journal)
-        self.rpc({"op":"observe","control":control})
-        epoch=self.rpc(proposed)["epoch"]
-        source=proposed["plan"]["source"]
-
-        def stage(name):
-            try:
-                result=self.rpc({"op":"dispatch","epoch":epoch,"stage":name,"source":source})
-                return "verified" if result.get("status")=="verified" else "unconfirmed"
-            except dns.ControllerError:
-                return "unconfirmed"
-
-        # Ordinary normal and manual provider fan-out are independent.
-        # Manual STOP persists recovery first; START finalizes it last.
-        if kind!="ordinary-normal" and not (kind=="switch" and issue=="32"):
-            groups=[(stage,) for group in groups for stage in group]
-        outcomes={}
-        for group in groups:
-            with ThreadPoolExecutor(max_workers=len(group)) as pool:
-                outcomes.update(zip(group,pool.map(stage,group)))
-            if any(outcomes[name]!="verified" for name in group):
-                return outcomes,False
-        try:
-            self.rpc({"op":"complete","epoch":epoch,"source":source})
-            return outcomes,True
-        except dns.ControllerError:
-            return outcomes,False
+from warm_provider_adapters import digest, require, live_view
+from warm_broker import BrokerReserved
 
 
 class ServiceBroker(base.Broker):

@@ -31,6 +31,7 @@ import reconcile_state
 from test_broker_integration_shadow import Sink, fixtures
 from warm_provider_adapters import checkpoint, digest, live_view
 from warm_checkpoint import Durable, validated
+from warm_broker_entrypoint import assemble
 from warm_routine import ManagedPlanner
 from warm_runtime import Runtime
 from warm_notifications import Reporter
@@ -144,19 +145,27 @@ class IntegratedService(TestCase):
                  lambda n:self.cf if n==4 else self.bunny,independent_plan=self.independent_plan,
                  independent_checkpoint=self.independent_checkpoint)
         self.rpc=service_broker.RPC(self.broker,"northflank",self.keys["APEX_ADMISSION_NORTHFLANK_KEY"])
-        self.durable=Durable(self.rpc,providers=self.sink.readers,read_controls=self.sink.controls)
+        self.sent=[];self.beats=[]
+        self.components=self.build_components()
+        self.durable=self.components.durable
         status=self.rpc({"op":"status"})
         self.assertEqual(self.durable.seed(epoch=status["epoch"],control=self.sink.controls(),
                          verified_payload=self.seed_payload,before=self.sink.source())["generation"],1)
         self.assertFalse(self.durable.budget(epoch=status["epoch"],control=self.sink.controls(),scope="routine")(4))
         self.age_probe_seed()
-        self.planner=self.make_planner(self.durable)
-        self.runner=service_broker.BrokerReserved(self.rpc,self.sink.controls,self.sink.readers)
-        self.runtime=Runtime(actor="northflank",rpc=self.rpc,read_states=self.states,reserved=self.runner,
-                        discover_managed=None,controlled_discover=lambda n,c:self.probes.run("cf-start",{},control=c),
-                        managed_history=lambda _:(),managed_plan=self.planner)
-        self.sent=[];self.beats=[]
-        self.reporter=self.make_reporter()
+        self.planner=self.components.planner
+        self.runner=self.components.runner
+        self.runtime=self.components.runtime
+        self.reporter=self.components.reporter
+
+    def build_components(self, *, actor="northflank", rpc=None):
+        return assemble(actor=actor,rpc=rpc or self.rpc,providers=self.sink.readers,
+            read_states=self.states,read_controls=self.sink.controls,probes=self.probes,
+            controlled_discover=lambda n,c:self.probes.run("cf-start",{},control=c),
+            managed_history=lambda _:(),source_ready=lambda:True,minimum_ttl=lambda:900,
+            verify_bunny_mirror=lambda *a,**kw:True,now=lambda:self.fixed_now,start_token="synthetic",
+            send_chat=lambda msg:self.sent.append(msg) is None,
+            heartbeat=lambda:self.beats.append("beat") is None)
 
     def make_coordinator(self,path):
         return LocalCoordinator(path,self.keys)
@@ -328,8 +337,7 @@ class IntegratedService(TestCase):
     def test_real_webhook_listener_and_same_process(self):
         # Real scheduled normal cycle/heartbeat first, then signed HTTP STOP/START.
         secret=secrets.token_bytes(32)
-        service=Service(self.runtime,self.reporter,rpc=self.rpc,actor="northflank",secret=secret,
-                        poll=60,report_interval=60,probes=self.probes)
+        service=self.components.service(secret=secret,poll=60,report_interval=60)
         server=Server(("127.0.0.1",0),service)
         thread=Thread(target=server.serve_forever,kwargs={"poll_interval":.05},daemon=True)
         service.start();thread.start()
