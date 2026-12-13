@@ -154,3 +154,28 @@ read-only hosted CI job repeats the local SQLite suite. Before any
 isolated free-tier deployment, confirm Cloudflare runtime behavior,
 available shared quota, and narrowly scoped test identity; no provider
 credentials should be present in that environment.
+
+### Shadow runtime preparation
+
+The separate free-plan `sam-apex-coordinator-shadow` Worker has its own
+SQLite `ApexCoordinator` namespace; it does not bind to the WWW namespace
+or any DNS/provider token. The isolated shadow entrypoint and gateway
+accept only deliberately synthetic issue timestamps and documentation-range
+ordinary addresses, with fixed synthetic object identity, bounded bodies,
+distinct test-only actor tokens, and an operator-only runtime restart.
+There is no live provider transport or production switch endpoint. The
+public workers.dev and preview URLs are disabled by default. Never publish
+or leave the qualification gateway accessible without explicit scoped
+approval; remove temporary token bindings and disable routing after test.
+
+The qualification client (`qualify_shadow.py`) exercises authorized
+identity separation, simultaneous reservations, all six simulated switch
+receipts, ordinary normal independent admission, STOP priority, uncertain
+write retention across an intentional Durable Object runtime reset with
+changed instance ID, and simulated recovery to frozen before new enrollment.
+It sends no requests to DNS providers or GitHub. Its timings measure HTTPS
+coordinator requests, not real START/STOP, DNS publication, or actual GitHub
+runner latency. The client requires three dedicated synthetic-only tokens
+from its temporary environment; do not commit or print them, or invoke
+against production. New gateway tests run offline under the existing
+read-only CI job. A public test run must be separately authorized.

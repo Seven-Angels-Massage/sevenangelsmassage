@@ -85,7 +85,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "24"
-      - run: node --test ops/apex-aaaa/apex-coordinator/state.test.mjs
+      - run: node --test ops/apex-aaaa/apex-coordinator/*.test.mjs
 
   apex-a-helper:
     name: Test apex A helper in Windows PowerShell
