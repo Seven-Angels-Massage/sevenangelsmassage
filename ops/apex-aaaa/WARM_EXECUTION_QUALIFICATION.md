@@ -555,3 +555,51 @@ Previous exact head 7a685dd1d723af14906b35c608718a596e95e4cf hosted CI
 Python + 39 JS = 640/640. Continue to actual private operator/sink fence
 qualification using test-only credentials, then minimized real runtime
 integration and the separately approved comparative live benchmark.
+
+### Dashboard aliases and independent handoff fixture (2026-12-13)
+
+The Bunny DNS dashboard assigns kiki.bunny.net and coco.bunny.net to the
+SAM zone. The CDN hostname's delegated authorities remain ns1, ns2 and
+ns3.bunnydns.com. The shadow ECS module now resolves both dashboard names
+and all three delegated names, requires exact IPv4 address-set equivalence
+(kiki = ns3, coco = ns2), and distinct authority address sets. It queries
+these two preferred authorities first and retains ns1; aliases never count
+as extra authorities. Alias drift fails closed. No production discovery
+imports this module; no nameserver, delegation or eligibility change.
+
+Actual Northflank shadow run: dnspython 2.9.2 installed in a temporary
+directory and removed afterward; exact module SHA256
+adb390a54c5e4c9d738d1e0c63a46e88831b6e551ea947e97c370eb98ca1d593.
+Kiki/ns3 91.200.176.1, Coco/ns2 109.104.147.1, ns1 157.53.226.1.
+All 24 ECS queries validated (12 A: 13.4–104.6 ms; 12 AAAA: 12.0–100.2 ms),
+full matrix 1094.2 ms including authority checks. Six actual Manila
+Globalping observations (same ASN 136907), 1871.7–2362.6 ms each. Neither
+Manila IPv4 address (169.150.207.212, 84.17.38.227) overlapped the ECS
+results; only 2400:52e0:1500::1030:1 overlapped for IPv6, with
+2400:52e0:1500::1093:1 present only in the Manila sample. Three rounds
+collectively: 72 direct DNS queries and 18 Globalping observations. These
+are discovery timings, not end-to-end START timings. ECS-first candidate
+prefetch remains promising, but the evidence does not justify replacing
+Manila eligibility or existing HTTPS checks with background-only
+observation. Qualify ECS-only candidates by pinned Host/SNI/TLS/redirect
+from actual Manila, broader ISPs/time samples, and preserve current
+production gate until equivalently safe. No recurring test traffic added.
+
+The independent operator fixture and exact Northflank qualification client
+are prepared. The fixture uses separate synthetic-only Durable Object
+state, two writer principals, distinct approval and verification HMACs,
+fixture-admin key, expiry, fixed mock provider sinks, durable pending late
+write, simulated old-grant revocation, terminal settlement, and atomic
+frozen-ledger evidence recheck. Two local full-wrapper tests plus existing
+handoff/admission tests pass (41 JS total). A fixture-only disposition
+label was corrected after a local failure; full regression subsequently
+passed. Tests prove synthetic policy behavior, not actual provider grants
+or terminal-operation evidence. The existing shadow Worker remains on
+private baseline 976e82b1-0e50-44a9-9acc-45947b8bdf20, no secrets, no public
+or preview route. Actual temporary authenticated HTTPS operator rehearsal
+and cleanup await explicit approval; no production ownership transfer.
+
+Prior exact head f7dd371591050935f9941ab5435c5daa9fd3d68f hosted CI
+49053831366 succeeded. Current local regression: 582 apex Python tests
+and 41 JS tests passed. No merge, live DNS update, issue toggle, WWW change,
+credential change or paid upgrade.

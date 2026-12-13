@@ -71,3 +71,40 @@ class TestECSShadow(unittest.TestCase):
             return [Mock(target=ns) for ns in ecs.AUTHORITIES] if rr=="NS" else [Mock(address="91.200.176.1")]
         resolver.resolve.side_effect=duplicate
         with self.assertRaises(ValueError):ecs.authority_addresses(resolver)
+
+
+    def test_dashboard_preference_requires_equivalent_delegated_endpoints(self):
+        resolver=Mock()
+        mapping={"ns1.bunnydns.com.":"157.53.226.1","ns2.bunnydns.com.":"109.104.147.1",
+                 "ns3.bunnydns.com.":"91.200.176.1","kiki.bunny.net.":"91.200.176.1","coco.bunny.net.":"109.104.147.1"}
+        def lookup(name, rr, **kwargs):
+            return [Mock(target=ns) for ns in ecs.AUTHORITIES] if rr=="NS" else [Mock(address=mapping[name])]
+        resolver.resolve.side_effect=lookup
+        addr=ecs.authority_addresses(resolver)
+        self.assertEqual(tuple(addr),ecs.ORDER)
+        self.assertEqual(addr[ecs.PRIMARY[0]],mapping["kiki.bunny.net."])
+        self.assertEqual(addr[ecs.PRIMARY[1]],mapping["coco.bunny.net."])
+        mapping["kiki.bunny.net."]="8.8.8.8"
+        with self.assertRaisesRegex(ValueError,"dashboard alias"):
+            ecs.authority_addresses(resolver)
+
+    def test_round_counts_alias_once(self):
+        resolver=Mock()
+        def lookup(name,rr,**kwargs):
+            if rr=="NS":return [Mock(target=ns) for ns in ecs.AUTHORITIES]
+            return [Mock(address={"ns1.bunnydns.com.":"157.53.226.1","ns2.bunnydns.com.":"109.104.147.1",
+                "ns3.bunnydns.com.":"91.200.176.1","kiki.bunny.net.":"91.200.176.1","coco.bunny.net.":"109.104.147.1"}[name])]
+        resolver.resolve.side_effect=lookup
+        def query(q,address,timeout):
+            rr=dns.rdatatype.to_text(q.question[0].rdtype)
+            option=q.options[0]
+            reply=dns.message.make_response(q);reply.flags|=dns.flags.AA
+            reply.use_edns(edns=0,payload=1232,options=[dns.edns.ECSOption(option.address,option.srclen,option.srclen)])
+            reply.answer.append(dns.rrset.from_text(ecs.SOURCE,30,"IN",rr,"84.17.38.232" if rr=="A" else "2400:52e0:1500::1092:1"))
+            return reply
+        result=ecs.survey({},resolver=resolver,query=query)
+        values=result["A"][ecs.HINTS[0]]["observations"]
+        self.assertEqual(tuple(values),ecs.ORDER)
+        self.assertEqual(values[ecs.PRIMARY[0]]["source_name"],"kiki.bunny.net.")
+        self.assertEqual(len(values),3)
+        self.assertTrue(all(v["reply"] for v in values.values()))

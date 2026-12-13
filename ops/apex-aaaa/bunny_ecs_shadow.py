@@ -20,6 +20,12 @@ import dns.resolver
 SOURCE = "sam-apex-redirect.b-cdn.net."
 ZONE = "b-cdn.net."
 AUTHORITIES = ("ns1.bunnydns.com.", "ns2.bunnydns.com.", "ns3.bunnydns.com.")
+# Dashboard-assigned nameservers for the user's Bunny DNS zone, NOT the
+# b-cdn.net delegation. Require their complete IPv4 address sets to match
+# the corresponding delegated CDN authorities before using them.
+DASHBOARD_ALIAS = {"ns3.bunnydns.com.": "kiki.bunny.net.", "ns2.bunnydns.com.": "coco.bunny.net."}
+PRIMARY = ("ns3.bunnydns.com.", "ns2.bunnydns.com.")
+ORDER = (*PRIMARY, "ns1.bunnydns.com.")
 # User-provided broad test hints only, not asserted ISP/city allocations.
 HINTS = ("112.198.0.0/16", "49.144.0.0/16", "136.158.0.0/16", "2001:4450::/32")
 FAMILIES = {"A": 4, "AAAA": 6}
@@ -91,12 +97,17 @@ def authority_addresses(resolver=None):
         values = sorted({ip(item.address, 4) for item in r.resolve(name, "A", lifetime=1.5)})
         if not values:
             raise ValueError("missing authority address")
-        return values[0]
-    with ThreadPoolExecutor(max_workers=3) as pool:
-        addresses = dict(zip(AUTHORITIES, pool.map(lookup, AUTHORITIES)))
-    if len(set(addresses.values())) != len(AUTHORITIES):
+        return tuple(values)
+    with ThreadPoolExecutor(max_workers=5) as pool:
+        names = (*AUTHORITIES, *DASHBOARD_ALIAS.values())
+        resolved = dict(zip(names, pool.map(lookup, names)))
+    if any(set(resolved[a]) & set(resolved[b]) for i,a in enumerate(AUTHORITIES) for b in AUTHORITIES[i+1:]):
         raise ValueError("shared authority address")
-    return addresses
+    if any(resolved[ns] != resolved[alias] for ns,alias in DASHBOARD_ALIAS.items()):
+        raise ValueError("dashboard alias no longer matches delegated CDN authority")
+    # Use dashboard-resolved addresses first, third authority independently.
+    # Retain canonical delegated keys for comparison with current Manila code.
+    return {ns: resolved[DASHBOARD_ALIAS.get(ns,ns)][0] for ns in ORDER}
 
 
 def compare(ecs_by_authority, manila_by_authority):
@@ -121,7 +132,8 @@ def survey(manila, *, resolver=None, query=dns.query.udp):
         jobs = {(rr, hint, ns): pool.submit(observe_pair, rr, hint, address, query=query)
                 for rr in FAMILIES for hint in HINTS for ns, address in addresses.items()}
         raw = {k: j.result() for k, j in jobs.items()}
-    return {rr: {hint: {"observations": {ns: raw[rr, hint, ns] for ns in AUTHORITIES},
+    return {rr: {hint: {"observations": {ns: {"source_name": DASHBOARD_ALIAS.get(ns,ns),
+                                                **raw[rr, hint, ns]} for ns in ORDER},
                        "comparison": compare({ns:raw[rr,hint,ns]["reply"] for ns in AUTHORITIES},
                                              manila.get(rr, {}))}
                  for hint in HINTS} for rr in FAMILIES}
