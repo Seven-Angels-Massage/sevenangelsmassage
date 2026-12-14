@@ -2,6 +2,7 @@
 // no public operator method. Do not bind to the shadow or WWW namespace.
 import { DurableObject } from 'cloudflare:workers';
 import { verify } from './writer_admission.mjs';
+import { controllerAllowed } from './broker_boundary.mjs';
 import { initializeReports } from './report_store.mjs';
 import { commitWriterRequest } from './writer_transaction.mjs';
 export class ApexWriterCoordinator extends DurableObject {
@@ -11,7 +12,7 @@ export class ApexWriterCoordinator extends DurableObject {
   }
   async writerRequest(envelope) {
     const admitted=await verify(envelope,this.env);
-    if(!admitted)return {accepted:false};
+    if(!admitted||!controllerAllowed(admitted.command))return {accepted:false};
     return commitWriterRequest(this.ctx.storage,admitted,Date.now());
   }
 }

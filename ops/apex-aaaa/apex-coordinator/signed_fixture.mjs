@@ -1,6 +1,7 @@
+import {commitWriterRequest} from './writer_transaction.mjs';
 // Isolated signed transport qualification only. Not the production gateway.
-// All writer requests pass the exact production-candidate HMAC/transaction
-// code; this wrapper only narrows the object, fixture data and test operator.
+// This legacy fixture retains simulated stage commands; the broker-only
+// candidate rejects them on its general writer channel.
 import { ApexWriterCoordinator } from './writer_worker.mjs';
 import { initialState, transition } from './state.mjs';
 import { writerGateway, verify, PATH } from './writer_admission.mjs';
@@ -43,7 +44,8 @@ export class ApexCoordinator extends ApexWriterCoordinator {
     if(!testWindow(this.env))return {accepted:false};
     const admitted=await verify(envelope,this.env);
     if(!admitted||!synth(admitted.command))return {accepted:false};
-    return super.writerRequest(envelope);
+    // Legacy synthetic protocol tests only. No production grants or routes.
+    return commitWriterRequest(this.ctx.storage,admitted,Date.now());
   }
   fixtureAdmin(token,op){
     if(!testWindow(this.env)||!adminAuth(token,this.env)||!OPS.includes(op))throw new Error('fixture denied');

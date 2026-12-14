@@ -61,7 +61,7 @@ def main():
                 'detail':{'test':'signed-admission'}}}}
     epoch=writer(reserve)['epoch']
     begin={'op':'begin-stage','epoch':epoch,'stage':'desec','source':H('b')}
-    writer(begin,'northflank',409);writer(begin)
+    writer(begin,'northflank',409);writer(begin,'actions',409)
     admin('accept-late');admin('revoke');admin('old-attempt',409)
     b=current_body();assert b['fences']['desec']['oldGrantDenied'] and b['settlement']['desec']['pending']==1
     assert b['settlement']['desec']['baseline']==b['settlement']['desec']['readback']

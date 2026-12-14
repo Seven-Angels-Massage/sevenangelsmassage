@@ -87,3 +87,59 @@ requires investigation and separate reconciliation, not automatic rebasing.
   delivery separately. Verify restoration after every pair; stop on ambiguity,
   incomplete settlement, new controls, or drift. Do not infer resolver cache
   convergence from API confirmation. Synthetic timings are not live results.
+
+## Broker-only draft wiring (do not merge or enable yet)
+
+The proposed Actions workflow is deliberately incompatible with the direct
+writer. It must not replace main before a reviewed private receiver is running.
+No live URL, secrets, grants, or first enrollment are supplied here. An absent
+receiver is a failure, never permission to fall back to direct writes.
+
+| Boundary | Required inputs | Explicit exclusions |
+| --- | --- | --- |
+| Actions wake client | APEX_ACTIONS_WAKE_KEY (dedicated random 32 bytes as lowercase hex), APEX_BROKER_ORIGIN (reviewed HTTPS origin), APEX_BROKER_ACTIONS_ENABLED opt-in, existing mode/owner gates | no provider grants, repository writes, operator keys or target payload |
+| Actions publication and preview | existing Cloudflare and deSEC observers, existing alert settings | no admission or DNS writer grants |
+| Private receiver | exact enrolled main SHA, independent protected admission material, durable one-time run and nonce consumption, fresh independent policy/control checks | no provider credentials in request or response |
+| Private provider process | cloudflare, desec, recovery credentials injected by protected bootstrap, separate identity/scope attestation for each | no controller environment fallback, no shared session or user-selected URL |
+
+The three private provider credentials must remain outside both controller
+deployments. Use a dedicated zone DNS grant constrained further by exact apex
+scope compilation, an exact default-deny apex A+AAAA bulk grant, and an
+independent protected inventory writer limited to the state repository and
+branch by external controls. A repository contents grant alone is not a
+branch boundary. Never substitute an operator, monitor, or WWW credential.
+
+Bind broker_providers.bind only inside the private planner. attest must
+verify the actual credential against independent enrollment, not just return
+a supplied label. enrolled must reread the whole authorized grant map;
+acknowledge must durably compare the exact current in-flight claim and grant
+and persist positive terminal evidence before readback. A missing receipt,
+timeout, or mismatched target stays held. The Python callback and JS custody
+rehearsals are separate; an authenticated production bridge is still required.
+No live integration is implied by the tests.
+
+Use actions_bridge.receive on its fixed POST path only, with bounded bodies,
+server-side policy checks, and authenticated responses. Reject redirect,
+replay, stale revisions, mismatched issue evidence and unknown results. Do
+not bootstrap from a request. Bind runtime_executor to the Actions actor,
+not Northflank. The separate Bunny-only callback must not run a full cycle.
+The regular routine includes Bunny once. The switch artifact is released
+only on exact API proof. No automatic rerun of ambiguous events.
+
+Before retiring the current workflow, qualify the receiver, durable nonce
+store, coordinator and grant binding together. Verify the dedicated Bunny
+path, scheduled and external wakeups, issue supersession, recovery inventory,
+artifact delivery, monthly summaries, alert retries, heartbeat ownership and
+witness identity. Ensure no double delivery from the receiver and GitHub
+observers. The previous push-triggered observation is not a broker wake;
+use explicit read-only preview. Keep the incumbent on main until the approved
+cutover. If a preflight fails, do not merge. After grant turnover use the
+signed reverse handoff with fresh grants, never just restore an old YAML file.
+
+The private receiver can bind consumeWake from broker_boundary.mjs over a
+trusted internal call. It uses the same operator/owner store and a separately
+provisioned actions-wakes-v1 ledger (last Unix second and bounded entries).
+It refuses missing state and repeated nonce/run during the signature window.
+It is not long-term job deduplication: require one authorized initial run,
+current control and durable claim checks even after expiry. Never install
+signed_fixture.mjs in production: it is an isolated legacy protocol emulator.

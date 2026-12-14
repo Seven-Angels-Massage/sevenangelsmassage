@@ -24,6 +24,7 @@ class PrivatePlan:
         """Only after durable admission; guard must check the live in-flight claim.
         The local lock supplements, never replaces, durable replay prevention.
         """
+        claim = dict(claim)
         proposal = self._proposal
         require(owner in ('northflank', 'actions') and digest(reservation) == digest(proposal),
                 'Independent plan mismatch')
@@ -39,6 +40,7 @@ class PrivatePlan:
             require(self._source_ok(self._providers.source()), 'Cloudflare source changed')
             require(self._controls() == proposal['control'], 'Controls changed')
             require(guard(dict(claim)) is True, 'Claim no longer authorized')
+        check.claim = dict(claim)
         actual = action(check)
         require(digest(actual) == claim['target'], 'Provider readback mismatch')
         return digest(actual)

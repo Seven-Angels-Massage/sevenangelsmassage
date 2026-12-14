@@ -63,7 +63,11 @@ export class ApexCoordinator extends ApexWriterCoordinator {
       }else{
         if(!fake)throw Error('not initialized');
         if(op==='accept-late'){
-          if(fake.revoked||fake.owner!=='actions'||state.owner!=='actions'||state.active?.stages.desec!=='in-flight'||fake.sinks.desec.pending||fake.sinks.desec.committed)throw Error('not admitted');
+          if(fake.revoked||fake.owner!=='actions'||state.owner!=='actions'||state.active?.stages.desec!=='reserved'||fake.sinks.desec.pending||fake.sinks.desec.committed)throw Error('not admitted');
+          // Only the authenticated synthetic admin can model a late send.
+          state=transition(state,'actions',{op:'begin-stage',epoch:state.epoch,
+            stage:'desec',source:state.active.plan.source}).state;
+          storage.kv.put('apex-v1',state);
           fake.sinks.desec.pending=1;
         }else if(op==='revoke'){
           if(fake.revoked||fake.owner!==state.owner)throw Error('not admitted');

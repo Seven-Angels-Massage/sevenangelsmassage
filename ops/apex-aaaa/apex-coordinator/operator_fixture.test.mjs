@@ -58,7 +58,7 @@ test('full isolated Worker wrapper, dual signatures, sink fence, restart and han
         targets:{recovery:{fixture:'recovery'},desec:{fixture:'desec'}},detail:{test:'signed-admission'}}}};
   const e=(await writer(reserve)).result.epoch;
   const begin={op:'begin-stage',epoch:e,stage:'desec',source:H('b')};
-  await writer(begin,'northflank',409);await writer(begin);
+  await writer(begin,'northflank',409);await writer(begin,'actions',409);
   await admin('accept-late');await admin('revoke');await admin('old-attempt',409);
   const read=()=>admin('evidence').then(x=>x.body);
   const pending=await read();assert.equal(pending.settlement.desec.pending,1);

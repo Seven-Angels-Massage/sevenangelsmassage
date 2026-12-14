@@ -31,28 +31,18 @@ class Paths(TestCase):
             self.assertIn('secrets.CLOUDFLARE_APEX_OBSERVER_TOKEN', job)
             self.assertIn('secrets.DESEC_APEX_OBSERVER_TOKEN', job)
             self.assertNotIn(name, flags)
-        for name in jobs:
-            expected = set()
-            if name not in readers:
-                expected.add('CLOUDFLARE_APEX_AAAA_TOKEN')
-            if name in ('controller', 'switch'):
-                expected.add('DESEC_APEX_BULK_TOKEN')
-            actual = {x for x in flags.get(name, []) if x.endswith('_TOKEN')}
-            self.assertEqual(actual, expected, name)
-            self.assertNotIn('review-indirect-secrets', flags.get(name, []))
-
-    def test_journals_and_checkpoint_do_not_get_writers(self):
-        from pathlib import Path
-        import yaml
-        path = Path(__file__).resolve().parents[2] / '.github/workflows/apex-aaaa.yml'
-        jobs = yaml.safe_load(path.read_text())['jobs']
-        def step(job, command):
-            return next(s for s in jobs[job]['steps'] if command in s.get('run', ''))
-        for job, command in [('controller','ordinary_apex.py prepare'),
-                             ('controller','ordinary_apex.py verify'),
-                             ('switch','apex_switch.py prepare')]:
-            env = step(job,command)['env']
-            self.assertEqual(env['CLOUDFLARE_APEX_AAAA_TOKEN'], '${{ secrets.CLOUDFLARE_APEX_OBSERVER_TOKEN }}')
-        self.assertIn('secrets.CLOUDFLARE_APEX_AAAA_TOKEN', str(step('controller','ordinary_apex.py apply')))
-        report = next(s for s in jobs['controller']['steps'] if s.get('id') == 'ipv4')
-        self.assertNotIn('secrets.', str(report))
+        self.assertEqual(flags,{})
+        for name in set(jobs)-readers:
+            job=jobs[name]
+            self.assertEqual(job["permissions"],{"contents":"read","issues":"read"})
+            self.assertIn("refs/heads/main",job["if"])
+            steps=job["steps"]
+            wake=next(step for step in steps if step.get("id")=="apply")
+            self.assertEqual(wake["run"],"python -u ops/apex-aaaa/actions_bridge.py")
+            self.assertEqual(wake["env"]["ACTIONS_WAKE_KEY"],"${{ secrets.APEX_ACTIONS_WAKE_KEY }}")
+            self.assertIn("APEX_BROKER_ACTIONS_ENABLED",wake["env"]["ENROLLED"])
+            self.assertEqual(str(job).count("secrets."),1)
+            self.assertFalse(any("bunny-action" in str(step) for step in steps))
+        self.assertNotIn("schedule", jobs["bunny-watch"]["if"])
+        self.assertIn("publication-artifact-id",jobs["switch"]["outputs"])
+        self.assertIn("steps.apply.outputs.applied",jobs["switch"]["steps"][-1]["if"])
