@@ -5,7 +5,7 @@ on:
 permissions: {}
 jobs:
   delivery:
-    if: github.event.pull_request.number == 45 && github.event.pull_request.draft && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'dns/northflank-warm-preflight' && github.run_attempt == 1
+    if: github.event.pull_request.number == 45 && github.event.pull_request.draft && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'dns/northflank-warm-preflight' && github.run_attempt <= 3
     runs-on: ubuntu-24.04
     timeout-minutes: 4
     permissions:
@@ -31,16 +31,18 @@ jobs:
                   with client.open(request.Request(endpoint, data, headers), timeout=12) as r:
                       return r.status, r.read(2048)
               except error.HTTPError as e:
+                  print('HTTP status', e.code, 'edge', e.headers.get('server','none')[:30], 'test', e.headers.get('X-SAM-Shadow','none')[:24],flush=True)
                   return e.code, b''
           def main():
               env = os.environ
               payload = dict(kind='shadow-only', run=env['GITHUB_RUN_ID'], revision=env['EXPECT_HEAD'],
                              merge=env['GITHUB_SHA'], nonce=secrets.token_hex(16))
               raw = json.dumps(payload, sort_keys=True, separators=(',',':')).encode()
-              for _ in range(20):
-                  if send(raw)[0] == 401:
+              for _ in range(32):
+                  status = send(raw)[0]
+                  if status == 401:
                       break
-                  time.sleep(3)
+                  time.sleep(4)
               else:
                   raise SystemExit('Shadow route unavailable')
               print('Unsigned request rejected',flush=True)
