@@ -57,3 +57,33 @@ one authoritative durable store; copying or resetting a live store is unsafe.
 Production blockers: independent grant and drain evidence, real terminal receipt
 semantics, protected durable storage, restricted transport, and a separately
 approved supervised comparison. Do not use synthetic passes as cutover proof.
+
+## Enrollment continuity and benchmark hold points
+
+Use the private transferCustody transaction, not a controller RPC or the
+fixture bootstrap. A reviewed initial enrollment must already exist. An
+empty ledger, an old ledger without grant bindings, or a partially migrated
+freeze must stay blocked. Never manufacture enrollment from a controller
+name, workflow secret name, read-only GET or a fixture. A drifted baseline
+requires investigation and separate reconciliation, not automatic rebasing.
+
+- Persist the operator ledger and apex state together. Freeze binds the old
+  three grant identifiers and three settled readbacks. Activation requires
+  fresh matching observations of those same baselines and distinct new
+  per-sink identifiers. Later freeze must deny the exact enrolled grants.
+- Enforce the entire enrolled bundle on dispatch and recovery, including
+  after a restart. Identifiers are not evidence that real credentials were
+  loaded correctly. Independent credential inventory, revocation evidence,
+  and actual external enforcement remain mandatory.
+- Before timing live operations, prove that direct DNS secrets are no longer
+  available to any client, including historical workflow reruns, preview,
+  publication, scheduler and issue paths. Remove repository contents-write
+  from clients and independently protect the recovery branch. Check external
+  writers separately; source inspection cannot establish provider denial.
+- Compare the same ordinary, Cloudflare and Bunny STOP/START pairs in that
+  order, one owner at a time. Use the same control revision semantics, TTL,
+  provider baselines and probe budget. Measure issue event to both API
+  confirmations, inventory persistence, authoritative visibility and alert
+  delivery separately. Verify restoration after every pair; stop on ambiguity,
+  incomplete settlement, new controls, or drift. Do not infer resolver cache
+  convergence from API confirmation. Synthetic timings are not live results.

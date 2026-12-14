@@ -19,7 +19,7 @@ const evidence=()=>({at:now,receipt:h('4')});
 async function body(s,op,{nonce='1'.repeat(32),from='actions',to='northflank'}={}){
   return {version:1,scope:'apex-a-aaaa-only',op,epoch:s.epoch,stateDigest:await sha256(snapshot(s)),from,to,stamp:now,nonce,
     drain:{writer:from,schedulerDisabled:true,runningJobs:0,activeProcesses:0,clientRequests:0,evidence:evidence()},
-    fences:Object.fromEntries(sinks.map(k=>[k,{scope:'apex-a-aaaa-only',oldGrant:h('5'),oldGrantDenied:true,newGrant:op==='activate'?h('6'):null,newGrantScoped:op==='activate',evidence:evidence()}])),
+    fences:Object.fromEntries(sinks.map((k,i)=>[k,{scope:'apex-a-aaaa-only',oldGrant:h((from==='actions'?'123':'456')[i]),oldGrantDenied:true,newGrant:op==='activate'?h((from==='actions'?'456':'789')[i]):null,newGrantScoped:op==='activate',evidence:evidence()}])),
     settlement:Object.fromEntries(sinks.map(k=>[k,{stage:s.active?.stages[k]??'not-in-plan',terminal:true,pending:0,disposition:'settled',baseline:s.active?.stages[k]==='verified'?s.active.plan.targets[k]:h('7'),readback:s.active?.stages[k]==='verified'?s.active.plan.targets[k]:h('7'),evidence:evidence()}])),
     control:op==='activate'?control:null,ordinaryCheckpoint:op==='activate'?cp:null};
 }
@@ -153,4 +153,30 @@ test('actual verified receipt permits separate supervised freeze',async()=>{
   const b=await body(s,'recover');
   Object.assign(b.settlement.desec,{baseline:h('3'),readback:h('3'),disposition:'committed'});
   assert.equal((await apply(s,b)).accepted,true);
+});
+
+for(const sink of sinks)test('activation rejects a new matching baseline after freeze: '+sink,async()=>{
+  const s=initial(),f=structuredClone(await apply(s,await body(s,'freeze')));
+  const b=await body(f.state,'activate',{nonce:'2'.repeat(32)});
+  Object.assign(b.settlement[sink],{baseline:h('8'),readback:h('8')});
+  const result=await apply(f.state,b,f.ledger);
+  assert.equal(result.accepted,false);
+  assert.equal(result.state.owner,null);
+  assert.deepEqual(result.ledger,f.ledger);
+});
+test('cross-provider grant reuse and later substituted denial are refused',async()=>{
+  const s=initial(),f=await apply(s,await body(s,'freeze'));
+  const b=await body(f.state,'activate',{nonce:'2'.repeat(32)});
+  for(const id of [b.fences.recovery.oldGrant,b.fences.recovery.newGrant]){
+    const reused=structuredClone(b);reused.fences.desec.newGrant=id;
+    assert.equal((await apply(f.state,reused,f.ledger)).accepted,false);
+  }
+  const a=structuredClone(await apply(f.state,b,f.ledger));
+  assert.equal(a.accepted,true);
+  const reverse=await body(a.state,'freeze',{nonce:'3'.repeat(32),from:'northflank',to:'actions'});
+  reverse.fences.desec.oldGrant=h('e');
+  assert.equal((await apply(a.state,reverse,a.ledger)).accepted,false);
+  delete a.ledger.enrolled;
+  reverse.fences.desec.oldGrant=b.fences.desec.newGrant;
+  assert.equal((await apply(a.state,reverse,a.ledger)).accepted,false);
 });

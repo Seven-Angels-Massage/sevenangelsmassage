@@ -5,10 +5,10 @@ import {mkdtempSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {randomBytes,createHmac} from 'node:crypto';
-import {bindCustody} from './private_custody.mjs';
+import {bindCustody,transferCustody} from './private_custody.mjs';
 import {initialState,transition} from './state.mjs';
 import {canonical,BROKER_PATH} from './writer_admission.mjs';
-import {applyHandoff,verifyHandoff,snapshot,sha256,signedBytes} from './operator_handoff.mjs';
+import {snapshot,sha256,signedBytes} from './operator_handoff.mjs';
 
 const random=()=>randomBytes(32).toString('hex');
 const stages=['cloudflare','desec','recovery'];
@@ -39,7 +39,7 @@ function fixture(t){
   put(transition(initialState(),'operator',{op:'activate',owner:'actions',control,epoch:0,
     ordinaryCheckpoint:cp,evidence:random()}).state);
   kv.put('apex-auth-v1',ledger());
-  kv.put('operator',ledger());
+
   const admission={APEX_ADMISSION_ACTIONS_KEY:random(),APEX_ADMISSION_NORTHFLANK_KEY:random()};
   const env={...admission,APEX_OPERATOR_APPROVAL_KEY:random(),APEX_OPERATOR_VERIFIER_KEY:random()};
   const calls=[],reads=[],fault={},values=map(random);
@@ -87,8 +87,9 @@ function fixture(t){
       canonical(actor,stamp,nonce,await sha256(body),BROKER_PATH)).digest('hex');
     return {actor,body,nonce,stamp,signature};
   }
-  // Simulated controller admission grants rotate; providers remain broker-only.
-  let old=map(random);
+  // Seed only the SQLite fixture. No production grant is installed here.
+  let old=map(s=>providers[s].grantId);
+  kv.put('operator-ledger-v1',{...ledger(),handoff:null,enrolled:{owner:'actions',grants:old}});
   async function transfer(op,from,to){
     const s=state(),fresh=map(random),activate=op==='activate';
     const evidence=()=>({at:now,receipt:random()});
@@ -102,13 +103,12 @@ function fixture(t){
       control:activate?control:null,ordinaryCheckpoint:activate?cp:null});
     const digest=await sha256(body);
     const mac=(key,role)=>createHmac('sha256',Buffer.from(key,'hex')).update(signedBytes(role,digest)).digest('hex');
-    const admitted=await verifyHandoff({body,approval:mac(env.APEX_OPERATOR_APPROVAL_KEY,'approval'),
-      verification:mac(env.APEX_OPERATOR_VERIFIER_KEY,'verification')},env,s,now);
-    const ok=storage.transactionSync(()=>{
-      const r=applyHandoff(state(),kv.get('operator'),admitted,now);
-      put(r.state);kv.put('operator',r.ledger);return r.accepted;
-    });
-    if(ok&&activate)old=fresh;
+    const ok=await transferCustody(storage,{body,approval:mac(env.APEX_OPERATOR_APPROVAL_KEY,'approval'),
+      verification:mac(env.APEX_OPERATOR_VERIFIER_KEY,'verification')},env,()=>now);
+    if(ok&&activate){
+      old=fresh;
+      for(const s of stages)providers[s].grantId=fresh[s];
+    }
     return ok;
   }
   return {state,reopen,bind,sign,reserve,transfer,calls,reads,fault,values,providers,kv,sink,admission,
@@ -175,4 +175,47 @@ test('writer identities, other sink and observer cannot exercise private provide
   f.providers.desec.grantId=random();f.providers.desec.scope='zone-wide';
   assert.throws(f.bind,/custody/);
   assert.deepEqual(f.calls,[]);
+});
+
+for(const fault of ['missing','frozen','different owner','other provider changed']){
+  test('no dispatch with invalid custody after restart: '+fault,async t=>{
+    const f=fixture(t);f.reserve();const row=f.kv.get('operator-ledger-v1');
+    if(fault==='missing')delete row.enrolled;
+    if(fault==='frozen')row.handoff={};
+    if(fault==='different owner')row.enrolled.owner='northflank';
+    if(fault==='other provider changed')row.enrolled.grants.recovery=random();
+    f.kv.put('operator-ledger-v1',row);f.reopen();
+    assert.equal((await f.bind().dispatch(await f.sign('actions','cloudflare'))).accepted,false);
+    assert.deepEqual(f.calls,[]);
+    assert.equal(f.state().active.stages.cloudflare,'reserved');
+  });
+}
+test('enrollment drift during preparation prevents even one send',async t=>{
+  const f=fixture(t);f.reserve();
+  const prepare=f.providers.cloudflare.prepare;
+  f.providers.cloudflare.prepare=async c=>{
+    const op=await prepare(c);
+    const row=f.kv.get('operator-ledger-v1');row.enrolled.grants.desec=random();f.kv.put('operator-ledger-v1',row);
+    return op;
+  };
+  assert.equal((await f.bind().dispatch(await f.sign('actions','cloudflare'))).status,'held');
+  assert.deepEqual(f.calls,[]);
+});
+test('changed enrollment blocks acknowledged recovery without another read or send',async t=>{
+  const f=fixture(t);f.reserve();f.fault.cloudflare='read';
+  assert.equal((await f.bind().dispatch(await f.sign('actions','cloudflare'))).status,'held');
+  const count=f.reads.length;
+  const row=f.kv.get('operator-ledger-v1');row.enrolled.grants.recovery=random();f.kv.put('operator-ledger-v1',row);
+  f.reopen();delete f.fault.cloudflare;
+  assert.equal((await f.bind().recoverAcknowledged('cloudflare')).status,'held');
+  assert.equal(f.reads.length,count);assert.deepEqual(f.calls,['cloudflare']);
+});
+test('valid signatures never bootstrap an empty or substituted operator ledger',async t=>{
+  const f=fixture(t);
+  for(const value of [ledger(),{...ledger(),handoff:null,enrolled:{owner:'actions',grants:map(random)}}]){
+    f.kv.put('operator-ledger-v1',value);
+    assert.equal(await f.transfer('freeze','actions','northflank'),false);
+    assert.equal(f.state().owner,'actions');
+    assert.deepEqual(f.kv.get('operator-ledger-v1'),value);
+  }
 });

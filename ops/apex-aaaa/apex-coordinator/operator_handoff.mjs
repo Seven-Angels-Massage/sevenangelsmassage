@@ -58,6 +58,10 @@ function valid(body,state,now){
     if(stage==='verified'&&(body.settlement[s].disposition==='rejected'||
        body.settlement[s].readback!==state.active.plan.targets[s]))return false;
   }
+  // Grant identifiers must be scoped separately; no cross-sink recycling.
+  const ids=SINKS.flatMap(k=>body.op==='activate'?
+    [body.fences[k].oldGrant,body.fences[k].newGrant]:[body.fences[k].oldGrant]);
+  if(new Set(ids).size!==ids.length)return false;
   // A distinct independently observed baseline is mandatory for activation.
   // state.transition also validates complete revisions and the checkpoint.
   if(body.op==='activate'&&(!exact(body.control,['4','25','32'])||
@@ -92,9 +96,16 @@ export function applyHandoff(current,ledger,admitted,now=Date.now()){
   // A later grant enrollment must match the exact prior frozen handoff,
   // previous credential identifiers and independent fresh readbacks.
   const prior=ledger.handoff;
+  // Only the initial rehearsal can start with an empty operator ledger.
+  // Later denial evidence must identify the actual last enrolled grants.
+  if(b.op!=='activate'&&(prior||(
+    (ledger.lastNow!==0||ledger.entries.length||ledger.enrolled!==undefined)&&
+    (ledger.enrolled?.owner!==b.from||
+      SINKS.some(s=>ledger.enrolled?.grants?.[s]!==b.fences[s].oldGrant)))))return deny;
   if(b.op==='activate'&&(!prior||prior.from!==b.from||prior.to!==b.to||
      prior.epoch!==current.epoch||current.handoff?.evidence!==prior.digest||
      b.stamp<prior.at||SINKS.some(s=>prior.oldGrants?.[s]!==b.fences[s].oldGrant||
+       prior.baselines?.[s]!==b.settlement[s].readback||
        b.fences[s].evidence.at<prior.at||b.settlement[s].evidence.at<prior.at)||
      b.drain.evidence.at<prior.at))return deny;
   if(live.some(x=>x.nonce===b.nonce)||live.length>=LIMIT)return deny;
@@ -103,7 +114,10 @@ export function applyHandoff(current,ledger,admitted,now=Date.now()){
     const cmd=b.op==='activate'?{op:'activate',owner:b.to,epoch:b.epoch,evidence:admitted.digest,control:b.control,ordinaryCheckpoint:b.ordinaryCheckpoint}:
       {op:b.op==='recover'?'recover-to-frozen':'freeze',epoch:b.epoch,evidence:admitted.digest};
     const state=transition(current,'operator',cmd).state;
+    updated.enrolled=b.op==='activate'?{owner:b.to,
+      grants:Object.fromEntries(SINKS.map(s=>[s,b.fences[s].newGrant]))}:null;
     updated.handoff=b.op==='activate'?null:{from:b.from,to:b.to,epoch:state.epoch,digest:admitted.digest,at:now,
+      baselines:Object.fromEntries(SINKS.map(s=>[s,b.settlement[s].readback])),
       oldGrants:Object.fromEntries(SINKS.map(s=>[s,b.fences[s].oldGrant]))};
     return {state,ledger:updated,accepted:true};
   }catch{return {...deny,ledger:updated};}

@@ -3,7 +3,7 @@
 import {createProviderBroker} from './broker_executor.mjs';
 import {finishDispatch} from './broker_dispatch.mjs';
 import {verify,applyVerified} from './writer_admission.mjs';
-import {snapshot} from './operator_handoff.mjs';
+import {snapshot,verifyHandoff,applyHandoff} from './operator_handoff.mjs';
 
 const stages=['cloudflare','desec','recovery'];
 const denied=()=>({accepted:false,status:'denied'});
@@ -27,22 +27,40 @@ export function bindCustody(storage,{admission,providers,verifyPlan,clock=Date.n
        typeof providers[s].prepare!=='function'||typeof providers[s].readDigest!=='function'))
     throw Error('invalid broker custody');
   const state=()=>storage.kv.get('apex-v1');
+  // Operator enrollment and the provider bundle must agree for ALL sinks.
+  // Never infer bootstrap authority from an owner string or a missing ledger.
+  function enrolled(actor){
+    const ledger=storage.kv.get('operator-ledger-v1');
+    return ledger?.handoff===null&&ledger.enrolled?.owner===actor&&state()?.owner===actor&&
+      stages.every((s,i)=>ledger.enrolled.grants?.[s]===grants[i]&&
+        providers[s].grantId===grants[i]&&providers[s].scope==='apex-a-aaaa-only');
+  }
+  function assertBound(c){
+    if(!enrolled(c.actor)||!matches(state(),c))throw Error('stale custody');
+  }
   const adapters={};
   for(const stage of stages){
     const p=providers[stage],grantId=p.grantId;
     adapters[stage]={
-      readDigest:c=>p.readDigest(c),
+      async readDigest(c){
+        assertBound(c);
+        const value=await p.readDigest(c);
+        assertBound(c);
+        return value;
+      },
       async prepare(c){
+        assertBound(c);
         const op=await p.prepare(structuredClone(c));
+        assertBound(c);
         if(op.kind!=='write')return op;
         return {kind:op.kind,target:op.target,async sendOnce(){
-          if(p.grantId!==grantId)throw Error('grant changed');
+          assertBound(c);
           // Positive terminal response for this exact call only, never a GET.
           const result=await op.sendOnce();
           if(result?.committed!==true||!hash(result.receipt)||result.target!==c.target)
             throw Error('unconfirmed');
           storage.transactionSync(()=>{
-            if(!matches(state(),c))throw Error('stale claim');
+            assertBound(c);
             storage.kv.put(key(stage),{claim:c,grantId,receipt:result.receipt});
           });
           return true;
@@ -61,7 +79,7 @@ export function bindCustody(storage,{admission,providers,verifyPlan,clock=Date.n
       if(!current||!prior)return false;
       const n=applyVerified(current,prior,{...a,command:{op:'status'}},clock());
       if(n.nonces!==prior)storage.kv.put('apex-auth-v1',n.nonces);
-      return n.accepted&&current.owner===a.actor;
+      return n.accepted&&enrolled(a.actor);
     });
     return ok?execute(a):denied();
   }
@@ -69,12 +87,12 @@ export function bindCustody(storage,{admission,providers,verifyPlan,clock=Date.n
     if(!stages.includes(stage))return denied();
     const row=storage.kv.get(key(stage)),p=providers[stage];
     if(!row||row.claim?.stage!==stage||row.grantId!==p.grantId||
-       !hash(row.receipt)||!matches(state(),row.claim))return held();
+       !hash(row.receipt)||!matches(state(),row.claim)||!enrolled(row.claim.actor))return held();
     let readback;
     try{readback=await p.readDigest(structuredClone(row.claim));}catch{return held();}
     return storage.transactionSync(()=>{
       if(snapshot(storage.kv.get(key(stage)))!==snapshot(row)||row.grantId!==p.grantId||
-         !matches(state(),row.claim))return held();
+         !matches(state(),row.claim)||!enrolled(row.claim.actor))return held();
       const next=finishDispatch(state(),row.claim,{terminal:true,disposition:'committed',readback});
       if(!next.accepted)return held();
       storage.kv.put('apex-v1',next.state);
@@ -82,4 +100,25 @@ export function bindCustody(storage,{admission,providers,verifyPlan,clock=Date.n
     });
   }
   return {dispatch,recoverAcknowledged};
+}
+
+
+// Private operator only, never exposed on the controller dispatch interface.
+// No first-use enrollment: a missing or incomplete ledger blocks a handoff.
+export async function transferCustody(storage,envelope,env,clock=Date.now){
+  const kv=storage.kv;
+  const admitted=await verifyHandoff(envelope,env,kv.get('apex-v1'),clock());
+  if(!admitted)return false;
+  return storage.transactionSync(()=>{
+    const current=kv.get('apex-v1'),ledger=kv.get('operator-ledger-v1');
+    if(!current||!ledger)return false;
+    if(admitted.body.op==='activate'){
+      if(!ledger.handoff||ledger.enrolled!==null)return false;
+    }else if(ledger.handoff!==null||!ledger.enrolled)return false;
+    const result=applyHandoff(current,ledger,admitted,clock());
+    if(!result.accepted)return false;
+    kv.put('operator-ledger-v1',result.ledger);
+    kv.put('apex-v1',result.state);
+    return true;
+  });
 }
