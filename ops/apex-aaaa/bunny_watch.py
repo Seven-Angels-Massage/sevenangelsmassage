@@ -60,7 +60,7 @@ def render_alert(alert, now, duration_ms, run_id):
         "restored": ("ACTIVE", "recovery", "Bunny-managed records are now published on both authoritative DNS providers."),
         "stop": ("STOPPED", "transition", "STOP requested. Both authoritative DNS providers confirm the Bunny withdrawal."),
         "withdraw": ("AUTO_WITHDRAWN", "transition", "Both authoritative DNS providers confirm automatic withdrawal of the Bunny records."),
-        "https_failure": ("HOLD", "transition", "The listed Bunny addresses failed two consecutive pinned HTTPS redirect surveys."),
+        "https_failure": ("HOLD", "transition", "The listed Bunny addresses failed two consecutive pinned HTTPS redirect surveys. This alert does not withdraw DNS records or confirm current publication."),
         "https_recovery": ("ACTIVE", "recovery", "The listed Bunny addresses passed the pinned HTTPS redirect checks again."),
     }[alert.kind]
     redirect = alert.kind in {"https_failure", "https_recovery"}

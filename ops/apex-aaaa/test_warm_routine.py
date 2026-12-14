@@ -100,3 +100,26 @@ class PlannerTests(TestCase):
         with self.assertRaises(dns.ControllerError):
             self.planner(stale)
         self.assertEqual(self.fixture.wire.calls,[])
+
+    def degraded(self):
+        with patch.object(dual_controller,"observe_managed_source",return_value=("hold",(),"AAAA_HTTPS_HOLD")), \
+             patch.object(bunny_watch,"observe",return_value=({},[],self.bunny)), \
+             patch("managed_discovery.enabled",return_value=False):
+            return self.planner(deepcopy(self.fixture.controls))
+
+    def test_transient_sibling_failure_requires_fresh_matching_round(self):
+        self.desired["A"]=("172.64.80.1",)
+        with patch("warm_routine.monotonic",side_effect=[10,70]):
+            with self.assertRaisesRegex(dns.ControllerError,"repeat discovery"):
+                self.degraded()
+            self.assertEqual(self.fixture.wire.calls,[])
+            self.assertIn("172.64.80.1",self.degraded().plan.cloudflare_target)
+        self.assertEqual(self.fixture.wire.calls,[])
+
+    def test_changed_or_expired_candidate_not_confirmed(self):
+        with patch("warm_routine.monotonic",side_effect=[10,70,300]):
+            for ip in ("172.64.80.1","104.21.65.88","104.21.65.88"):
+                self.desired["A"]=(ip,)
+                with self.assertRaisesRegex(dns.ControllerError,"repeat discovery"):
+                    self.degraded()
+        self.assertEqual(self.fixture.wire.calls,[])

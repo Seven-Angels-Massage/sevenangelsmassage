@@ -7,6 +7,7 @@ No synthetic verification or notification escapes this module as live evidence.
 from copy import deepcopy
 from dataclasses import dataclass
 from threading import Lock
+from time import monotonic
 
 import apex_ipv4
 import apex_switch
@@ -133,6 +134,7 @@ class ManagedPlanner:
     def __init__(self, *, providers, read_states, load_checkpoints, source_ready,
                  minimum_ttl, verify_bunny_mirror, now, a_observer=apex_ipv4.observe,
                  bunny_cycle=bunny_watch.production_cycle, durable=None, start_token=None, probes=None):
+        self.pending_pair = None
         self.providers, self.read_states, self.load = providers, read_states, load_checkpoints
         self.source_ready, self.minimum_ttl = source_ready, minimum_ttl
         self.verify_bunny_mirror, self.now = verify_bunny_mirror, now
@@ -146,6 +148,9 @@ class ManagedPlanner:
                   **({"probe_runner":self.probes.run} if self.probes is not None else {}))
 
     def __call__(self, control):
+        # Single scheduler. Consume evidence even on exceptions/restarts:
+        # a prior observation cannot authorize a write by itself.
+        previous, self.pending_pair = self.pending_pair, None
         import warm_admission
         def fresh_states():
             value = self.read_states()
@@ -218,6 +223,24 @@ class ManagedPlanner:
         targets = {kind: coordinator.plans[kind].target for kind in ("A","AAAA")}
         require(all(live[ip] == target[ip] for ip in live.keys() & target.keys()),
                 "Planner metadata repair held")
+        # Only routine Cloudflare managed replacements. Never delay a
+        # withdrawal, bootstrapping an empty family, or a manual switch.
+        decisions = {"A":ar[0], "AAAA":vr["decision"]}
+        for kind, sibling, comment in (
+                ("A","AAAA",apex_ipv4.COMMENT),
+                ("AAAA","A",dual_controller.MANAGED_AAAA_COMMENT)):
+            if decisions[kind]["action"] != "sync" or decisions[sibling]["action"] != "hold":
+                continue
+            def managed(rows):
+                return sorted(ip for ip,row in rows.items() if row.get("comment")==comment)
+            old, new = managed(live), managed(target)
+            if old and new and old != new:
+                evidence = (deepcopy(control), kind, old, new, decisions[sibling]["reason"],
+                            loaded["epoch"] if loaded else None)
+                stamp = monotonic()
+                if not previous or previous[0] != evidence or not 45 <= stamp-previous[1] <= 150:
+                    self.pending_pair = (evidence, stamp)
+                    raise dns.ControllerError("Managed pair held: repeat discovery required")
         checkpoints={"A":ar[1],"AAAA":vr.get("checkpoint",saved["AAAA"]),"bunny":saved["bunny"]}
         durable=self.durable.prepared(loaded,checkpoints,alerts) if loaded else None
         epoch=loaded["epoch"] if loaded else None

@@ -31,8 +31,11 @@ def control_snapshot():
                                           issue_id=priority.ISSUES[number])
     with ThreadPoolExecutor(max_workers=3) as pool:
         states = dict(zip(priority.ISSUES, pool.map(read, priority.ISSUES)))
-    if any(s.state not in {"open", "closed"} for s in states.values()):
-        raise dns.ControllerError("Managed discovery control unavailable")
+    unavailable = sorted(n for n,s in states.items() if s.state not in {"open", "closed"})
+    if unavailable:
+        # Never log response bodies or retry while a STOP may be pending.
+        raise dns.ControllerError("Managed discovery control unavailable: " +
+                                  ", ".join(f"#{n}" for n in unavailable))
     return {n: (s.state, s.closed_at) for n, s in states.items()}
 
 
