@@ -28,11 +28,20 @@ class TransportTests(TestCase):
 
     def test_heartbeat_allowlist_one_get_no_redirect(self):
         for url in ("http://sm.hetrixtools.net/hash","https://sm.hetrixtools.net.evil.test/hash",
-                    "https://user@sm.hetrixtools.net/hash","https://sm.hetrixtools.net/hash?secret=x"):
+                    "https://user@sm.hetrixtools.net/hash","https://sm.hetrixtools.net/hash?secret=x",
+                    "https://sm.hetrixtools.net/hb/?s=fixture&s=other",
+                    "https://sm.hetrixtools.net/hb/?s=",
+                    "https://sm.hetrixtools.net/hb/?s=fixture#fragment"):
             with self.assertRaises(chat.NotificationError):HeartbeatOnce(url)
         h=Mock();h.request.return_value=(302,{},b'')
         self.assertFalse(HeartbeatOnce("https://sm.hetrixtools.net/fixture",h)())
         h.request.assert_called_once_with("GET","https://sm.hetrixtools.net/fixture")
+
+    def test_documented_heartbeat_url(self):
+        url="https://sm.hetrixtools.net/hb/?s=fixture"
+        h=Mock();h.request.return_value=(200,{},b"")
+        self.assertTrue(HeartbeatOnce(url,h)())
+        h.request.assert_called_once_with("GET",url)
 
 
 class ReportingTests(TestCase):

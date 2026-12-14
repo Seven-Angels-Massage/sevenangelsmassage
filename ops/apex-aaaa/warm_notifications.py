@@ -48,8 +48,10 @@ class HeartbeatOnce:
     def __init__(self,url,http=None):
         try:
             p=urlsplit(url)
-            if (p.scheme!="https" or p.netloc!="sm.hetrixtools.net" or p.fragment
-                or p.query or not p.path.startswith("/") or len(p.path)<2):
+            documented = p.path == "/hb/" and re.fullmatch(r"s=[A-Za-z0-9_-]+", p.query)
+            legacy = not p.query and re.fullmatch(r"/[A-Za-z0-9_-]+", p.path)
+            if (p.scheme!="https" or p.netloc!="sm.hetrixtools.net" or "#" in url
+                or not (documented or legacy)):
                 raise ValueError()
         except (TypeError,ValueError):
             raise chat.NotificationError("Invalid apex heartbeat endpoint") from None

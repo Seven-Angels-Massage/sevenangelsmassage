@@ -119,7 +119,7 @@ jobs:
         timeout-minutes: 2
         env: &ordinary_env
           GITHUB_TOKEN: ${{ github.token }}
-          CLOUDFLARE_APEX_AAAA_TOKEN: ${{ secrets.CLOUDFLARE_APEX_AAAA_TOKEN }}
+          CLOUDFLARE_APEX_AAAA_TOKEN: ${{ secrets.CLOUDFLARE_APEX_OBSERVER_TOKEN }}
           ORDINARY_STATE_PATH: ${{ runner.temp }}/ordinary-apex-switch/state.json
         run: python -u ops/apex-aaaa/ordinary_apex.py prepare
       - name: Save ordinary apex recovery journal before STOP
@@ -140,7 +140,10 @@ jobs:
           (steps.ordinary_prepare.outputs.upload != 'true' || steps.ordinary_backup.outcome == 'success')
         continue-on-error: true
         timeout-minutes: 2
-        env: *ordinary_env
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          CLOUDFLARE_APEX_AAAA_TOKEN: ${{ secrets.CLOUDFLARE_APEX_AAAA_TOKEN }}
+          ORDINARY_STATE_PATH: ${{ runner.temp }}/ordinary-apex-switch/state.json
         run: python -u ops/apex-aaaa/ordinary_apex.py apply
       - name: Observe or apply the apex decision
         id: dns
@@ -157,13 +160,13 @@ jobs:
           DESEC_APEX_ATOMIC_ROUTINE_ENABLED: ${{ vars.DESEC_APEX_ATOMIC_ROUTINE_ENABLED }}
           APEX_IPV6_WITNESS_ENABLED: ${{ github.ref == 'refs/heads/main' && github.event_name != 'push' && !inputs.dual_preview && vars.APEX_IPV6_WITNESS_ENABLED == 'true' }}
           DESEC_APEX_BULK_TOKEN: ${{ github.ref == 'refs/heads/main' && vars.DESEC_APEX_ATOMIC_ROUTINE_ENABLED == 'true' && !inputs.dual_preview && secrets.DESEC_APEX_BULK_TOKEN || '' }}
-          DESEC_APEX_A_TOKEN: ${{ github.ref == 'refs/heads/main' && vars.DESEC_APEX_ATOMIC_ROUTINE_ENABLED == 'true' && !inputs.dual_preview && secrets.DESEC_APEX_A_TOKEN || '' }}
+          DESEC_APEX_A_TOKEN: ${{ github.ref == 'refs/heads/main' && vars.DESEC_APEX_ATOMIC_ROUTINE_ENABLED == 'true' && !inputs.dual_preview && secrets.DESEC_APEX_OBSERVER_TOKEN || '' }}
           GOOGLE_CHAT_WEBHOOK_URL: ${{ github.ref == 'refs/heads/main' && vars.DESEC_APEX_ATOMIC_ROUTINE_ENABLED == 'true' && !inputs.dual_preview && secrets.GOOGLE_CHAT_APEX_AAAA_WEBHOOK || '' }}
           # Durable preparation runs inside the joined controller, retaining its original admission conditions.
           ORDINARY_PREPARATION_ALLOWED: ${{ github.ref == 'refs/heads/main' && vars.APEX_ORDINARY_DURABLE_STATE == 'true' && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && !inputs.dual_preview && (inputs.external_scheduler || inputs.apply))) && steps.switch_gate.outputs.allowed == 'true' && vars.APEX_AAAA_DUAL_MODE == 'enabled' && vars.APEX_A_BACKUP_MODE == 'enabled' && vars.EXCLUSIVE_APEX_AAAA_OWNER == 'true' && vars.EXCLUSIVE_APEX_A_OWNER == 'true' && vars.DESEC_APEX_ATOMIC_ROUTINE_ENABLED == 'true' && vars.APEX_AAAA_MODE == 'apply' }}
           ORDINARY_PREPARATION_SAFE: ${{ vars.APEX_ORDINARY_DURABLE_STATE != 'true' && ((github.event_name == 'workflow_dispatch' && !inputs.external_scheduler) || (steps.ordinary_prepare.outcome == 'success' && (steps.ordinary_prepare.outputs.active != 'true' || steps.ordinary_apply.outcome == 'success'))) }}
           GITHUB_TOKEN: ${{ github.token }}
-          DESEC_APEX_AAAA_TOKEN: ${{ github.ref == 'refs/heads/main' && secrets.DESEC_APEX_AAAA_TOKEN || '' }}
+          DESEC_APEX_AAAA_TOKEN: ${{ github.ref == 'refs/heads/main' && secrets.DESEC_APEX_OBSERVER_TOKEN || '' }}
           EXCLUSIVE_APEX_AAAA_OWNER: ${{ vars.EXCLUSIVE_APEX_AAAA_OWNER }}
           APEX_AAAA_DUAL_MODE: ${{ vars.APEX_AAAA_DUAL_MODE }}
           CLOUDFLARE_APEX_AAAA_TOKEN: ${{ github.ref == 'refs/heads/main' && (vars.APEX_AAAA_DUAL_MODE == 'enabled' || inputs.dual_preview) && secrets.CLOUDFLARE_APEX_AAAA_TOKEN || '' }}
@@ -181,6 +184,10 @@ jobs:
             controller="ops/apex-aaaa/dual_controller.py"
           fi
           if [[ "$APPLY_REQUESTED" == "true" ]]; then
+            if [[ "$DESEC_APEX_ATOMIC_ROUTINE_ENABLED" != "true" || "$DESEC_APEX_ATOMIC_ENABLED" != "true" ]]; then
+              echo "Combined deSEC write mode required; split writes disabled."
+              exit 1
+            fi
             if [[ "$APEX_ORDINARY_DURABLE_STATE" == "true" && ( "$ORDINARY_PREPARATION_ALLOWED" != "true" || "$DESEC_APEX_ATOMIC_ROUTINE_ENABLED" != "true" ) ]]; then
               echo "Durable ordinary inventory or atomic routine prerequisites unavailable."
               exit 1
@@ -189,11 +196,7 @@ jobs:
               echo "Live writes are restricted to the main branch."
               exit 1
             fi
-            if [[ "$DESEC_APEX_ATOMIC_ROUTINE_ENABLED" == "true" ]]; then
-              python -u ops/apex-aaaa/routine_atomic.py --aaaa-result-file "$result_file" --a-result-file "$RUNNER_TEMP/apex-a-result.json"
-            else
-              python "$controller" --apply --result-file "$result_file"
-            fi
+            python -u ops/apex-aaaa/routine_atomic.py --aaaa-result-file "$result_file" --a-result-file "$RUNNER_TEMP/apex-a-result.json"
           else
             python "$controller" --result-file "$result_file"
           fi
@@ -263,7 +266,7 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: python ops/apex-aaaa/chat_notify.py --prune
-      - name: Reconcile opt-in Cloudflare apex IPv4 backups
+      - name: Report combined IPv4 checkpoint
         id: ipv4
         if: >-
           always() && steps.checkout.outcome == 'success' && github.ref == 'refs/heads/main' &&
@@ -275,15 +278,6 @@ jobs:
         continue-on-error: true
         timeout-minutes: 3
         env:
-          GITHUB_TOKEN: ${{ github.token }}
-          GOOGLE_CHAT_WEBHOOK_URL: ${{ secrets.GOOGLE_CHAT_APEX_AAAA_WEBHOOK }}
-          CLOUDFLARE_APEX_AAAA_TOKEN: ${{ secrets.CLOUDFLARE_APEX_AAAA_TOKEN }}
-          DESEC_APEX_A_TOKEN: ${{ secrets.DESEC_APEX_A_TOKEN }}
-          EXCLUSIVE_APEX_AAAA_OWNER: ${{ vars.EXCLUSIVE_APEX_AAAA_OWNER }}
-          APEX_AAAA_DUAL_MODE: ${{ vars.APEX_AAAA_DUAL_MODE }}
-          EXCLUSIVE_APEX_A_OWNER: ${{ vars.EXCLUSIVE_APEX_A_OWNER }}
-          APEX_A_BACKUP_MODE: ${{ vars.APEX_A_BACKUP_MODE }}
-          IPV4_STATE_PATH: ${{ runner.temp }}/apex-ipv4-backup/state.json
           DESEC_APEX_ATOMIC_ROUTINE_ENABLED: ${{ vars.DESEC_APEX_ATOMIC_ROUTINE_ENABLED }}
           ATOMIC_ROUTINE_OUTCOME: ${{ steps.dns.outcome }}
           ATOMIC_PERSIST_IPV4: ${{ steps.dns.outputs.persist_ipv4 }}
@@ -301,12 +295,8 @@ jobs:
             [[ "$ATOMIC_ROUTINE_OUTCOME" == "success" && -f "$RUNNER_TEMP/apex-a-result.json" ]]
             exit $?
           fi
-          if [[ "$APEX_ORDINARY_DURABLE_STATE" == "true" ]]; then
-            echo "Durable mode prohibits split IPv4 writer."
-            exit 1
-          fi
-          args=(--apply --result-file "$RUNNER_TEMP/apex-a-result.json")
-          python -u ops/apex-aaaa/apex_ipv4.py "${args[@]}"
+          echo "Split IPv4 writer disabled."
+          exit 1
       - name: Save verified IPv4 backup checkpoint
         id: ipv4_state
         if: ${{ always() && steps.ipv4.outputs.persist_ipv4 == 'true' }}
@@ -488,8 +478,8 @@ jobs:
         env:
           PYTHONUNBUFFERED: "1"
           GITHUB_TOKEN: ${{ github.token }}
-          CLOUDFLARE_APEX_AAAA_TOKEN: ${{ github.ref == 'refs/heads/main' && secrets.CLOUDFLARE_APEX_AAAA_TOKEN || '' }}
-          DESEC_APEX_AAAA_TOKEN: ${{ github.ref == 'refs/heads/main' && secrets.DESEC_APEX_AAAA_TOKEN || '' }}
+          CLOUDFLARE_APEX_AAAA_TOKEN: ${{ github.ref == 'refs/heads/main' && secrets.CLOUDFLARE_APEX_OBSERVER_TOKEN || '' }}
+          DESEC_APEX_AAAA_TOKEN: ${{ github.ref == 'refs/heads/main' && secrets.DESEC_APEX_OBSERVER_TOKEN || '' }}
         run: python -u ops/apex-aaaa/dual_controller.py --result-file "$RUNNER_TEMP/apex-aaaa-result.json"
 
   bunny-watch:
@@ -581,7 +571,7 @@ jobs:
         if: vars.APEX_ORDINARY_DURABLE_STATE != 'true' && github.event.issue.number == 32 && github.event.action == 'closed'
         env:
           GITHUB_TOKEN: ${{ github.token }}
-          CLOUDFLARE_APEX_AAAA_TOKEN: ${{ secrets.CLOUDFLARE_APEX_AAAA_TOKEN }}
+          CLOUDFLARE_APEX_AAAA_TOKEN: ${{ secrets.CLOUDFLARE_APEX_OBSERVER_TOKEN }}
           ORDINARY_STATE_PATH: ${{ runner.temp }}/ordinary-apex-switch/state.json
         run: python -u ops/apex-aaaa/apex_switch.py prepare
       - name: Save ordinary apex recovery journal before STOP
@@ -601,14 +591,14 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
           CLOUDFLARE_APEX_AAAA_TOKEN: ${{ secrets.CLOUDFLARE_APEX_AAAA_TOKEN }}
-          DESEC_APEX_A_TOKEN: ${{ secrets.DESEC_APEX_A_TOKEN }}
-          DESEC_APEX_AAAA_TOKEN: ${{ secrets.DESEC_APEX_AAAA_TOKEN }}
           ORDINARY_STATE_PATH: ${{ runner.temp }}/ordinary-apex-switch/state.json
           APEX_SWITCH_TARGET_PATH: ${{ runner.temp }}/apex-switch-target.json
           APEX_IPV6_WITNESS_ENABLED: ${{ vars.APEX_IPV6_WITNESS_ENABLED == 'true' && github.event.action != 'closed' && contains(fromJSON('[4,25]'), github.event.issue.number) }}
           DESEC_APEX_ATOMIC_ENABLED: ${{ vars.DESEC_APEX_ATOMIC_ENABLED }}
           DESEC_APEX_BULK_TOKEN: ${{ secrets.DESEC_APEX_BULK_TOKEN }}
-        run: python -u ops/apex-aaaa/apex_switch.py apply
+        run: |
+          [[ "$DESEC_APEX_ATOMIC_ENABLED" == "true" ]] || exit 1
+          python -u ops/apex-aaaa/apex_switch.py apply
       - name: Save verified apex switch targets
         id: publication_target
         if: steps.apply.outputs.applied == 'true'
@@ -659,9 +649,9 @@ jobs:
         env:
           APEX_SWITCH_TARGET_PATH: ${{ runner.temp }}/apex-switch-publication/apex-switch-target.json
           GITHUB_TOKEN: ${{ github.token }}
-          CLOUDFLARE_APEX_AAAA_TOKEN: ${{ github.event.issue.number != 32 && secrets.CLOUDFLARE_APEX_AAAA_TOKEN || '' }}
-          DESEC_APEX_A_TOKEN: ${{ github.event.issue.number != 32 && secrets.DESEC_APEX_A_TOKEN || '' }}
-          DESEC_APEX_AAAA_TOKEN: ${{ github.event.issue.number != 32 && secrets.DESEC_APEX_AAAA_TOKEN || '' }}
+          CLOUDFLARE_APEX_AAAA_TOKEN: ${{ github.event.issue.number != 32 && secrets.CLOUDFLARE_APEX_OBSERVER_TOKEN || '' }}
+          DESEC_APEX_A_TOKEN: ${{ github.event.issue.number != 32 && secrets.DESEC_APEX_OBSERVER_TOKEN || '' }}
+          DESEC_APEX_AAAA_TOKEN: ${{ github.event.issue.number != 32 && secrets.DESEC_APEX_OBSERVER_TOKEN || '' }}
           APEX_PUBLICATION_CHAT_ENABLED: ${{ vars.APEX_PUBLICATION_CHAT_ENABLED }}
           GOOGLE_CHAT_WEBHOOK_URL: ${{ vars.APEX_PUBLICATION_CHAT_ENABLED == 'true' && github.run_attempt == 1 && secrets.GOOGLE_CHAT_APEX_AAAA_WEBHOOK || '' }}
         run: python -u ops/apex-aaaa/apex_switch.py monitor
@@ -701,9 +691,9 @@ jobs:
         env:
           APEX_SWITCH_TARGET_PATH: ${{ runner.temp }}/apex-switch-publication/apex-switch-target.json
           GITHUB_TOKEN: ${{ github.token }}
-          CLOUDFLARE_APEX_AAAA_TOKEN: ${{ github.event.issue.number != 32 && secrets.CLOUDFLARE_APEX_AAAA_TOKEN || '' }}
-          DESEC_APEX_A_TOKEN: ${{ github.event.issue.number != 32 && secrets.DESEC_APEX_A_TOKEN || '' }}
-          DESEC_APEX_AAAA_TOKEN: ${{ github.event.issue.number != 32 && secrets.DESEC_APEX_AAAA_TOKEN || '' }}
+          CLOUDFLARE_APEX_AAAA_TOKEN: ${{ github.event.issue.number != 32 && secrets.CLOUDFLARE_APEX_OBSERVER_TOKEN || '' }}
+          DESEC_APEX_A_TOKEN: ${{ github.event.issue.number != 32 && secrets.DESEC_APEX_OBSERVER_TOKEN || '' }}
+          DESEC_APEX_AAAA_TOKEN: ${{ github.event.issue.number != 32 && secrets.DESEC_APEX_OBSERVER_TOKEN || '' }}
           APEX_PUBLICATION_CHAT_ENABLED: ${{ vars.APEX_PUBLICATION_CHAT_ENABLED == 'true' && needs.publication-early.outputs.receipt-ready != 'true' }}
           GOOGLE_CHAT_WEBHOOK_URL: ${{ vars.APEX_PUBLICATION_CHAT_ENABLED == 'true' && needs.publication-early.outputs.receipt-ready != 'true' && github.run_attempt == 1 && secrets.GOOGLE_CHAT_APEX_AAAA_WEBHOOK || '' }}
         run: python -u ops/apex-aaaa/apex_switch.py monitor

@@ -90,3 +90,82 @@ test('same claim cannot settle twice or alter new owner after supervised recover
   assert.equal(finishDispatch(next,r.dispatch,good(r.dispatch)).accepted,false);
   const f=finish(r);assert.equal(finishDispatch(f.state,r.dispatch,good(r.dispatch)).accepted,false);
 });
+
+test('private executor durably claims before I/O and denies concurrent or uncertain replay',async()=>{
+  const {createBrokerExecutor}=await import('./broker_executor.mjs');
+  let state=reserve(),sends=0,release;
+  const pending=new Promise(resolve=>{release=resolve;});
+  const store={kv:{get:()=>structuredClone(state),put:(_,value)=>{state=structuredClone(value);}},
+    transactionSync:f=>f()};
+  const run=createBrokerExecutor(store,{verifyPlan:async(s,c)=>verified(s,c.stage),
+    executeStage:async()=>{assert.equal(state.active.stages.recovery,'in-flight');sends++;await pending;throw Error('timeout');}});
+  const request={actor:'actions',command:cmd(state,'recovery')};
+  const first=run(request);
+  assert.equal((await run(request)).accepted,false);
+  release();
+  assert.equal((await first).status,'held');
+  assert.equal((await run(request)).accepted,false);
+  assert.equal((await run({...request,actor:'northflank'})).accepted,false);
+  assert.equal(sends,1);
+});
+
+import {createProviderBroker} from './broker_executor.mjs';
+for(const scenario of ['write','no-op','superseded','wrong target','unconfirmed','bad readback']){
+  test('broker provider boundary: '+scenario,async()=>{
+    let state=reserve(),writes=0,reads=0;
+    const store={kv:{get:()=>structuredClone(state),put:(_,v)=>{state=structuredClone(v);}},
+      transactionSync:f=>f()};
+    const recovery={
+      async prepare(c){
+        if(scenario==='superseded'){
+          const newer={...down,'32':{mode:'START',revision:'2000-01-03T00:00:00Z'}};
+          state=transition(state,'actions',{op:'observe',control:newer}).state;
+        }
+        return {target:scenario==='wrong target'?h('0'):c.target,
+          kind:scenario==='no-op'?'no-op':'write',
+          async sendOnce(){writes++;return scenario!=='unconfirmed';}};
+      },
+      async readDigest(c){reads++;return scenario==='bad readback'?h('0'):c.target;}
+    };
+    const run=createProviderBroker(store,{verifyPlan:async(s,c)=>verified(s,c.stage),recovery});
+    const request={actor:'actions',command:cmd(state,'recovery')};
+    const outcome=await run(request);
+    assert.equal(outcome.status,['write','no-op'].includes(scenario)?'verified':
+      scenario==='bad readback'?'uncertain':'held');
+    assert.equal((await run(request)).accepted,false);
+    assert.equal(writes,Number(['write','bad readback','unconfirmed'].includes(scenario)));
+    assert.equal(reads,Number(['write','no-op','bad readback'].includes(scenario)));
+  });
+}
+
+test('ordinary STOP saves first, then both provider sends overlap',async()=>{
+  let state=reserve();
+  const store={kv:{get:()=>structuredClone(state),put:(_,v)=>{state=structuredClone(v);}},
+    transactionSync:f=>f()};
+  const sent=[];
+  let release;
+  const pending=new Promise(resolve=>{release=resolve;});
+  const adapter=stage=>({
+    async prepare(c){
+      assert.equal(c.stage,stage);
+      return {target:c.target,kind:'write',async sendOnce(){
+        sent.push(stage);
+        if(stage!=='recovery')await pending;
+        return true;
+      }};
+    },
+    async readDigest(c){return c.target;}
+  });
+  const run=createProviderBroker(store,{verifyPlan:async(s,c)=>verified(s,c.stage),
+    recovery:adapter('recovery'),cloudflare:adapter('cloudflare'),desec:adapter('desec')});
+  const send=stage=>run({actor:'actions',command:cmd(state,stage)});
+  assert.equal((await send('cloudflare')).accepted,false);
+  assert.equal((await send('recovery')).status,'verified');
+  const cf=send('cloudflare');
+  await new Promise(resolve=>setImmediate(resolve));
+  const ds=send('desec');
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.deepEqual(sent,['recovery','cloudflare','desec']);
+  release();
+  assert.deepEqual((await Promise.all([cf,ds])).map(x=>x.status),['verified','verified']);
+});
