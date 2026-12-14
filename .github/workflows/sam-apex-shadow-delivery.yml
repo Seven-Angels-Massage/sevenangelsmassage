@@ -5,7 +5,7 @@ on:
 permissions: {}
 jobs:
   delivery:
-    if: github.event.pull_request.number == 45 && github.event.pull_request.draft && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'dns/northflank-warm-preflight' && github.run_attempt <= 3
+    if: github.event.pull_request.number == 45 && github.event.pull_request.draft && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'dns/northflank-warm-preflight' && github.run_attempt == 1
     runs-on: ubuntu-24.04
     timeout-minutes: 4
     permissions:
@@ -15,7 +15,9 @@ jobs:
         env:
           EXPECT_HEAD: ${{ github.event.pull_request.head.sha }}
         run: |
-          python3 -I - <<'PY'
+          python3 -m venv "$RUNNER_TEMP/isolated-client"
+          "$RUNNER_TEMP/isolated-client/bin/python" -m pip install --disable-pip-version-check --only-binary=:all: requests==2.34.2
+          "$RUNNER_TEMP/isolated-client/bin/python" -I - <<'PY'
           import hashlib, json, os, secrets, sys, time
           from urllib import request, parse, error
           class NoRedirect(request.HTTPRedirectHandler):
@@ -23,23 +25,31 @@ jobs:
                   return None
           client = request.build_opener(NoRedirect)
           endpoint = 'https://sam-apex-coordinator-shadow.sevenangelsmassage.workers.dev/v1/shadow-gh-delivery'
+          import re, requests
+          session = requests.Session()
+          session.trust_env = False
           def send(data, token=None):
               headers = {'Content-Type':'application/json'}
               if token:
                   headers['Authorization'] = 'Bearer ' + token
-              try:
-                  with client.open(request.Request(endpoint, data, headers), timeout=12) as r:
-                      return r.status, r.read(2048)
-              except error.HTTPError as e:
-                  print('HTTP status', e.code, 'edge', e.headers.get('server','none')[:30], 'test', e.headers.get('X-SAM-Shadow','none')[:24],flush=True)
-                  return e.code, b''
+              with session.post(endpoint,data=data,headers=headers,timeout=(5,15),allow_redirects=False,verify=True,stream=True) as r:
+                  body = r.raw.read(16384)
+                  code = re.search(rb'(?:error code: |error |cf-error-code">)(1[0-9]{3})', body, re.I)
+                  marker = r.headers.get("X-SAM-Shadow") == "delivery"
+                  print('status', r.status_code, 'receiver', marker, 'edge_code', code[1].decode() if code else 'none',flush=True)
+                  if r.status_code == 401 and not marker:
+                      raise SystemExit('Unknown endpoint')
+                  return r.status_code, body
           def main():
               env = os.environ
               payload = dict(kind='shadow-only', run=env['GITHUB_RUN_ID'], revision=env['EXPECT_HEAD'],
                              merge=env['GITHUB_SHA'], nonce=secrets.token_hex(16))
               raw = json.dumps(payload, sort_keys=True, separators=(',',':')).encode()
-              for _ in range(32):
+              time.sleep(25)
+              for _ in range(7):
                   status = send(raw)[0]
+                  if status == 403:
+                      raise SystemExit('Access refused')
                   if status == 401:
                       break
                   time.sleep(4)
