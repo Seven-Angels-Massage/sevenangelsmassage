@@ -14,7 +14,7 @@ const denied={accepted:false};
 const enc=new TextEncoder();
 const unhex=s=>Uint8Array.from(s.match(/../g),x=>parseInt(x,16));
 const serviceCases=new Set(['service','service-switches','service-routine','service-normal','service-manual','service-webhook']);
-const cases=['switches','normal','competition','drift','crash-claim','crash-send','handoff','ambiguous','superseded',...serviceCases];
+const cases=['switches','normal','competition','drift','crash-claim','crash-send','handoff','verified-handoff','ambiguous','superseded',...serviceCases];
 const validEnv=(env,now)=>keys.every(k=>hex(env[k]))&&new Set(keys.map(k=>env[k])).size===keys.length&&
  /^[0-9a-f]{32}$/.test(env.SHADOW_RUN??'')&&/^\d{13}$/.test(env.SHADOW_EXPIRES??'')&&now<Number(env.SHADOW_EXPIRES);
 const fresh=(req,env,now)=>validEnv(env,now)&&req.stamp>=now-30000&&req.stamp<=now+5000;

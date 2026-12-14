@@ -112,6 +112,16 @@ function getPlan(input, expected) {
   }
   return plan;
 }
+// A denial, matching GET or signed assertion cannot close an outstanding
+// DNS operation. Only a verified stage or one never begun is eligible.
+export function dnsStagesClear(activePlan) {
+  return ['cloudflare','desec'].every(k=>{
+    const expected=Object.hasOwn(activePlan.plan.targets,k);
+    const present=Object.hasOwn(activePlan.stages,k);
+    return expected===present && (!present || ['reserved','verified'].includes(activePlan.stages[k]));
+  });
+}
+
 export function transition(previous, actor, command) {
   requireThat(previous?.version === 1 && command && typeof command === "object", "invalid state or command");
   const s = structuredClone(previous);
@@ -235,6 +245,7 @@ export function transition(previous, actor, command) {
     case "recover-to-frozen": {
       operator(actor);
       requireThat(s.active?.epoch === epoch && hash(command.evidence), "exact held operation and evidence required");
+      requireThat(dnsStagesClear(s.active), "unresolved DNS stage");
       // Only an independent, privileged operator may invoke this after
       // positively draining/fencing the previous writer and resolving every
       // ambiguous provider write. No timeout, retries, or automatic takeover.

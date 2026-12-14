@@ -3,7 +3,7 @@
 // Two independent trust roles must sign the exact evidence. The verifier
 // must obtain positive real evidence; this module cannot establish truth
 // of attestations or settle provider operations by itself.
-import {transition} from './state.mjs';
+import {transition,dnsStagesClear} from './state.mjs';
 const HEX=/^[a-f0-9]{64}$/, NONCE=/^[a-f0-9]{32}$/;
 const WRITERS=['actions','northflank'], SINKS=['cloudflare','desec','recovery'];
 const MAX_AGE=30000, FUTURE=5000, LIMIT=128, MAX_BODY=96*1024;
@@ -47,7 +47,7 @@ function valid(body,state,now){
     body.from===body.to||!stamp(body.stamp,now)||typeof body.nonce!=='string'||!NONCE.test(body.nonce)||
     !drain(body.drain,body.from,now)||!exact(body.fences,SINKS)||!exact(body.settlement,SINKS))return false;
   if(body.op==='freeze'&&!(state.owner===body.from&&state.active===null))return false;
-  if(body.op==='recover'&&!(state.owner===body.from&&state.active?.actor===body.from&&state.active.epoch===state.epoch))return false;
+  if(body.op==='recover'&&!(state.owner===body.from&&state.active?.actor===body.from&&state.active.epoch===state.epoch&&dnsStagesClear(state.active)))return false;
   if(body.op==='activate'&&!(state.owner===null&&state.active===null&&state.handoff?.from===body.from))return false;
   if(body.op!=='activate'&&(body.control!==null||body.ordinaryCheckpoint!==null))return false;
   // Each provider, including GitHub inventory, must attest exact terminal state.
@@ -55,6 +55,8 @@ function valid(body,state,now){
   for(const s of SINKS) {
     const stage=state.active?.stages?.[s]??'not-in-plan';
     if(!fence(body.fences[s],body.op,now)||!settled(body.settlement[s],stage,now))return false;
+    if(stage==='verified'&&s!=='recovery'&&(body.settlement[s].disposition==='rejected'||
+       body.settlement[s].readback!==state.active.plan.targets[s]))return false;
   }
   // A distinct independently observed baseline is mandatory for activation.
   // state.transition also validates complete revisions and the checkpoint.

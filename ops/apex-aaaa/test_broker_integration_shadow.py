@@ -249,6 +249,15 @@ class Integration(unittest.TestCase):
         self.assertFalse(self.handoff("activate")["accepted"])
         self.assertFalse(self.ask(self.command(a,"desec"))["accepted"])
         self.sink.settle()
+        self.assertFalse(self.handoff("recover")["accepted"])
+        self.assertFalse(self.handoff("activate")["accepted"])
+        self.assertEqual(self.co.state()["active"]["stages"]["desec"],"uncertain")
+        self.assertEqual(self.sink.calls(),["recovery","desec"])
+
+    def test_verified_provider_two_step_handoff(self):
+        self.manual_add();a=self.reserve()
+        for stage in ("recovery","desec"):
+            self.dispatch(a,stage)
         self.assertTrue(self.handoff("recover")["accepted"])
         self.assertIsNone(self.co.state()["owner"])
         self.assertTrue(self.handoff("activate")["accepted"])

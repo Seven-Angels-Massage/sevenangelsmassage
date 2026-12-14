@@ -20,7 +20,7 @@ async function body(s,op,{nonce='1'.repeat(32),from='actions',to='northflank'}={
   return {version:1,scope:'apex-a-aaaa-only',op,epoch:s.epoch,stateDigest:await sha256(snapshot(s)),from,to,stamp:now,nonce,
     drain:{writer:from,schedulerDisabled:true,runningJobs:0,activeProcesses:0,clientRequests:0,evidence:evidence()},
     fences:Object.fromEntries(sinks.map(k=>[k,{scope:'apex-a-aaaa-only',oldGrant:h('5'),oldGrantDenied:true,newGrant:op==='activate'?h('6'):null,newGrantScoped:op==='activate',evidence:evidence()}])),
-    settlement:Object.fromEntries(sinks.map(k=>[k,{stage:s.active?.stages[k]??'not-in-plan',terminal:true,pending:0,disposition:'settled',baseline:h('7'),readback:h('7'),evidence:evidence()}])),
+    settlement:Object.fromEntries(sinks.map(k=>[k,{stage:s.active?.stages[k]??'not-in-plan',terminal:true,pending:0,disposition:'settled',baseline:s.active?.stages[k]==='verified'?s.active.plan.targets[k]:h('7'),readback:s.active?.stages[k]==='verified'?s.active.plan.targets[k]:h('7'),evidence:evidence()}])),
     control:op==='activate'?control:null,ordinaryCheckpoint:op==='activate'?cp:null};
 }
 async function sign(b,keys=env){
@@ -42,17 +42,19 @@ test('two independent signatures, fixed scope, exact snapshot, and freshness',as
   assert.equal(await verifyHandoff(await sign({...b,scope:'www'}),env,s,now),null);
 });
 test('cannot freeze an active plan or recover without independent settlement',async()=>{
-  const s=unknown();
+  const s=transition(pending(),'actions',{op:'receipt',epoch:2,stage:'desec',readback:h('3')}).state;
+  assert.equal((await apply(s,await body(s,'recover'))).accepted,true);
   assert.equal((await apply(s,await body(s,'freeze'))).accepted,false);
   const changes=[
     b=>{b.drain.schedulerDisabled=false;},b=>{b.drain.runningJobs=1;},b=>{b.drain.activeProcesses=1;},
     b=>{b.drain.clientRequests=1;},b=>{delete b.fences.recovery;},
     b=>{b.fences.desec.oldGrantDenied=false;},b=>{b.fences.cloudflare.scope='all-zone';},
     b=>{b.settlement.desec.pending=1;},b=>{b.settlement.desec.terminal=false;},
+    b=>{b.settlement.desec.baseline=b.settlement.desec.readback=h('8');},b=>{b.settlement.desec.disposition='rejected';},
     b=>{b.settlement.desec.readback=h('8');},b=>{b.settlement.desec.disposition='never-submitted';},
     b=>{b.settlement.desec.evidence.at=now-30001;},b=>{b.settlement.desec.stage='reserved';},
   ];
-  for(const mutate of changes){const b=await body(s,'recover');mutate(b);const a=await apply(s,b);assert.equal(a.accepted,false);assert.equal(a.state.active.stages.desec,'uncertain');}
+  for(const mutate of changes){const b=await body(s,'recover');mutate(b);const a=await apply(s,b);assert.equal(a.accepted,false);assert.equal(a.state.active.stages.desec,'verified');}
 });
 test('a revoked grant does not settle a late accepted provider mutation',async()=>{
   const s=pending(),b=await body(s,'recover');
@@ -64,10 +66,10 @@ test('a revoked grant does not settle a late accepted provider mutation',async()
   b.settlement.desec.readback=h('8');
   assert.equal((await apply(s,b)).accepted,false);
   b.settlement.desec.baseline=h('8');
-  const a=await apply(s,b);assert.equal(a.accepted,true);assert.equal(a.state.owner,null);
+  const a=await apply(s,b);assert.equal(a.accepted,false);assert.deepEqual(a.state,s);
 });
 test('separate recovery and enrollment; no same key or new custody before freeze',async()=>{
-  const s=unknown();assert.equal((await apply(s,await body(s,'activate'))).accepted,false);
+  const s=reserve();assert.equal((await apply(s,await body(s,'activate'))).accepted,false);
   const a=await apply(s,await body(s,'recover'));assert.equal(a.accepted,true);assert.equal(a.state.owner,null);
   const b=await body(a.state,'activate',{nonce:'2'.repeat(32)});
   const wrongOld=structuredClone(b);wrongOld.fences.cloudflare.oldGrant=h('9');
@@ -129,11 +131,26 @@ test('synthetic asynchronous provider: revocation blocks new writes but not an a
   const verified=await body(s,'recover',{nonce:'9'.repeat(32)});
   verified.settlement.desec={...verified.settlement.desec,pending:outstanding,terminal:outstanding===0,
     disposition:'committed',readback:value,baseline:value};
-  const frozen=await apply(s,verified);
-  assert.equal(frozen.state.owner,null);assert.equal(frozen.accepted,true);
-  const enrollment=await body(frozen.state,'activate',{nonce:'a'.repeat(32)});
-  enrollment.settlement.desec={...enrollment.settlement.desec,baseline:value,readback:value};
-  const active=await apply(frozen.state,enrollment,frozen.ledger);
-  assert.equal(active.state.owner,'northflank');
+  const denied=await apply(s,verified);
+  assert.equal(denied.accepted,false);assert.deepEqual(denied.state,s);
   await assert.rejects(oldWrite(h('9')),/old grant denied/);
+});
+
+for(const status of ['uncertain','in-flight']){
+  test('signed labels cannot resolve '+status+' DNS after restart',async()=>{
+    const s=JSON.parse(JSON.stringify(status==='uncertain'?unknown():pending()));
+    for(const disposition of ['settled','committed','rejected']){
+      const b=await body(s,'recover');
+      b.settlement.desec.disposition=disposition;
+      assert.equal(await verifyHandoff(await sign(b),env,s,now),null);
+      assert.throws(()=>transition(s,'operator',{op:'recover-to-frozen',
+        epoch:s.epoch,evidence:h('a')}),/unresolved DNS/);
+    }
+  });
+}
+test('actual verified receipt permits separate supervised freeze',async()=>{
+  const s=transition(pending(),'actions',{op:'receipt',epoch:2,stage:'desec',readback:h('3')}).state;
+  const b=await body(s,'recover');
+  Object.assign(b.settlement.desec,{baseline:h('3'),readback:h('3'),disposition:'committed'});
+  assert.equal((await apply(s,b)).accepted,true);
 });

@@ -69,7 +69,15 @@ test('full isolated Worker wrapper, dual signatures, sink fence, restart and han
   const fresh=await admin('status');assert.notEqual(old.instance,fresh.instance);assert.deepEqual(old.fake,fresh.fake);
   await handoff(sign(await read()),409);await admin('settle');
   const recovered=await read();await handoff(sign(recovered,env.APEX_ADMISSION_ACTIONS_KEY),409);
-  const signed=sign(recovered),frozen=await handoff(signed);assert.equal(frozen.state.owner,null);
+  await handoff(sign(recovered),409);
+  assert.equal((await admin('status')).state.active.stages.desec,'in-flight');
+});
+test('clean drained worker handoff survives restart',async()=>{
+  const {admin,writer,sign,handoff}=fixture();
+  const c=(await admin('bootstrap')).state.observed;
+  await admin('revoke');
+  const read=()=>admin('evidence').then(x=>x.body);
+  const signed=sign(await read()),frozen=await handoff(signed);assert.equal(frozen.state.owner,null);
   await handoff(signed,409);await handoff(sign(await read()),409);await admin('propose');
   const a=await admin('status');await admin('restart',503);const b=await admin('status');assert.deepEqual(a.ledger,b.ledger);
   const active=await handoff(sign(await read()));assert.equal(active.state.owner,'northflank');

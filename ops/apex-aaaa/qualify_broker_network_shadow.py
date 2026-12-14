@@ -30,6 +30,7 @@ CASES={
     "test_crash_after_claim_before_send":"crash-claim",
     "test_crash_after_send_before_receipt":"crash-send",
     "test_delayed_provider_settlement_and_two_step_handoff":"handoff",
+    "test_verified_provider_two_step_handoff":"verified-handoff",
     "test_ambiguous_matching_readback_is_not_receipt":"ambiguous",
     "test_change_after_claim_blocks_provider_send":"superseded",
 }

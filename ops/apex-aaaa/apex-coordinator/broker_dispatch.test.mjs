@@ -234,3 +234,19 @@ for(const scenario of ['parallel','stop','uncertain','recheck denied']){
     }
   });
 }
+
+for(const actor of ['actions','northflank'])for(const stage of ['cloudflare','desec']){
+  test('held DNS blocks recovery for '+actor+' / '+stage,()=>{
+    const attempt=claim(reserve(actor,'START'),stage);
+    assert.equal(attempt.accepted,true);
+    const ambiguous=finish(attempt,{...good(attempt.dispatch),readback:null});
+    assert.equal(ambiguous.status,'uncertain');
+    for(const state of [attempt.state,ambiguous.state]){
+      const restored=JSON.parse(JSON.stringify(state));
+      assert.throws(()=>transition(restored,'operator',{op:'recover-to-frozen',
+        epoch:state.epoch,evidence:h('f')}),/unresolved DNS/);
+      assert.equal(claim(restored,stage).accepted,false);
+      assert.deepEqual(restored,state);
+    }
+  });
+}
