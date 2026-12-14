@@ -5,7 +5,7 @@ on:
 permissions: {}
 jobs:
   delivery:
-    if: github.event.pull_request.number == 45 && github.event.pull_request.draft && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'dns/northflank-warm-preflight' && github.run_attempt == 1
+    if: github.event.pull_request.number == 45 && github.event.pull_request.draft && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'dns/northflank-warm-preflight' && github.run_attempt <= 3
     runs-on: ubuntu-24.04
     timeout-minutes: 4
     permissions:
@@ -45,7 +45,7 @@ jobs:
               payload = dict(kind='shadow-only', run=env['GITHUB_RUN_ID'], revision=env['EXPECT_HEAD'],
                              merge=env['GITHUB_SHA'], nonce=secrets.token_hex(16))
               raw = json.dumps(payload, sort_keys=True, separators=(',',':')).encode()
-              time.sleep(25)
+              time.sleep(30)
               for _ in range(7):
                   status = send(raw)[0]
                   if status == 403:
