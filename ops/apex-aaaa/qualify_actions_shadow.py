@@ -9,7 +9,7 @@ import broker_service_shadow as service
 from broker_private_plan import PrivatePlanner
 import test_broker_service_shadow as fixture
 import ordinary_state as store
-import warm_routine as routine
+import bunny_broker
 from warm_provider_adapters import digest,live_view,require
 from qualify_broker_network_shadow import RemoteCoordinator
 
@@ -110,15 +110,55 @@ class IntegratedActions(fixture.IntegratedService):
         return True
 
     def bunny_only(self):
-        control=self.sink.controls()
-        loaded=self.durable.load(control)
-        inv=routine.Inventory(self.sink.source(),self.sink.snapshot)
-        _,alerts,changes,mode,error=fixture.bunny_watch.production_cycle(
-            loaded["payload"]["bunny"],self.fixed_now,routine.CFAAAA(inv,lambda:True),
-            lambda:self.states()[25].state,verify=lambda *a,**kw:True,
-            reserve_probe=self.durable.budget(epoch=loaded["epoch"],control=control,scope="routine"),
-            probe_runner=lambda task,payload,**kw:self.probes.run(task,payload,control=control,**kw))
-        return not changes and not alerts and error is None and mode=="open" and control==self.sink.controls()
+        # Single isolated admission. Neither the writer nor its payload chooses
+        # the broker's source, scope or replay observations.
+        def rebuild(control):
+            durable=fixture.ReplayDurable(self.rpc,providers=self.sink.readers,
+                                          read_controls=self.sink.controls)
+            return bunny_broker.propose(self.make_planner(durable,replay=True),control)
+        def checkpoint(c,state):
+            proposal=rebuild(c["control"])
+            return (proposal.plan is None and c["payload"]==proposal.durable["payload"]
+                and c["generation"]==proposal.durable["generation"]
+                and c["source"]==digest(live_view(proposal.before)))
+        from unittest.mock import patch
+        with patch.object(self.broker,"independent_plan",rebuild), \
+             patch.object(self.broker,"independent_checkpoint",checkpoint):
+            return bunny_broker.reconcile(self.components)
+
+    def bunny_change(self):
+        old=set(self.sink.source())
+        original={ip for rows in self.bunny.values() for ip in rows}
+        self.bunny={"A":("84.17.46.52",),"AAAA":("2400:52e0:1a00::1308:1",)}
+        new={ip for rows in self.bunny.values() for ip in rows}
+        self.cf["A"]=("104.21.65.88",)
+        self.receive(self.packet("bunny",10))
+        self.assertEqual(set(self.sink.source()),old|new)
+        self.assertEqual(self.sink.calls(),["cloudflare","desec"])
+        from unittest.mock import patch
+        with patch.object(self.probes,"result",side_effect=lambda task,payload:
+                  {"verified":False} if task=="publication" else self.replay_probes.result(task,payload)), \
+             patch.object(self.replay_probes,"result",side_effect=lambda task,payload:
+                  {"verified":False} if task=="publication" else fixture.FixtureProbes.result(self.probes,task,payload)):
+            self.receive(self.packet("bunny",11))
+        self.assertEqual(set(self.sink.source()),old|new)
+        self.assertEqual(len(self.sink.calls()),2)
+        self.receive(self.packet("bunny",12))
+        self.receive(self.packet("bunny",13))
+        final=(old-original)|new
+        self.assertEqual(set(self.sink.source()),final)
+        self.assertEqual({ip for snap in self.sink.snapshot().values() for ip in snap.records},final)
+        self.assertEqual(self.sink.calls(),["cloudflare","desec"]*2)
+        self.assertFalse(self.beats)
+        self.restart()
+        self.cf=fixture.deepcopy(fixture.fixtures.SwitchTests.cf)
+        self.receive(self.packet("routine",15))
+        self.assertEqual(self.beats,["beat"])
+        self.assertEqual(set(self.sink.source()),final)
+        self.change(25,"STOP")
+        with self.assertRaises(fixture.dns.ControllerError):
+            self.receive(self.packet("bunny",14))
+        self.assertEqual(len(self.sink.calls()),4)
 
     def receive(self,data):
         def authorize(kind):
