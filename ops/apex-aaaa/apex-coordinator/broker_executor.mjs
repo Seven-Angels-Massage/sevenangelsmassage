@@ -3,6 +3,22 @@
 import {initialState} from './state.mjs';
 import {claimDispatch,finishDispatch} from './broker_dispatch.mjs';
 
+// Only a sibling's progress within the same ordinary operation can
+// invalidate an otherwise identical snapshot and permit a fresh plan check.
+function siblingProgress(before,after,stage){
+  const a=before.active;
+  const sibling=a.kind==='ordinary-normal'?'recovery':
+    a.kind==='switch'&&a.issue==='32'?'cloudflare':null;
+  if(!sibling||![sibling,'desec'].includes(stage))return false;
+  const other=stage==='desec'?sibling:'desec';
+  const prior=a.stages[other],next=after?.active?.stages?.[other];
+  if(!(prior==='reserved'&&['in-flight','verified'].includes(next)||
+       prior==='in-flight'&&next==='verified'))return false;
+  const expected=structuredClone(before);
+  expected.active.stages[other]=next;
+  return JSON.stringify(expected)===JSON.stringify(after);
+}
+
 export function createBrokerExecutor(storage,{verifyPlan,executeStage}){
   const key='apex-v1';
   const read=()=>storage.kv.get(key)??initialState();
@@ -12,17 +28,25 @@ export function createBrokerExecutor(storage,{verifyPlan,executeStage}){
     const command=structuredClone(admitted?.command);
     if(!['actions','northflank'].includes(actor)||command?.op!=='dispatch')
       return denied();
-    const snapshot=read();
-    if(snapshot.owner!==actor||snapshot.active?.actor!==actor||
-       snapshot.active.stages?.[command.stage]!=='reserved')return denied();
-    let verified;
-    try{verified=await verifyPlan(structuredClone(snapshot),structuredClone(command));}
-    catch{return denied();}
-    const reserved=storage.transactionSync(()=>{
-      const next=claimDispatch(read(),actor,command,verified);
-      if(next.accepted)storage.kv.put(key,next.state);
-      return next;
-    });
+    let snapshot=read(),reserved;
+    // At most two sibling transitions (reserved -> in-flight -> verified).
+    // Revalidate from scratch only BEFORE claiming; never retry a send.
+    for(let pass=0;pass<3;pass++){
+      if(snapshot.owner!==actor||snapshot.active?.actor!==actor||
+         snapshot.active.stages?.[command.stage]!=='reserved')return denied();
+      let verified;
+      try{verified=await verifyPlan(structuredClone(snapshot),structuredClone(command));}
+      catch{return denied();}
+      reserved=storage.transactionSync(()=>{
+        const current=read();
+        const next=claimDispatch(current,actor,command,verified);
+        if(next.accepted)storage.kv.put(key,next.state);
+        else if(siblingProgress(snapshot,current,command.stage))return {recheck:current};
+        return next;
+      });
+      if(!reserved.recheck)break;
+      snapshot=reserved.recheck;
+    }
     if(!reserved.accepted)return denied();
     const claim=reserved.dispatch;
     let evidence;

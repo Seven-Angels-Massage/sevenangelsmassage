@@ -169,3 +169,68 @@ test('ordinary STOP saves first, then both provider sends overlap',async()=>{
   release();
   assert.deepEqual((await Promise.all([cf,ds])).map(x=>x.status),['verified','verified']);
 });
+
+import {createBrokerExecutor} from './broker_executor.mjs';
+for(const actor of ['actions','northflank'])for(const mode of ['STOP','START']){
+  test('overlapping provider admission '+actor+' '+mode,async()=>{
+    let state=reserve(actor,mode);
+    if(mode==='STOP')state=finish(claim(state,'recovery')).state;
+    const storage={kv:{get:()=>structuredClone(state),put:(_,v)=>{state=structuredClone(v);}},transactionSync:f=>f()};
+    const sends=[];
+    let release;
+    const pending=new Promise(resolve=>{release=resolve;});
+    const run=createBrokerExecutor(storage,{
+      verifyPlan:async(s,c)=>verified(s,c.stage),
+      async executeStage(c){sends.push(c.stage);await pending;return good(c);}
+    });
+    const requests=['cloudflare','desec'].map(stage=>run({actor,command:cmd(state,stage)}));
+    await new Promise(resolve=>setImmediate(resolve));
+    release();
+    const results=await Promise.all(requests);
+    assert.deepEqual(sends.sort(),['cloudflare','desec']);
+    assert.deepEqual(results.map(r=>r.status),['verified','verified']);
+    if(mode==='START')assert.equal(claim(state,'recovery').accepted,true);
+  });
+}
+
+function normalReservation(){
+  const s=activate(initialState(),'actions');
+  const plan=reserve().active.plan;
+  delete plan.targets.cloudflare;
+  delete plan.journal.targets.cloudflare;
+  return transition(s,'actions',{op:'reserve',epoch:s.epoch,kind:'ordinary-normal',
+    issue:null,mode:null,control,previousOrdinaryCheckpoint:cp.digest,plan}).state;
+}
+for(const scenario of ['parallel','stop','uncertain','recheck denied']){
+  test('ordinary storage and deSEC concurrent admission: '+scenario,async()=>{
+    let state=normalReservation(),checks=0;
+    const sends=[];
+    const storage={kv:{get:()=>structuredClone(state),put:(_,v)=>{state=structuredClone(v);}},transactionSync:f=>f()};
+    const run=createBrokerExecutor(storage,{
+      async verifyPlan(s,c){
+        if(c.stage==='desec'){
+          checks++;
+          if(checks===1&&scenario!=='parallel'){
+            const other=claim(state,'recovery');
+            state=other.state;
+            if(scenario==='stop')state=transition(state,'actions',{op:'observe',control:down}).state;
+            if(scenario==='uncertain')state=finish(other,{...good(other.dispatch),terminal:false}).state;
+          }else if(checks===2&&scenario==='recheck denied')throw Error('changed source');
+        }
+        return verified(s,c.stage);
+      },
+      async executeStage(c){sends.push(c.stage);return good(c);}
+    });
+    const start=stage=>run({actor:'actions',command:cmd(state,stage)});
+    if(scenario==='parallel'){
+      const results=await Promise.all([start('recovery'),start('desec')]);
+      assert.deepEqual(results.map(r=>r.status),['verified','verified']);
+      assert.deepEqual(sends.sort(),['desec','recovery']);
+      assert.ok(checks>=2&&checks<=3);
+    }else{
+      assert.equal((await start('desec')).accepted,false);
+      assert.equal(checks,scenario==='recheck denied'?2:1);
+      assert.deepEqual(sends,[]);
+    }
+  });
+}
