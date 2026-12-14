@@ -179,10 +179,8 @@ jobs:
     permissions:
       contents: read
       issues: read
-    concurrency:
-      group: sevenangelsmassage-desec-apex-aaaa
-      cancel-in-progress: false
-      queue: max
+    # Deliver independently. The private broker serializes shared writes
+    # and validates each event against the latest issue state.
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:

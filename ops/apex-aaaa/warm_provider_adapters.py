@@ -306,16 +306,21 @@ class Reserved:
             require(own is not None and own["digest"] == digest(prior) and set(own["records"]) ==
                     {r["content"] for r in prior["records"]}, "Recovery ownership mismatch")
             require(not prior["retired"], "Pending ordinary retirement must be settled first")
+            # A close/reopen burst can end in the phase already committed.
+            # Trust the last applied phase, never infer it from arrival order.
+            active = prior["phase"] == "active"
+            require(prior["phase"] in ("active", "paused") and
+                    status["applied"][issue]["mode"] == ("START" if active else "STOP"),
+                    "Recovery phase disagrees with applied control")
+            # Empty paused DNS is intentional. Preserve its recovery inventory.
+            # While active, manual removals must not be resurrected.
+            records = ordinary_state.learn(prior["records"], before, exact=active)
             if mode == "STOP":
-                require(prior["phase"] == "active", "STOP requires active inventory")
-                records = ordinary_state.learn(prior["records"], before, exact=True)
                 recovery = ordinary_state.validate_state({**prior, "phase": "paused", "closed_at": state.closed_at,
                                                            "records": records})
                 history = tuple(set(own["records"]) | {r["content"] for r in records})
                 # Persist exact prior and next records before either sink.
             else:
-                require(prior["phase"] == "paused", "START requires paused inventory")
-                records = ordinary_state.learn(prior["records"], before)
                 recovery = ordinary_state.initial(records)
                 history = tuple(own["records"])
             journal = {"phase": "paused", "closed_at": state.closed_at or prior["closed_at"], "records": records}

@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from threading import Lock
 from time import monotonic
 
+import chat_notify
 import controller as dns
 import warm_admission
 import warm_shadow
@@ -52,7 +53,7 @@ class Runtime:
         # Duplicate deliveries are harmless after durable applied revision.
         return self.tick(scheduled=False)
 
-    def tick(self, *, scheduled=True):
+    def tick(self, *, scheduled=True, requested=None, routine_only=False):
         began = self.clock()
         if not self._lock.acquire(blocking=False):
             return Outcome("busy")
@@ -79,6 +80,21 @@ class Runtime:
                 return result("held-unsettled")
             self.rpc({"op":"observe","control":control})
             pending = [number for number in states if control[str(number)] != status["applied"][str(number)]]
+            if routine_only and pending:
+                return result("switch-pending")
+            if requested is not None:
+                # A signed Actions request may only complete its own event.
+                # Re-read after waiting, before any discovery or reservation.
+                n, expected, _, stamp = requested
+                state = states[n]
+                if (state.state != expected or
+                        chat_notify.parsed_time(state.closed_at or state.updated_at) != stamp):
+                    return result("stale-event", n)
+                if n not in pending:
+                    return result("idle", n)
+                if expected == "open" and any(control[str(k)]["mode"] == "STOP" for k in pending):
+                    return result("stop-pending", n)
+                pending = [n]
             if not pending:
                 if not scheduled:
                     return result("idle")

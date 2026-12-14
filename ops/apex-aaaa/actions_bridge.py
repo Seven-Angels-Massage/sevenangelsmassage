@@ -11,6 +11,7 @@ from pathlib import Path
 import re
 import secrets
 import time
+from threading import Condition, Lock
 
 import requests
 
@@ -109,16 +110,22 @@ def runtime_executor(components, *, bunny_only):
     require(runtime.actor=="actions" and isinstance(runtime.reserved,BrokerReserved),
             "Actions requires broker-only runtime")
 
-    def execute(kind,event):
+    writer = Lock()
+    progress = Condition()
+    generation = 0
+
+    def run(kind,event):
         if kind=="bunny":
             require(bunny_only() is True,"Bunny completion not verified")
         elif kind=="routine":
-            outcome=runtime.tick(scheduled=True)
+            outcome=runtime.tick(scheduled=True, routine_only=True)
             reported=components.reporter.scheduled(outcome)
             require(outcome.status in VERIFIED and outcome.cycle and
                     reported in ("acknowledged","no-heartbeat"),"Routine held")
         elif kind=="switch":
-            outcome=runtime.tick(scheduled=False)
+            outcome=runtime.tick(scheduled=False, requested=event)
+            if outcome.status in ("stop-pending","superseded","discovery-superseded"):
+                return outcome.status
             require(outcome.status=="api-verified" and outcome.report is not None,
                     "Switch proof missing")
             result={"status":"api-verified","receipt":outcome.report.receipt}
@@ -127,6 +134,38 @@ def runtime_executor(components, *, bunny_only):
         else:
             raise ValueError("Unknown operation")
         return {"status":"routine-verified","receipt":None}
+
+    def execute(kind, event, *, recheck=None):
+        nonlocal generation
+        # Authentication and durable replay protection precede this gate.
+        # Interrupt read-only discovery immediately, never an in-flight write.
+        if kind == "switch":
+            components.probes.wake()
+        deadline = time.monotonic() + 150
+        for _ in range(80):
+            remaining = deadline - time.monotonic()
+            require(remaining > 0 and writer.acquire(timeout=remaining), "Writer wait expired")
+            try:
+                if recheck is not None:
+                    recheck()
+                result = run(kind, event)
+                if isinstance(result, dict):
+                    if kind == "switch":
+                        with progress:
+                            generation += 1
+                            progress.notify_all()
+                    return result
+                with progress:
+                    seen = generation
+            finally:
+                writer.release()
+            # Only pre-reservation outcomes reach here. A pending STOP must
+            # get its own authenticated request and its own exact receipt.
+            if result == "stop-pending":
+                with progress:
+                    progress.wait_for(lambda: generation != seen,
+                                      timeout=min(2.0, max(0, deadline-time.monotonic())))
+        require(False, "Switch revisions did not settle")
     return execute
 
 

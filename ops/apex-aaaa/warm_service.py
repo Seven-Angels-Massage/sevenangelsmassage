@@ -135,7 +135,7 @@ class Service:
                     # Continue with one fresh vector: one operation at a time,
                     # STOP priority, never assume the event requested a write.
                     self.control_hint.set()
-                if outcome.status == "discovery-superseded":
+                if outcome.status in ("superseded", "discovery-superseded"):
                     # Fresh vector evidence, not an untrusted webhook decision.
                     self.control_hint.set()
                 if scheduled:

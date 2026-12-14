@@ -4,15 +4,16 @@ The host must supply trusted policy, admission and durable run consumption.
 Expose only inside the private broker behind authenticated HTTPS.
 """
 from http.server import BaseHTTPRequestHandler
+import json
 import re
-from threading import Lock
+from threading import BoundedSemaphore
 
 import actions_bridge as bridge
 
 
-def handler(*, key, revision, consume, authorize, execute):
-    """One executor per owner. Reject contenders without queueing stale work."""
-    busy = Lock()
+def handler(*, key, revision, consume, authorize, execute, authorize_switch=None):
+    """Use a threaded host and one shared runtime_executor per owner."""
+    slots = BoundedSemaphore(16)
 
     class Receiver(BaseHTTPRequestHandler):
         def log_message(self, *args):
@@ -50,16 +51,33 @@ def handler(*, key, revision, consume, authorize, execute):
             raw = self.rfile.read(size)
             if len(raw) != size:
                 return self.reply(400)
-            if not busy.acquire(blocking=False):
+            if not slots.acquire(blocking=False):
                 return self.reply(503)
             try:
+                # A signed issue number is only a lookup hint. The callback
+                # supplies the independently verified event and current policy.
+                def policy(kind):
+                    if kind == "switch" and authorize_switch is not None:
+                        number = json.loads(raw)["event"][0]
+                        if type(number) is not int or number not in (4, 25, 32):
+                            raise ValueError("Unknown switch")
+                        return authorize_switch(number)
+                    return authorize(kind)
+
+                def dispatch(kind, event):
+                    def recheck():
+                        allowed, current = policy(kind)
+                        bridge.require(allowed is True and bridge.event_id(current) == bridge.event_id(event),
+                                       "Admission changed while waiting")
+                    return execute(kind, event, recheck=recheck)
+
                 body, sig = bridge.receive(raw, h["X-SAM-Signature"], key=key,
-                    revision=revision, consume=consume, authorize=authorize, execute=execute)
+                    revision=revision, consume=consume, authorize=policy, execute=dispatch)
             except Exception:
                 # A failure can occur after dispatch. Never issue a receipt or retry.
                 return self.reply(403)
             finally:
-                busy.release()
+                slots.release()
             self.reply(200, body, sig)
 
     return Receiver
