@@ -60,7 +60,7 @@ def render_alert(alert, now, duration_ms, run_id):
         "restored": ("ACTIVE", "recovery", "Bunny-managed records are now published on both authoritative DNS providers."),
         "stop": ("STOPPED", "transition", "STOP requested. Both authoritative DNS providers confirm the Bunny withdrawal."),
         "withdraw": ("AUTO_WITHDRAWN", "transition", "Both authoritative DNS providers confirm automatic withdrawal of the Bunny records."),
-        "https_failure": ("HOLD", "transition", "The listed Bunny addresses failed two consecutive pinned HTTPS redirect surveys. This alert does not withdraw DNS records or confirm current publication."),
+        "https_failure": ("HOLD", "transition", "The listed Bunny addresses failed two consecutive pinned HTTPS redirect surveys. Individual quarantine requires a healthy same-family peer and verified overlap. This alert does not confirm removal."),
         "https_recovery": ("ACTIVE", "recovery", "The listed Bunny addresses passed the pinned HTTPS redirect checks again."),
     }[alert.kind]
     redirect = alert.kind in {"https_failure", "https_recovery"}
@@ -511,6 +511,21 @@ def observe(state, now, *, published=None, sleep=None, reserve_probe=None):
         if set(addresses) <= verified:
             state["confirmed"][rrtype] = addresses
     desired = {rrtype: addresses for rrtype, addresses in changes.items() if set(addresses) <= verified}
+    # Health-only retirement: no expansion, no empty family, no inference
+    # from missing probes. Normal regional changes keep their existing gates.
+    # reconcile() still requires signed overlap and a fresh control check.
+    if survey_due and not preview:
+        for rrtype, addresses in stable.items():
+            owned = current[rrtype]
+            if not owned or set(addresses) != owned:
+                continue
+            failed = {ip for ip in owned if state["published"][ip]["incident"]
+                      and state["published"][ip]["failures"] == 2 and checks.get(ip) == "fail"}
+            peers = owned - failed
+            if failed and peers and all(checks.get(ip) == "pass" for ip in peers):
+                desired[rrtype] = sorted(peers)
+                # Require full regional confirmation again before re-entry.
+                state["confirmed"].pop(rrtype, None)
     transitions = [Alert(rrtype, kind, tuple(records)) for (rrtype, kind), records in health_alerts.items()]
     return checks, transitions, desired
 
