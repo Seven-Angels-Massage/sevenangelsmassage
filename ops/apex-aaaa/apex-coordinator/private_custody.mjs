@@ -1,0 +1,85 @@
+// Private, offline broker candidate. No listener, environment lookup, or DNS client.
+// Only dispatch is for controllers. recoverAcknowledged must stay broker-local.
+import {createProviderBroker} from './broker_executor.mjs';
+import {finishDispatch} from './broker_dispatch.mjs';
+import {verify,applyVerified} from './writer_admission.mjs';
+import {snapshot} from './operator_handoff.mjs';
+
+const stages=['cloudflare','desec','recovery'];
+const denied=()=>({accepted:false,status:'denied'});
+const held=()=>({accepted:false,status:'held'});
+const key=stage=>'apex-private-ack-v1:'+stage;
+const hash=x=>typeof x==='string'&&/^[0-9a-f]{64}$/.test(x);
+
+function matches(state,c){
+  const a=state?.active;
+  return !!a && state.owner===c.actor && a.actor===c.actor && a.epoch===c.epoch &&
+    a.stages[c.stage]==='in-flight' && a.plan.source===c.source &&
+    a.plan.targets[c.stage]===c.target;
+}
+
+export function bindCustody(storage,{admission,providers,verifyPlan,clock=Date.now}){
+  // IDs refer to pre-audited grants, never raw provider tokens. Provider access
+  // exists only inside the fixed adapter closures, never in a writer command.
+  const grants=stages.map(s=>providers[s]?.grantId);
+  if(!grants.every(hash)||new Set(grants).size!==stages.length||
+     stages.some(s=>providers[s].stage!==s||providers[s].scope!=='apex-a-aaaa-only'||
+       typeof providers[s].prepare!=='function'||typeof providers[s].readDigest!=='function'))
+    throw Error('invalid broker custody');
+  const state=()=>storage.kv.get('apex-v1');
+  const adapters={};
+  for(const stage of stages){
+    const p=providers[stage],grantId=p.grantId;
+    adapters[stage]={
+      readDigest:c=>p.readDigest(c),
+      async prepare(c){
+        const op=await p.prepare(structuredClone(c));
+        if(op.kind!=='write')return op;
+        return {kind:op.kind,target:op.target,async sendOnce(){
+          if(p.grantId!==grantId)throw Error('grant changed');
+          // Positive terminal response for this exact call only, never a GET.
+          const result=await op.sendOnce();
+          if(result?.committed!==true||!hash(result.receipt)||result.target!==c.target)
+            throw Error('unconfirmed');
+          storage.transactionSync(()=>{
+            if(!matches(state(),c))throw Error('stale claim');
+            storage.kv.put(key(stage),{claim:c,grantId,receipt:result.receipt});
+          });
+          return true;
+        }};
+      }
+    };
+  }
+  const execute=createProviderBroker(storage,{verifyPlan,...adapters});
+  async function dispatch(envelope){
+    const a=await verify(structuredClone(envelope),admission,clock(),true);
+    if(a?.command.op!=='dispatch')return denied();
+    // Consume the signed nonce via a read-only transition. A crash before
+    // claim loses a request, not a write. The executor rechecks ownership.
+    const ok=storage.transactionSync(()=>{
+      const current=state(),prior=storage.kv.get('apex-auth-v1');
+      if(!current||!prior)return false;
+      const n=applyVerified(current,prior,{...a,command:{op:'status'}},clock());
+      if(n.nonces!==prior)storage.kv.put('apex-auth-v1',n.nonces);
+      return n.accepted&&current.owner===a.actor;
+    });
+    return ok?execute(a):denied();
+  }
+  async function recoverAcknowledged(stage){
+    if(!stages.includes(stage))return denied();
+    const row=storage.kv.get(key(stage)),p=providers[stage];
+    if(!row||row.claim?.stage!==stage||row.grantId!==p.grantId||
+       !hash(row.receipt)||!matches(state(),row.claim))return held();
+    let readback;
+    try{readback=await p.readDigest(structuredClone(row.claim));}catch{return held();}
+    return storage.transactionSync(()=>{
+      if(snapshot(storage.kv.get(key(stage)))!==snapshot(row)||row.grantId!==p.grantId||
+         !matches(state(),row.claim))return held();
+      const next=finishDispatch(state(),row.claim,{terminal:true,disposition:'committed',readback});
+      if(!next.accepted)return held();
+      storage.kv.put('apex-v1',next.state);
+      return {accepted:true,status:next.status};
+    });
+  }
+  return {dispatch,recoverAcknowledged};
+}

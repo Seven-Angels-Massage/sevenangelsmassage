@@ -85,7 +85,7 @@ test('superseding STOP/START prevents further stages and stale completion but re
 });
 test('same claim cannot settle twice or alter new owner after supervised recovery',()=>{
   const r=claim(reserve(),'recovery');
-  const frozen=transition(r.state,'operator',{op:'recover-to-frozen',epoch:r.state.epoch,evidence:h('f')}).state;
+  const frozen=transition(finish(r).state,'operator',{op:'recover-to-frozen',epoch:r.state.epoch,evidence:h('f')}).state;
   const next=activate(frozen,'northflank',down);
   assert.equal(finishDispatch(next,r.dispatch,good(r.dispatch)).accepted,false);
   const f=finish(r);assert.equal(finishDispatch(f.state,r.dispatch,good(r.dispatch)).accepted,false);

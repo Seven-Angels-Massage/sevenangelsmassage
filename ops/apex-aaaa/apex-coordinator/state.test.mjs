@@ -159,6 +159,8 @@ test("operator recovery freezes first; no automatic takeover",ctx=>{
   const f=fixture(ctx);f.activate();const e=f.reserve();f.begin(e,"recovery");
   assert.throws(()=>f.owner("recover-to-frozen",{epoch:e,evidence:H("e")}),/operator only/);
   assert.throws(()=>f.call("operator",{op:"recover-to-frozen",epoch:e-1,evidence:H("e")}),/exact held/);
+  assert.throws(()=>f.call("operator",{op:"recover-to-frozen",epoch:e,evidence:H("e")}),/inventory/);
+  f.receipt(e,"recovery",f.status().active.plan.targets.recovery);
   f.call("operator",{op:"recover-to-frozen",epoch:e,evidence:H("e")});
   assert.equal(f.status().owner,null);
   assert.throws(()=>f.reserve(),/not owner/);
