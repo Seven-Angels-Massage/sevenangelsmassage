@@ -83,10 +83,14 @@ def submit(kind,event,*,origin,key,revision,run,session):
     raw=encode(dict(run=run,nonce=secrets.token_hex(16),stamp=int(time.time()),
                     kind=kind,event=event_id(event),revision=revision))
     session.trust_env=False
-    with session.post(origin+PATH,data=raw,headers={"Content-Type":"application/json",
+    with session.post(origin+PATH,data=raw,headers={"Content-Type":"application/json","Accept-Encoding":"identity",
                       "X-SAM-Signature":mac(key,b"wake",raw)},timeout=(5,180),
                       allow_redirects=False,verify=True,stream=True) as response:
         require(response.status_code==200,"Broker rejected or uncertain")
+        # The MAC covers canonical JSON, never the compressed transfer bytes.
+        # Refuse unexpected encodings without decompressing an unbounded response.
+        require(response.headers.get("Content-Encoding","identity").strip().lower()=="identity",
+                "Unexpected receipt encoding")
         data=response.raw.read(MAX+1)
         require(len(data)<=MAX and hmac.compare_digest(mac(key,b"receipt",data),
                 response.headers.get("X-SAM-Signature","")),"Invalid receipt signature")

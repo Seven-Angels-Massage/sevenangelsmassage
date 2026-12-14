@@ -25,6 +25,7 @@ class Wake(TestCase):
 
     def post(self,url,*,data,headers,timeout,allow_redirects,verify,stream):
         self.assertEqual(url,"https://broker.invalid"+a.PATH)
+        self.assertEqual(headers["Accept-Encoding"],"identity")
         self.assertFalse(allow_redirects)
         self.assertTrue(verify)
         raw,sig=a.receive(data,headers["X-SAM-Signature"],key=self.key,revision=self.rev,
@@ -34,6 +35,7 @@ class Wake(TestCase):
         r.__enter__.return_value=r
         r.status_code=200
         r.headers={"X-SAM-Signature":sig}
+        if getattr(self,"compressed",False):r.headers["Content-Encoding"]="gzip"
         r.raw.read.return_value=raw+(b' ' if self.tamper else b'')
         return r
 
@@ -45,6 +47,13 @@ class Wake(TestCase):
         self.assertEqual(self.wake(),receipt())
         with self.assertRaises(dns.ControllerError):self.wake()
         self.execute.assert_called_once_with("switch",EVENT)
+
+    def test_transformed_response_held_without_resend(self):
+        self.compressed=True
+        with self.assertRaisesRegex(dns.ControllerError, "Unexpected receipt encoding"):
+            self.wake()
+        self.execute.assert_called_once()
+        self.session.post.assert_called_once()
 
     def test_wrong_key_revision_or_role(self):
         for kwargs in (dict(key='c'*64),dict(revision='d'*40)):
