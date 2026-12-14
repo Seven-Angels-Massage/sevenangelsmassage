@@ -34,7 +34,7 @@ CASES={
     "test_ambiguous_matching_readback_is_not_receipt":"ambiguous",
     "test_change_after_claim_blocks_provider_send":"superseded",
 }
-SERVICE_CASES={"service-switches","service-routine","service-normal","service-manual","service-webhook"}
+SERVICE_CASES={"service-actions","service-wakes","service-switches","service-routine","service-normal","service-manual","service-webhook"}
 
 class RemoteCoordinator(integration.Coordinator):
     def __init__(self, endpoint, run, case, keys):

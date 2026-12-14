@@ -13,7 +13,7 @@ const exact=(x,k)=>x!==null&&typeof x==='object'&&!Array.isArray(x)&&Object.keys
 const denied={accepted:false};
 const enc=new TextEncoder();
 const unhex=s=>Uint8Array.from(s.match(/../g),x=>parseInt(x,16));
-const serviceCases=new Set(['service','service-switches','service-routine','service-normal','service-manual','service-webhook']);
+const serviceCases=new Set(['service-actions','service-wakes','service','service-switches','service-routine','service-normal','service-manual','service-webhook']);
 const cases=['switches','normal','competition','drift','crash-claim','crash-send','handoff','verified-handoff','ambiguous','superseded',...serviceCases];
 const validEnv=(env,now)=>keys.every(k=>hex(env[k]))&&new Set(keys.map(k=>env[k])).size===keys.length&&
  /^[0-9a-f]{32}$/.test(env.SHADOW_RUN??'')&&/^\d{13}$/.test(env.SHADOW_EXPIRES??'')&&now<Number(env.SHADOW_EXPIRES);
@@ -69,11 +69,11 @@ async function invokeInternal(storage,env,envelope,instance,abort,clock,resident
       else if(req.op==='instance'&&req.data===null)out=success(row,{instance,calls:row.calls});
       else if(req.op==='restart'&&req.data===null&&row.initialized){restart=true;out=success(row);}
       else if(req.op==='bootstrap'&&!row.initialized&&exact(req.data,['control','ordinaryCheckpoint'])){
-        row.state=transition(row.state,'operator',{op:'activate',owner:serviceCases.has(req.case)?'northflank':'actions',epoch:0,evidence:'a'.repeat(64),...req.data}).state;
+        row.state=transition(row.state,'operator',{op:'activate',owner:!['service-actions','service-wakes'].includes(req.case)&&serviceCases.has(req.case)?'northflank':'actions',epoch:0,evidence:'a'.repeat(64),...req.data}).state;
         row.initialized=true;out=success(row);
       }else if(req.op==='fixture-known-zero-spend'&&req.data===null&&row.initialized&&
           req.case!=='service'&&serviceCases.has(req.case)&&!row.fixtureBudgetQualified&&
-          row.state.owner==='northflank'&&row.state.active===null){
+          ['northflank','actions'].includes(row.state.owner)&&row.state.active===null){
         // Fresh synthetic run: no external probes or actual provider grants exist.
         // First prove conservative seed, then open an independent known-zero fixture
         // ledger once. This branch is never included in the production broker.
@@ -115,6 +115,25 @@ async function invokeInternal(storage,env,envelope,instance,abort,clock,resident
               }
               row.state=next.state;out=success(row,next.result);
             }
+          }
+        }
+      }else if(['service-actions','service-wakes'].includes(req.case)&&row.state.owner==='actions'&&row.initialized){
+        const d=req.data;
+        if(req.op==='consume'&&exact(d,['run','nonce','stamp'])&&typeof d.run==='string'&&/^[1-9][0-9]{0,19}$/.test(d.run)&&
+           typeof d.nonce==='string'&&/^[a-f0-9]{32}$/.test(d.nonce)&&Number.isSafeInteger(d.stamp)&&
+           now-d.stamp*1000<31000&&d.stamp*1000-now<=5000&&!storage.kv.get('run-'+d.run)&&!storage.kv.get('wake-'+d.nonce)){
+          storage.kv.put('run-'+d.run,d.nonce);storage.kv.put('wake-'+d.nonce,d.run);out=success(row);
+        }else if(req.op==='ack'&&exact(d,['claim','grant'])&&hex(d.grant)&&
+            finishDispatch(row.state,d.claim,{terminal:true,disposition:'committed',readback:d.claim.target}).status==='verified'){
+          const k='ack-'+d.claim.epoch+'-'+d.claim.stage;
+          if(!storage.kv.get(k)){storage.kv.put(k,d);out=success(row);}
+        }else if(req.op==='read-ack'&&exact(d,['epoch','stage'])){
+          out=success(row,storage.kv.get('ack-'+d.epoch+'-'+d.stage)??null);
+        }else if(req.op==='finish'&&exact(d,['claim','evidence'])){
+          const {claim,evidence}=d,ack=storage.kv.get('ack-'+claim.epoch+'-'+claim.stage);
+          if(evidence.disposition!=='committed'||(ack&&snapshot(ack.claim)===snapshot(claim))){
+            const f=finishDispatch(row.state,claim,evidence);
+            if(f.accepted){row.state=f.state;out=success(row,{status:f.status});}
           }
         }
       }else if(req.op==='finish'&&row.initialized&&exact(req.data,['claim','evidence'])){

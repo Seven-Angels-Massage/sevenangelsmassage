@@ -120,6 +120,8 @@ class FixtureProbes:
 
 
 class IntegratedService(TestCase):
+    actor="northflank"
+    replay_only=False
     def setUp(self):
         tmp=TemporaryDirectory();self.addCleanup(tmp.cleanup)
         self.sink=Sink(Path(tmp.name)/"providers.db")
@@ -140,13 +142,13 @@ class IntegratedService(TestCase):
                        providers={"cloudflare":list(self.cf[k]),"desec":ds})
         self.seed_payload["bunny"]["published"]={ip:{"failures":0,"incident":False} for ips in self.bunny.values() for ip in ips}
         self.seed_payload=validated(self.seed_payload)
-        self.probes=FixtureProbes(self);self.replay_probes=FixtureProbes(self,replay=True)
+        self.probes=FixtureProbes(self,replay=self.replay_only);self.replay_probes=FixtureProbes(self,replay=True)
         self.broker=service_broker.ServiceBroker(self.co,self.sink,self.sink.controls,
                  lambda n:self.cf if n==4 else self.bunny,independent_plan=self.independent_plan,
                  independent_checkpoint=self.independent_checkpoint)
-        self.rpc=service_broker.RPC(self.broker,"northflank",self.keys["APEX_ADMISSION_NORTHFLANK_KEY"])
+        self.rpc=service_broker.RPC(self.broker,self.actor,self.keys["APEX_ADMISSION_"+self.actor.upper()+"_KEY"])
         self.sent=[];self.beats=[]
-        self.components=self.build_components()
+        self.components=self.build_components(actor=self.actor)
         self.durable=self.components.durable
         status=self.rpc({"op":"status"})
         self.assertEqual(self.durable.seed(epoch=status["epoch"],control=self.sink.controls(),

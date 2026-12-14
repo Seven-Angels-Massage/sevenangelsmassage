@@ -151,6 +151,9 @@ class Broker:
         if stage=="desec": return pair(r.bulk.snapshot_pair())
         return r.store.read()[0]
 
+    def dispatch_provider(self,claim,request):
+        self.sink.send(claim["stage"],request)
+
     def finish_claim(self,claim,evidence):
         return self.coordinator.call("finish",{"claim":claim,"evidence":evidence})
 
@@ -185,7 +188,7 @@ class Broker:
                 require(self.controls()==result["state"]["active"]["control"],"Superseded after claim")
                 require(self._compile(result["state"],stage)==request,"Source changed after claim")
                 if request is not None:
-                    self.sink.send(stage,request)
+                    self.dispatch_provider(claim,request)
                 after_send()
                 evidence={"terminal":True,"disposition":"committed" if request else "no-op",
                           "readback":digest(self._readback(stage))}
