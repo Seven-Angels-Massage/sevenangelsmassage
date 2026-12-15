@@ -85,12 +85,12 @@ class Ledger(unittest.TestCase):
 
 class Protection(unittest.TestCase):
     def test_writer_must_not_bypass_integrity(self):
-        scope=dict(enforcement='active',target='branch',
+        scope=dict(source_type='Repository',source=g.REPO,enforcement='active',target='branch',
                    conditions={'ref_name':{'include':[g.REF],'exclude':[]}})
         actor=dict(actor_type='Integration',actor_id=123,bypass_mode='always')
-        integrity=dict(scope,bypass_actors=[],rules=[{'type':t} for t in
+        integrity=dict(scope,id=g.HISTORY_RULE,bypass_actors=[],rules=[{'type':t} for t in
                        ('deletion','non_fast_forward','required_linear_history')])
-        writer=dict(scope,bypass_actors=[actor],rules=[{'type':'update'}])
+        writer=dict(scope,id=g.UPDATE_RULE,bypass_actors=[actor],rules=[{'type':'update'}])
         self.assertTrue(g.rules_allow_ledger([integrity,writer],123))
         for bad in (dict(integrity,bypass_actors=[actor]),dict(integrity,enforcement='disabled'),
                     dict(integrity,conditions={}),dict(integrity,rules=[{'type':'deletion'}]),
@@ -104,7 +104,7 @@ class SignedIsolation(unittest.TestCase):
     def setUp(self):
         from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
         self.signer = Ed25519PrivateKey.generate()
-        self.pins = g.LedgerPins(g.LEDGER_ID,123,456,111,222,g.GENESIS_SHA,
+        self.pins = g.LedgerPins(g.LEDGER_ID,123,456,g.HISTORY_RULE,g.UPDATE_RULE,g.GENESIS_SHA,
                                  self.signer.public_key().public_bytes_raw())
         self.args = (g.REPO,g.REF,g.GENESIS_SHA,'a'*64,'claimed')
         self.change = lambda data:None
@@ -113,9 +113,9 @@ class SignedIsolation(unittest.TestCase):
     def audit(self,nonce,claim,status):
         scope = dict(enforcement='active',target='branch',source=g.REPO,source_type='Repository',
                      conditions={'ref_name':{'include':[g.REF],'exclude':[]}})
-        integrity = dict(scope,id=111,bypass_actors=[],rules=[{'type':t} for t in
+        integrity = dict(scope,id=g.HISTORY_RULE,bypass_actors=[],rules=[{'type':t} for t in
                          ('deletion','non_fast_forward','required_linear_history')])
-        writer = dict(scope,id=222,rules=[{'type':'update'}],bypass_actors=[
+        writer = dict(scope,id=g.UPDATE_RULE,rules=[{'type':'update'}],bypass_actors=[
             dict(actor_type='Integration',actor_id=123,bypass_mode='always')])
         report = dict(issued=119,repository=g.REPO,repository_id=g.LEDGER_ID,
                       owner_id=g.OWNER_ID,ref=g.REF,genesis=g.GENESIS_SHA,claim=claim,
@@ -169,5 +169,31 @@ class SignedIsolation(unittest.TestCase):
             report['issued']=120
             return report,sig
         self.guard.audit=forged
+        with self.assertRaises(e.Held):
+            self.guard(*self.args)
+
+    def test_locked_ledger_is_never_authority_to_write(self):
+        report,_=self.audit('b'*64,*self.args[-2:])
+        history,writer=report['rulesets']
+        lock=dict(writer,bypass_actors=[])
+        self.assertTrue(g.ledger_locked([lock,history]))
+        self.assertFalse(g.rules_allow_ledger([lock,history],123))
+        self.assertFalse(g.ledger_locked([writer,history]))
+        self.assertTrue(g.rules_allow_ledger([writer,history],123))
+        missing={k:v for k,v in lock.items() if k!='bypass_actors'}
+        for invalid in (missing,dict(lock,id=999),dict(lock,source=e.REPO),
+                        dict(lock,enforcement='disabled'),dict(lock,rules=[]),
+                        dict(lock,conditions={'ref_name':{'include':['~ALL'],'exclude':[]}})):
+            self.assertFalse(g.ledger_locked([history,invalid]))
+        for bad in ([history,history],[lock,lock],[history,lock,writer],
+                    [dict(history,id=g.UPDATE_RULE),dict(lock,id=g.HISTORY_RULE)]):
+            self.assertFalse(g.ledger_locked(bad))
+
+    def test_rule_replacement_and_extra_bypass_scope_hold(self):
+        from dataclasses import replace
+        for pins in (replace(self.pins,integrity_rule=111),replace(self.pins,writer_rule=222)):
+            with self.assertRaises(e.Held):
+                g.SignedProtection(pins,self.audit,lambda:120)
+        self.change=lambda data:data['rulesets'][1]['rules'].append({'type':'deletion'})
         with self.assertRaises(e.Held):
             self.guard(*self.args)

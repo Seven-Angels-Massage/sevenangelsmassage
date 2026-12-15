@@ -25,6 +25,8 @@ OWNER_ID = 235253333
 WEBSITE_ID = 1123555108
 
 LEDGER_ID = 1498017950
+HISTORY_RULE = 29598970
+UPDATE_RULE = 29602801
 GENESIS_SHA = 'c99b6a3416933487df850d7895524c3fbe6a3434'
 REF = 'refs/heads/main'
 REMOTE = 'https://github.com/' + REPO + '.git'
@@ -156,30 +158,43 @@ class GitLedger:
         return True
 
 
-def rules_allow_ledger(rulesets, app_id):
-    """Conservative check of complete, unredacted GitHub ruleset details.
-
-    Require two independent active rulesets with exact branch targeting.
-    The sole update actor must have no exemption from history protection.
-    The caller must independently authenticate the repository and app.
-    """
-    if type(app_id) is not int or app_id <= 0:
+def _verified_rules(rulesets, update_bypass):
+    """Match both rules by immutable ID and purpose, regardless of response order."""
+    if not isinstance(rulesets, list) or len(rulesets) != 2:
         return False
-    integrity = writer = False
+    expected = {
+        HISTORY_RULE: (['deletion', 'non_fast_forward', 'required_linear_history'], []),
+        UPDATE_RULE: (['update'], update_bypass),
+    }
     for r in rulesets:
-        if (r.get('enforcement') != 'active' or r.get('target') != 'branch' or
-                r.get('conditions') != {'ref_name': {'include':[REF],'exclude':[]}}):
-            continue
-        rules = {rule['type'] for rule in r['rules']}
-        bypass = r.get('bypass_actors')
-        if bypass == [] and {'deletion','non_fast_forward','required_linear_history'} <= rules:
-            integrity = True
-        if ('update' in rules and isinstance(bypass,list) and len(bypass)==1
-                and bypass[0].get('actor_type')=='Integration'
-                and type(bypass[0].get('actor_id')) is int and bypass[0]['actor_id']==app_id
-                and bypass[0].get('bypass_mode')=='always'):
-            writer = True
-    return integrity and writer
+        if not isinstance(r, dict) or type(r.get('id')) is not int or r['id'] not in expected:
+            return False
+        kinds, bypass = expected.pop(r['id'])
+        if (r.get('source_type') != 'Repository' or r.get('source') != REPO
+                or r.get('enforcement') != 'active' or r.get('target') != 'branch'
+                or r.get('conditions') != {'ref_name': {'include':[REF],'exclude':[]}}
+                or r.get('bypass_actors') != bypass):
+            return False
+        if bypass and type(r['bypass_actors'][0]['actor_id']) is not int:
+            return False
+        rules = r.get('rules')
+        if (not isinstance(rules,list) or len(rules)!=len(kinds)
+                or any(not isinstance(rule,dict) or rule.get('type') not in kinds for rule in rules)
+                or sorted(rule['type'] for rule in rules)!=kinds):
+            return False
+    return not expected
+
+
+def ledger_locked(rulesets):
+    """Read-only pre-enrollment check. Never qualifies a writer."""
+    return _verified_rules(rulesets, [])
+
+
+def rules_allow_ledger(rulesets, app_id):
+    """Only the pinned update rule may exempt the exact approved integration."""
+    return (type(app_id) is int and app_id > 0 and
+            _verified_rules(rulesets, [dict(actor_type='Integration', actor_id=app_id,
+                                            bypass_mode='always')]))
 
 
 @dataclass(frozen=True)
@@ -208,7 +223,7 @@ class SignedProtection:
         require(all(type(n) is int and n>0 for n in (
             pins.repository_id, pins.app_id, pins.installation_id,
             pins.integrity_rule, pins.writer_rule)))
-        require(pins.repository_id == LEDGER_ID != WEBSITE_ID and pins.integrity_rule != pins.writer_rule)
+        require(pins.repository_id == LEDGER_ID != WEBSITE_ID and (pins.integrity_rule,pins.writer_rule)==(HISTORY_RULE,UPDATE_RULE))
         require(pins.genesis == GENESIS_SHA)
         self.pins, self.audit, self.clock = pins, audit, clock
         self.key = Ed25519PublicKey.from_public_bytes(pins.audit_key)
@@ -235,13 +250,7 @@ class SignedProtection:
             now = self.clock()
             require(type(issued) is int and type(now) is int and 0<=now-issued<=15)
             require(encode(data)==encode(expected))
-            require(isinstance(rules,list) and len(rules)==2)
-            require(all(type(r['id']) is int and r.get('source_type')=='Repository'
-                        and r.get('source')==REPO for r in rules))
-            by_id = {r['id']:r for r in rules}
-            integrity, writer = by_id[p.integrity_rule], by_id[p.writer_rule]
-            require(integrity.get('bypass_actors')==[] and
-                    rules_allow_ledger([integrity,writer],p.app_id))
+            require(rules_allow_ledger(rules,p.app_id))
             return True
         except (InvalidSignature, ValueError, TypeError, KeyError, AttributeError, OSError):
             raise Held('Ledger audit unavailable or invalid') from None
