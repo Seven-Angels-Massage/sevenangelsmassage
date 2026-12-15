@@ -85,6 +85,9 @@ def main(argv=None):
     try:
         started = time.monotonic()
         fixture.setUp()
+        imports = time.monotonic()
+        fixture.components.prewarm()
+        print("MANAGED_IMPORT_SECONDS", round(time.monotonic()-imports, 3), flush=True)
         if args.full_regression:
             fixture.test_all_six_through_runtime_with_signed_shadow_reports()
         print("RESIDENT_SHADOW_STARTUP", "full" if args.full_regression else "light", flush=True)

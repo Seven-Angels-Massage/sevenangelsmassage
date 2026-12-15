@@ -13,7 +13,7 @@ import select
 import socket
 import subprocess
 import sys
-from threading import Event, Lock
+from threading import Event, Lock, RLock, Timer
 from time import monotonic
 
 import controller as dns
@@ -66,15 +66,104 @@ class Supervisor:
         self.command = command or [sys.executable, "-u", str(Path(__file__).resolve())]
         self.interval, self.poll, self.deadline = interval, poll, deadline
         self.shutdown = Event()
-        self.lock = Lock()
+        self.lock = RLock()
         self.generation = 0
+        self.idle = {}
+        self.refill = {}
+        self.warming = False
+
+    def _spawn(self, task, ready=False, preload=False):
+        parent, child = socket.socketpair()
+        try:
+            parent.settimeout(1)
+            env = child_env(self.env, task)
+            process = subprocess.Popen([*self.command, str(child.fileno())],
+                        env={**env, **({"APEX_PRELOAD": "1"} if preload else {}), **({"APEX_IMPORT_ACK": "1"} if ready else {})},
+                        pass_fds=(child.fileno(),), start_new_session=True, stdin=subprocess.DEVNULL)
+            return parent, process, env
+        except BaseException:
+            parent.close()
+            raise
+        finally:
+            child.close()
+
+    @staticmethod
+    def _discard(slot):
+        conn, process, _ = slot
+        managed_discovery.terminate(process)
+        conn.close()
+
+    def prewarm(self):
+        """Before serving, import once per managed slot. No request or network I/O."""
+        slots = {}
+        try:
+            for task in ("cf-start", "bunny-start"):
+                slots[task] = self._spawn(task, ready=True)
+            end = monotonic() + 60
+            for conn, _, _ in slots.values():
+                conn.settimeout(max(.01, end - monotonic()))
+                if conn.recv(1) != b"!":
+                    raise dns.ControllerError("Managed probe startup failed")
+                conn.settimeout(1)
+            with self.lock:
+                if self.shutdown.is_set() or self.warming:
+                    raise dns.ControllerError("Invalid managed probe startup")
+                self.warming = True
+                self.idle, slots = slots, {}
+        finally:
+            for slot in slots.values():
+                self._discard(slot)
+
+    def _replace(self, task):
+        with self.lock:
+            self.refill.pop(task, None)
+            if self.shutdown.is_set() or task in self.idle:
+                return
+            try:
+                self.idle[task] = self._spawn(task, preload=True)
+            except (OSError, subprocess.SubprocessError):
+                pass  # Cold launch remains available. Never resubmit a request.
+
+    def _take(self, task):
+        with self.lock:
+            if self.shutdown.is_set():
+                raise dns.ControllerError("Warm probe shutdown")
+            slot = self.idle.pop(task, None)
+        if slot:
+            try:
+                current = child_env(self.env, task)
+            except Exception:
+                self._discard(slot)
+                raise
+            if slot[1].poll() is None and slot[2] == current:
+                return slot
+            self._discard(slot)
+        return self._spawn(task)
+
+    def _schedule(self, task):
+        with self.lock:
+            if (self.warming and task in ("cf-start", "bunny-start") and
+                    not self.shutdown.is_set() and task not in self.refill and task not in self.idle):
+                # Delay imports past the immediate commit. Bursts can always
+                # launch a clean child without waiting for an occupied slot.
+                timer = Timer(5, self._replace, args=(task,))
+                timer.daemon = True
+                self.refill[task] = timer
+                timer.start()
 
     def wake(self):
         with self.lock:
             self.generation += 1
 
     def close(self):
-        self.shutdown.set()
+        with self.lock:
+            self.shutdown.set()
+            for timer in self.refill.values():
+                timer.cancel()
+            self.refill.clear()
+            slots, self.idle = self.idle, {}
+        for slot in slots.values():
+            self._discard(slot)
 
     def revision(self):
         with self.lock:
@@ -102,15 +191,11 @@ class Supervisor:
 
         guard(force=True)
         request = frame({"task": task, "payload": payload})
-        parent, child = socket.socketpair()
-        process = None
+        process = parent = None
         success = False
         try:
-            parent.settimeout(1)
-            process = subprocess.Popen([*self.command, str(child.fileno())],
-                        env=child_env(self.env, task), pass_fds=(child.fileno(),),
-                        start_new_session=True, stdin=subprocess.DEVNULL)
-            child.close()
+            parent, process, _ = self._take(task)
+            guard()
             parent.sendall(request)
             deadline = monotonic() + self.deadline
             buffer = b""
@@ -161,10 +246,11 @@ class Supervisor:
         except (ValueError, OSError, subprocess.SubprocessError) as exc:
             raise dns.ControllerError("Warm probe transport failed") from exc
         finally:
-            parent.close()
-            child.close()
+            if parent is not None:
+                parent.close()
             if process is not None and not success:
                 managed_discovery.terminate(process)
+            self._schedule(task)
 
 
 def dispatch(task, payload, reserve):
@@ -197,6 +283,11 @@ def child_main(fd):
     with socket.socket(fileno=fd) as conn, conn.makefile("rwb") as stream:
         # Do not let subprocess descendants inherit the protocol fd.
         os.set_inheritable(fd, False)
+        ack = os.environ.pop("APEX_IMPORT_ACK", "") == "1"
+        if ack or os.environ.pop("APEX_PRELOAD", "") == "1":
+            import apex_switch
+        if ack:
+            conn.sendall(b"!")
         spec = read_frame(stream)
         if set(spec) != {"task", "payload"} or spec["task"] not in TASKS:
             raise dns.ControllerError("Invalid warm probe request")

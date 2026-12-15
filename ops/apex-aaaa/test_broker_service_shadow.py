@@ -89,6 +89,8 @@ class FixtureProbes:
             "SAM_APEX_CF_TOKEN":"fixture-only","SAM_APEX_COORDINATOR_HMAC":"fixture-only"},
             command=[sys.executable,"-u",str(Path(__file__).resolve()),"--probe-child"])
         if self.supervisor:fixture.addCleanup(self.supervisor.close)
+    def prewarm(self):
+        self.supervisor.prewarm()
     def wake(self):
         if self.supervisor:self.supervisor.wake()
     def close(self):
@@ -116,7 +118,11 @@ class FixtureProbes:
         if self.replay:
             if task in warm_probe.BUDGETED:assert reserve_probe(4)
             return proof
-        return self.supervisor.run(task,{"synthetic_result":proof},control=control,reserve_probe=reserve_probe)
+        began=time.monotonic()
+        result=self.supervisor.run(task,{"synthetic_result":proof},control=control,reserve_probe=reserve_probe)
+        if task in ("cf-start","bunny-start"):
+            print("MANAGED_CHILD_SECONDS",task,round(time.monotonic()-began,3),flush=True)
+        return result
 
 
 class IntegratedService(TestCase):
@@ -262,13 +268,16 @@ class IntegratedService(TestCase):
             self.change(number,mode,i)
             began=time.monotonic()
             result=self.runtime.tick(scheduled=False)
+            received=time.monotonic()
             self.assertEqual(result.status,"api-verified",(number,mode))
             self.assertIsNotNone(result.report)
             epoch=result.report.epoch
             self.assertIn(epoch,self.rpc({"op":"report-list","after":0})["epochs"])
             item=self.rpc({"op":"report-get","epoch":epoch})
             self.assertEqual(item["completion"]["issue"],str(number))
-            print("BROKER_RUNTIME",number,mode,round(time.monotonic()-began,3),flush=True)
+            done=time.monotonic()
+            print("BROKER_RUNTIME",number,mode,round(done-began,3),flush=True)
+            print("BROKER_TICK_REPORT_SECONDS",number,mode,round(received-began,3),round(done-received,3),flush=True)
         self.assertEqual(live_view(self.sink.source()),initial)
         # Latest managed receipt is reconstructed and fake authority evidence
         # persists independently of delivery. No actual DNS or Chat traffic.

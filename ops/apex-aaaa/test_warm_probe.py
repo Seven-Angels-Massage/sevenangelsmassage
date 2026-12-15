@@ -31,6 +31,8 @@ def fixture_child(fd):
     """Same framed wire protocol with a deliberately slow read-only workload."""
     with socket.socket(fileno=fd) as conn, conn.makefile("rwb") as stream:
         os.set_inheritable(fd, False)
+        if os.environ.pop("APEX_IMPORT_ACK", "") == "1":
+            conn.sendall(b"!")
         spec = probe.read_frame(stream)
         payload = spec["payload"]
         assert not any(k in os.environ for k in
@@ -108,6 +110,34 @@ class ProbeTests(TestCase):
         # A fixture GITHUB_TOKEN is not a writable identity, but is stripped.
         self.assertNotIn("GITHUB_TOKEN", env)
         self.assertNotIn("SAM_APEX_COORDINATOR_HMAC", env)
+
+    def test_clean_one_shots_have_no_input_before_control_guard(self):
+        s = self.supervisor
+        s.prewarm()
+        a, b = (s.idle[k][1] for k in ("cf-start", "bunny-start"))
+        self.assertNotEqual(a.pid, b.pid)
+        with self.assertRaises(probe.Superseded):
+            s.run("cf-start", {}, control={})
+        self.assertIsNone(a.poll())
+        with patch.object(s, "_spawn", side_effect=AssertionError("cold launch")):
+            self.assertIn("A", s.run("cf-start", {}, control=self.control))
+            spent = []
+            self.assertIn("AAAA", s.run("bunny-start", {}, control=self.control,
+                          reserve_probe=lambda n: spent.append(n) or True))
+            self.assertEqual(spent, [4])
+        self.assertEqual((a.poll(), b.poll()), (0, 0))
+        s.close()
+        self.assertFalse(s.refill)
+        self.assertFalse(s.idle)
+
+    def test_real_preload_and_shutdown_without_sampling(self):
+        s = probe.Supervisor(lambda: self.fail("unexpected read"), self.env)
+        self.addCleanup(s.close)
+        s.prewarm()
+        children = [slot[1] for slot in s.idle.values()]
+        self.assertEqual(len(children), 2)
+        s.close()
+        self.assertTrue(all(child.poll() is not None for child in children))
 
     def test_wake_cancels_group_and_descendant_without_refund(self):
         spent = []

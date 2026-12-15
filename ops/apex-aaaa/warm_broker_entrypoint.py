@@ -26,6 +26,12 @@ class Components:
     rpc: object
     actor: str
 
+    def prewarm(self):
+        """Explicit opt-in during resident startup, before serving requests."""
+        if self.actor != "northflank":
+            raise ValueError("Preloading is resident-only")
+        self.probes.prewarm()
+
     def service(self, *, secret, **options):
         return Service(self.runtime, self.reporter, rpc=self.rpc,
                        actor=self.actor, secret=secret, probes=self.probes, **options)
