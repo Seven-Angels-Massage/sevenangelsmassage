@@ -8,7 +8,7 @@ export function batch(before,target){
   check(posts.length+deletes.length<=200);
   return {...(deletes.length?{deletes}:{}),...(posts.length?{posts}:{})};
 }
-export async function derive(state,c,observed,proof){
+export async function derive(state,c,observed,proof,construct=false){
   const {before,initial,saved,issues}=observed;
   const {kind,issue,mode,control}=c;
   check(same(control,issues.control)&&same(state.observed,control)&&
@@ -81,6 +81,13 @@ export async function derive(state,c,observed,proof){
   if(kind!=='ordinary-normal')targets.cloudflare=target;
   if(next)targets.recovery=next;
   const checkpoint=next?{digest:await digest(next),records:next.records.map(r=>r.content)}:null;
+  if(construct){
+    check(kind==='switch');
+    const hashes={};
+    for(const [k,v] of Object.entries(targets))hashes[k]=await digest(v);
+    return {source:await digest(before),targets:hashes,ordinaryCheckpoint:checkpoint,
+      journal:{before,initial,targets,detail:{...detail,batch:batch(before,target)}}};
+  }
   const j=c.plan.journal;
   check(same(j.before,before)&&same(j.initial,initial)&&same(j.targets,targets)&&
     same(c.plan.ordinaryCheckpoint,checkpoint)&&c.plan.source===await digest(before));

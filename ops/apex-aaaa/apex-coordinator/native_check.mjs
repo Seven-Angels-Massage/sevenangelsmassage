@@ -3,7 +3,7 @@ import {exercise} from './native_fixture.mjs';
 let raw='';
 for await(const part of process.stdin)raw+=part;
 const v=JSON.parse(raw);
-for(const actor of ['actions','northflank'])for(const fault of ['','tamper','lost','mismatch']){
+for(const actor of ['actions','northflank'])for(const fault of ['','tamper','lost','mismatch',...(actor==='actions'&&v.wakes?['wake']:[])]){
   const db=new DatabaseSync(':memory:');
   db.exec('CREATE TABLE kv(k TEXT PRIMARY KEY,v TEXT)');
   const storage={kv:{
@@ -13,6 +13,8 @@ for(const actor of ['actions','northflank'])for(const fault of ['','tamper','los
   transactionSync(fn){db.exec('BEGIN');try{const v=fn();db.exec('COMMIT');return v;}catch(e){db.exec('ROLLBACK');throw e;}}};
   const result=await exercise(storage,v,actor,fault,actor==='northflank'?5:0);
   if(!fault&&actor==='northflank'&&result.reads>=156)throw Error('no concurrent reads shared');
-  console.log(result);db.close();
+  if(fault==='wake')console.log('receipts '+JSON.stringify(result.receipts));
+  else console.log(result);
+  db.close();
 }
 console.log('native verified');

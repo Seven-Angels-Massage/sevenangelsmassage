@@ -190,3 +190,24 @@ IDs across epochs. A reverse handoff needs a new bundle.
   real Python controller reservations against mock inventories. The native
   fixture is test-only. Never include its keys, mocks or initialization in
   the production bundle. Check quota and latency with real traffic separately.
+
+## Ownership and Actions switching
+
+Exclusive ownership is an internal check in the private Cloudflare broker.
+One SQLite Durable Object holds the active controller, epoch, in-flight
+operation, credential fingerprints and replay records. No second service
+or additional network hop is needed to resolve ownership. During a frozen
+handoff neither controller may write. A standby cannot self-promote.
+
+The native Actions switch handler accepts only the existing signed switch
+wake. It checks the pinned revision in native-actions-policy-v1, fresh run
+and nonce, current owner and independent live issue evidence. START also
+requires allowStart. It reconstructs a reservation from the provider reads
+and returns a signed receipt after durable completion and provider readback.
+Provision the wake key separately from all provider and admission secrets.
+No automatic policy installation or fallback to another controller.
+
+This handler deliberately refuses routine and Bunny-only wake kinds until
+independent scheduled execution and heartbeat evidence are available. Do
+not enable the production workflow based solely on switch tests. The other
+admission path continues to require signed private controller commands.

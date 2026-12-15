@@ -1,5 +1,6 @@
 // Synthetic-only fixture. No external fetch, environment access or real keys.
 import {localEvidence} from './native_policy.mjs';
+import {wakeGateway,wakePath} from './native_actions.mjs';
 import {nativeBroker} from './native_providers.mjs';
 import {sha256} from './operator_handoff.mjs';
 import {PRIVATE_PATH,canonical} from './writer_admission.mjs';
@@ -25,6 +26,11 @@ export async function exercise(storage,v,actor,fault='',latency=0){
     A:{desec_managed:v.desired['4'].A},AAAA:{desec_managed:v.desired['4'].AAAA},
     bunny:{published:Object.values(v.desired['25']).flat(),reported_publication:{}}}});
   kv.put('globalping-budget-v1',{lastNow:Date.now(),minutes:{}});
+  const wake=fault==='wake',receipts=[];
+  if(wake){
+    kv.put('actions-wakes-v1',{last:0,entries:[]});
+    kv.put('native-actions-policy-v1',{enabled:true,revision:v.revision,allowStart:true});
+  }
   let sends=0,reads=0,trip=false;
   async function transport(url,opt){
     if(latency)await new Promise(done=>setTimeout(done,latency));
@@ -81,6 +87,7 @@ export async function exercise(storage,v,actor,fault='',latency=0){
   }
   const options={admission,credentials:tokens,grants,transport,
     evidence:input=>localEvidence(storage,input)};
+  if(wake)options.wakeKey=v.wakeKey;
   let broker=await nativeBroker(storage,options);
   async function request(c,role=actor){
     const body=JSON.stringify(c),nonce=random().slice(0,32),stamp=String(Date.now());
@@ -110,13 +117,35 @@ export async function exercise(storage,v,actor,fault='',latency=0){
       x.plan.targets.desec=await digest(x.plan.journal.targets.desec);
       ok(!(await request(x)).accepted&&!sends,'forged target');return;
     }
+    if(wake&&r.kind==='switch'){
+      const msg=v.wakes[receipts.length];
+      const env={APEX_ACTIONS_WAKE_KEY:v.wakeKey,APEX_PRIVATE_BROKER:{getByName:()=>broker}};
+      const dispatch=async sig=>wakeGateway(new Request('https://fixture.invalid'+wakePath,
+        {method:'POST',body:msg.raw,headers:{'content-type':'application/json','content-length':String(msg.raw.length),
+        'x-sam-signature':sig}}),env);
+      ok((await dispatch('0'.repeat(64))).status===403,'wrong signature');
+      const policy=kv.get('native-actions-policy-v1'),prior=sends;
+      kv.put('native-actions-policy-v1',{...policy,revision:'2'.repeat(40)});
+      ok((await dispatch(msg.signature)).status===403&&sends===prior,'unapproved revision');
+      if(r.mode==='START'){
+        kv.put('native-actions-policy-v1',{...policy,allowStart:false});
+        ok((await dispatch(msg.signature)).status===403&&sends===prior,'paused START');
+      }
+      kv.put('native-actions-policy-v1',policy);
+      const response=await dispatch(msg.signature);
+      ok(response.status===200,'wake '+r.issue+' '+r.mode);
+      receipts.push({body:await response.text(),signature:response.headers.get('x-sam-signature')});
+      ok((await dispatch(msg.signature)).status===403,'wake replay');
+      ok(same(state().last.plan.targets,r.plan.targets),'independent Python agreement');
+      return;
+    }
     const res=await request(x);
     ok(res.accepted,'reserve '+r.issue+' '+r.mode);
     const args={epoch:res.result.epoch,source:r.plan.source};
     const step=async stage=>{
       const cmd={op:'dispatch',...args,stage};
       const status=(await request(cmd)).result?.status;
-      if(fault){
+      if(fault&&!wake){
         broker=await nativeBroker(storage,options);
         ok(status==='held'&&!(await request(cmd)).accepted&&sends===1,'uncertain reissued');
         trip=true;return;
@@ -134,10 +163,11 @@ export async function exercise(storage,v,actor,fault='',latency=0){
     ok(state().active===null&&sets.A.records.includes('1.1.1.1'),'unrelated record');
   };
   ok(!(await request({op:'status'},actor==='actions'?'northflank':'actions')).accepted,'standby');
-  if(fault){await run(v.requests[0]);return {fault,sends};}
+  if(fault&&!wake){await run(v.requests[0]);return {fault,sends};}
   for(const r of v.requests)await run(r);
   ok(same(view(rows),view(initial.before))&&same(sets,initial.initial)&&same(saved,v.recovery),'restoration');
   ok(calls.length===14,'provider count');
+  if(wake)return {receipts};
   const result={actor,switches:6,sends,reads,restored:true};
   rows=v.normal.plan.journal.before;
   await run(v.normal);

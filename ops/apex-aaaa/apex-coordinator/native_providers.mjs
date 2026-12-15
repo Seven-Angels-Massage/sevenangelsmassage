@@ -1,3 +1,4 @@
+import {switchReceiver} from './native_actions.mjs';
 // In-process Cloudflare Worker adapters. No executor URL, RPC to another
 // service, controller-owned write token or automatic retry.
 import {sha256} from './operator_handoff.mjs';
@@ -11,7 +12,7 @@ const file=repo+'/contents/ordinary-apex-state.json',branch='dns/ordinary-apex-s
 const ids={'4':6669544465,'25':6850530419,'32':6871017840};
 const sinks=['cloudflare','desec','recovery'];
 
-export async function nativeBroker(storage,{admission,credentials,grants,evidence,clock=Date.now,transport=fetch}){
+export async function nativeBroker(storage,{admission,credentials,grants,evidence,wakeKey,clock=Date.now,transport=fetch}){
   // Grant fingerprints must be independently pinned and scope-audited at
   // enrollment. A credential hash alone cannot attest external permissions.
   const tokens={...credentials},pins={...grants};
@@ -148,7 +149,24 @@ export async function nativeBroker(storage,{admission,credentials,grants,evidenc
         }};
       }};
   }
-  return createPrivateBroker(storage,{admission,providers,authorize,verifyPlan,clock});
+  const broker=createPrivateBroker(storage,{admission,providers,authorize,verifyPlan,clock});
+  if(wakeKey!==undefined){
+    check(!keys.includes(wakeKey));
+    async function build(state,issues,issue,mode){
+      const {control}=issues;
+      const [before,initial,prior]=await Promise.all([cloud(),mirror(),issue==='32'?saved():null]);
+      const proof=issue==='32'?null:await evidence({kind:'switch',issue,mode,control:structuredClone(control),
+        epoch:state.epoch,before:structuredClone(before),initial:structuredClone(initial)});
+      const detail={event_at:mode==='STOP'?issues.closed[issue]:control[issue].revision,prior_recovery:prior};
+      const c={op:'reserve',epoch:state.epoch,kind:'switch',issue,mode,control,
+        previousOrdinaryCheckpoint:state.ordinaryCheckpoint?.digest??null,plan:{journal:{detail}}};
+      c.plan=await derive(state,c,{before,initial,saved:prior,issues},proof,true);
+      return c;
+    }
+    broker.actionsWake=switchReceiver({key:wakeKey,admission,broker,read,controls,
+      policy:()=>storage.kv.get('native-actions-policy-v1'),build,clock});
+  }
+  return broker;
 }
 
 // Only a broker-local verifier can supply history and managed eligibility.
@@ -166,12 +184,13 @@ export function nativeCoordinatorClass(DurableObject,localEvidence){
            typeof localEvidence!=='function')return;
         const admission={APEX_ADMISSION_ACTIONS_KEY:env.APEX_ADMISSION_ACTIONS_KEY,
           APEX_ADMISSION_NORTHFLANK_KEY:env.APEX_ADMISSION_NORTHFLANK_KEY};
-        this.#broker=await nativeBroker(ctx.storage,{admission,grants:pins,
+        this.#broker=await nativeBroker(ctx.storage,{admission,grants:pins,wakeKey:env.APEX_ACTIONS_WAKE_KEY,
           credentials:{cloudflare:env.APEX_PRIVATE_CLOUDFLARE,desec:env.APEX_PRIVATE_DESEC,
             recovery:env.APEX_PRIVATE_RECOVERY,issues:env.APEX_PRIVATE_ISSUE_READER},
           evidence:input=>localEvidence(ctx.storage,input)});
       });
     }
+    actionsWake(raw,signature){return this.#broker?.actionsWake?.(raw,signature)??null;}
     brokerRequest(envelope){return this.#broker?.request(envelope)??{accepted:false,result:null};}
   };
 }

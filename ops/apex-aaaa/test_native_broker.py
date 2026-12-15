@@ -3,6 +3,11 @@ from copy import deepcopy
 from pathlib import Path
 import json
 import subprocess
+import hashlib
+import secrets
+import time
+import actions_bridge as bridge
+import chat_notify
 from unittest import TestCase
 import controller as dns
 import test_warm_provider_adapters as fixture
@@ -33,6 +38,24 @@ def vectors():
 class NativeBroker(TestCase):
     def test_private_native_execution(self):
         script=Path(__file__).parent/'apex-coordinator/native_check.mjs'
-        p=subprocess.run(['node',script],input=json.dumps(vectors()),capture_output=True,text=True,timeout=40)
+        v=vectors()
+        key=secrets.token_hex(32)
+        v.update(wakeKey=key,revision='1'*40,wakes=[])
+        for i,r in enumerate(v['requests']):
+            event=[int(r['issue']),'closed' if r['mode']=='STOP' else 'open',r['control'][r['issue']]['revision']]
+            raw=bridge.encode(dict(run=str(i+1),nonce=secrets.token_hex(16),stamp=int(time.time()),
+                                   kind='switch',event=event,revision=v['revision']))
+            v['wakes'].append(dict(raw=raw.decode(),signature=bridge.mac(key,b'wake',raw)))
+        p=subprocess.run(['node',script],input=json.dumps(v),capture_output=True,text=True,timeout=40)
         self.assertEqual(p.returncode,0,p.stderr)
         self.assertIn('native verified',p.stdout)
+        replies=json.loads(next(line[9:] for line in p.stdout.splitlines() if line.startswith('receipts ')))
+        self.assertEqual(len(replies),6)
+        for msg,reply in zip(v['wakes'],replies):
+            data=reply['body'].encode()
+            obj=json.loads(data)
+            self.assertEqual(bridge.encode(obj),data)
+            self.assertEqual(bridge.mac(key,b'receipt',data),reply['signature'])
+            self.assertEqual(hashlib.sha256(msg['raw'].encode()).hexdigest(),obj['request'])
+            n,state,at=json.loads(msg['raw'])['event']
+            bridge.validate_result(obj['result'],'switch',(n,state,None,chat_notify.parsed_time(at)))
