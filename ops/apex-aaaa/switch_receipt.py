@@ -95,7 +95,7 @@ def render_publication(receipt, stage, seconds, operational, run_url, now, *, cl
               "Hazel and Nick cryptographically verified; deSEC publication monitored in background" if stage == "cloudflare" else
               "Hazel, Nick and deSEC NS1 cryptographically verified in a background sample; historical comparison only" if stage == "operational" and cloudflare_gate else
               "Observation no longer applies to the current issue" if stage == "superseded" else
-              "Current provider API state differs from the original receipt; current publication is unverified" if stage == "target_changed" else
+              "Latest verified broker target differs from the original receipt; current publication is unverified" if stage == "target_changed" else
               ("Hazel and Nick previously verified; full four-authority convergence pending" if cloudflare_gate else
                "Hazel, Nick and deSEC NS1 cryptographically verified; full convergence pending") if operational else
               "Cloudflare authoritative DNSSEC verification pending" if cloudflare_gate else
@@ -111,7 +111,7 @@ def render_publication(receipt, stage, seconds, operational, run_url, now, *, cl
         f"Elapsed: {seconds:.3f} seconds from issue event",
     ]
     if stage == "api":
-        lines.extend(["Cloudflare API — Verified", "deSEC API — Verified for this switch"])
+        lines.extend(["Cloudflare API — Verified for this switch", "deSEC API — Verified for this switch"])
         lines.append("API performance: " + (
             "Within 10 seconds" if seconds <= 10 else "Exceeded 10 seconds") +
             (" (ordinary API completion)" if number == 32 else " (not authoritative publication verification)"))

@@ -48,7 +48,7 @@ def assemble(*, actor, rpc, providers, read_states, read_controls, probes,
         discover_managed=None, controlled_discover=controlled_discover,
         managed_history=managed_history, managed_plan=planner)
     reporter = Reporter(rpc, send_chat=send_chat, heartbeat=heartbeat,
-                        read_controls=read_controls, providers=readers)
+                        read_controls=read_controls)
     return Components(durable, planner, runner, runtime, reporter, probes, rpc, actor)
 
 

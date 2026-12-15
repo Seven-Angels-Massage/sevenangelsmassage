@@ -1,4 +1,5 @@
 """Real scoped API client classes against isolated HTTP and coordinator fixtures."""
+import atexit
 import base64
 from copy import deepcopy
 import json
@@ -23,6 +24,38 @@ STOP = "2026-12-13T00:00:01Z"
 START = "2026-12-13T00:00:02Z"
 SCRIPT = Path(__file__).parent / "apex-coordinator/state.mjs"
 
+# Keep the JS interpreter warm while preserving the JSON boundary. Each
+# invocation supplies all state. No DNS or coordinator state lives in Node.
+_node_lock = Lock()
+_node = None
+
+@atexit.register
+def _close_node():
+    if _node is not None:
+        _node.stdin.close()
+        _node.wait()
+        _node.stdout.close()
+
+
+def _transition(state, actor, command):
+    global _node
+    with _node_lock:
+        if _node is None:
+            program = """
+import {createInterface} from 'node:readline';
+import {initialState, transition} from %s;
+for await (const line of createInterface({input:process.stdin})) {
+    const {state,actor,command}=JSON.parse(line);
+    try { console.log(JSON.stringify(transition(state??initialState(),actor,command))); }
+    catch { console.log('null'); }
+}
+""" % json.dumps(SCRIPT.resolve().as_uri())
+            _node = subprocess.Popen(["node","--input-type=module","-e",program],
+                                     stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        print(json.dumps({"state":state,"actor":actor,"command":command}), file=_node.stdin, flush=True)
+        return json.loads(_node.stdout.readline())
+
+
 class LocalCoordinator:
     """Exact JS transition code; no network and no claim of real DO persistence."""
     def __init__(self, controls, cp):
@@ -33,18 +66,9 @@ class LocalCoordinator:
 
     def call(self, actor, command):
         with self.lock:
-            program = """
-import { initialState, transition } from %s;
-let s=''; for await(const chunk of process.stdin)s+=chunk;
-const {state,actor,command}=JSON.parse(s);
-console.log(JSON.stringify(transition(state??initialState(),actor,command)));
-""" % json.dumps(SCRIPT.resolve().as_uri())
-            run = subprocess.run(["node","--input-type=module","-e",program],
-                                 input=json.dumps({"state":self.state,"actor":actor,"command":command}),
-                                 text=True, capture_output=True, check=False)
-            if run.returncode:
+            result = _transition(self.state, actor, command)
+            if result is None:
                 raise dns.ControllerError("Fixture coordinator rejected command")
-            result = json.loads(run.stdout)
             self.state = result["state"]
             return result["result"]
 
@@ -116,6 +140,19 @@ class AdaptersTests(TestCase):
             BulkTransport("fixture", Mock(request=Mock(side_effect=self.wire.ds_request)), requests.RequestException),
             ordinary_state.Store(Mock(request=Mock(side_effect=self.wire.storage_request)), "fixture"))
         self.runner = Reserved(self.coordinator.rpc, lambda: deepcopy(self.controls), self.provider)
+
+    def test_noop_uses_exact_guard_snapshot_without_more_reads(self):
+        before = self.provider.source()
+        target = {ip:row for ip,(_,row) in before.items()}
+        plan = Mock(cloudflare_target=target, cloudflare_batch={})
+        self.provider.source = Mock(side_effect=AssertionError("duplicate Cloudflare read"))
+        self.assertEqual(self.provider.cloudflare(before, plan, lambda: deepcopy(before)), target)
+        changed = deepcopy(before)
+        ip = next(iter(changed))
+        changed[ip] = (f"{int(before[ip][0],16) ^ 1:032x}", target[ip])
+        with self.assertRaises(dns.ControllerError):
+            self.provider.cloudflare(before, plan, lambda: changed)
+        self.assertEqual(self.wire.calls, [])
 
     def modify_ordinary(self):
         self.wire.cf.rows = {k:v for k,v in self.wire.cf.rows.items()

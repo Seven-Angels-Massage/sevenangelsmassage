@@ -269,7 +269,6 @@ jobs:
         env:
           APEX_SWITCH_TARGET_PATH: ${{ runner.temp }}/apex-switch-publication/apex-switch-target.json
           GITHUB_TOKEN: ${{ github.token }}
-          CLOUDFLARE_APEX_AAAA_TOKEN: ${{ github.event.issue.number != 32 && secrets.CLOUDFLARE_APEX_OBSERVER_TOKEN || '' }}
           APEX_PUBLICATION_CHAT_ENABLED: ${{ vars.APEX_PUBLICATION_CHAT_ENABLED }}
           GOOGLE_CHAT_WEBHOOK_URL: ${{ vars.APEX_PUBLICATION_CHAT_ENABLED == 'true' && github.run_attempt == 1 && secrets.GOOGLE_CHAT_APEX_AAAA_WEBHOOK || '' }}
         run: python -u ops/apex-aaaa/apex_switch.py monitor
@@ -309,7 +308,6 @@ jobs:
         env:
           APEX_SWITCH_TARGET_PATH: ${{ runner.temp }}/apex-switch-publication/apex-switch-target.json
           GITHUB_TOKEN: ${{ github.token }}
-          CLOUDFLARE_APEX_AAAA_TOKEN: ${{ github.event.issue.number != 32 && secrets.CLOUDFLARE_APEX_OBSERVER_TOKEN || '' }}
           APEX_PUBLICATION_CHAT_ENABLED: ${{ vars.APEX_PUBLICATION_CHAT_ENABLED == 'true' && needs.publication-early.outputs.receipt-ready != 'true' }}
           GOOGLE_CHAT_WEBHOOK_URL: ${{ vars.APEX_PUBLICATION_CHAT_ENABLED == 'true' && needs.publication-early.outputs.receipt-ready != 'true' && github.run_attempt == 1 && secrets.GOOGLE_CHAT_APEX_AAAA_WEBHOOK || '' }}
         run: python -u ops/apex-aaaa/apex_switch.py monitor

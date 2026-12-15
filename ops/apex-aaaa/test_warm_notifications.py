@@ -67,26 +67,36 @@ class ReportingTests(TestCase):
             if c["op"]=="notification-monthly":return {"queued":True}
             raise AssertionError(c)
         self.reporter=Reporter(rpc,send_chat=self.sender,heartbeat=self.beat,
-            read_controls=self.control,providers=Mock(),monthly_authorized=self.owner,clock=lambda:NOW)
+            read_controls=self.control,monthly_authorized=self.owner,clock=lambda:NOW)
 
-    def test_reporting_uses_verified_journal_and_never_opens_desec(self):
+    def test_reporting_uses_verified_journal_without_provider_clients(self):
         from warm_provider_adapters import digest
         cf={"A":("75.2.60.5",),"AAAA":()}
         ds={"A":{"ttl":900,"records":["75.2.60.5"]},"AAAA":None}
         work=Mock(control=self.control(),epoch=2,targets={"cloudflare":cf,"desec":cf})
-        plan={"journal":{"targets":{"desec":ds}},"targets":{"desec":digest(ds)}}
-        self.state["last"]={"epoch":2,"outcome":"verified","stages":{"desec":"verified"},"plan":plan}
-        self.reporter.providers.source.return_value={"75.2.60.5":("row",{"type":"A"})}
-        bulk=self.reporter.providers.bulk.snapshot_pair
-        bulk.side_effect=AssertionError("unexpected deSEC reporting read")
-        self.assertEqual(self.reporter.target_status(work),"current")
+        rows={"75.2.60.5":{"type":"A"}}
+        plan={"journal":{"targets":{"desec":ds,"cloudflare":rows}},
+              "targets":{"desec":digest(ds),"cloudflare":digest(rows)}}
+        stages={"desec":"verified","cloudflare":"verified"}
+        self.state["last"]={"epoch":2,"outcome":"verified","stages":stages,"plan":plan}
+        self.assertFalse(hasattr(self.reporter,"providers"))
+        for _ in range(3):
+            self.assertEqual(self.reporter.target_status(work),"current")
+        stages["cloudflare"]="uncertain"
+        self.assertEqual(self.reporter.target_status(work),"unknown")
+        stages["cloudflare"]="verified"
+        rows["8.8.8.8"]={"type":"A"}
+        self.assertEqual(self.reporter.target_status(work),"unknown")
+        plan["targets"]["cloudflare"]=digest(rows)
+        self.assertEqual(self.reporter.target_status(work),"changed")
+        del rows["8.8.8.8"]
+        plan["targets"]["cloudflare"]=digest(rows)
         ds["A"]["records"].append("8.8.8.8")
         self.assertEqual(self.reporter.target_status(work),"unknown")
         plan["targets"]["desec"]=digest(ds)
         self.assertEqual(self.reporter.target_status(work),"changed")
         self.state["last"]["stages"]["desec"]="uncertain"
         self.assertEqual(self.reporter.target_status(work),"unknown")
-        bulk.assert_not_called()
 
     def test_claim_precedes_send_and_restart_holds_uncertain(self):
         def timed_out(message):

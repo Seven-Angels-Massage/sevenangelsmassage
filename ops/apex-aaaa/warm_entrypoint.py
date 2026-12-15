@@ -114,8 +114,7 @@ def build(env, *, log=lambda _:None):
             managed_history=history,managed_plan=planner,controlled_discover=discover)
     def reporter():
         return warm_notifications.Reporter(rpc,send_chat=warm_notifications.ChatOnce(chat),
-              heartbeat=warm_notifications.HeartbeatOnce(beat),read_controls=controls,
-              providers=providers())  # monthly_authorized remains false
+              heartbeat=warm_notifications.HeartbeatOnce(beat),read_controls=controls)  # monthly_authorized remains false
     return warm_service.Service(runtime,reporter(),rpc=rpc,actor="northflank",
                 secret=webhook.encode(),log=log,notice_reporter=reporter(),heartbeat_reporter=reporter(),probes=probes)
 

@@ -197,7 +197,7 @@ class IntegratedService(TestCase):
     def make_reporter(self,send=None):
         return Reporter(self.rpc,send_chat=send or (lambda msg:self.sent.append(msg) is None),
                    heartbeat=lambda:self.beats.append("beat") is None,
-                   read_controls=self.sink.controls,providers=self.sink.readers)
+                   read_controls=self.sink.controls)
     def change(self,n,mode,i=0):
         dt=self.fixed_now-timedelta(seconds=20-i)
         self.sink.change(n,mode,self.stamp(dt))

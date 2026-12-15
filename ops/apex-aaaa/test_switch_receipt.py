@@ -128,13 +128,15 @@ class ReceiptTests(unittest.TestCase):
                   patch.object(switch.chat, "utcnow", return_value=NOW),
                   patch.object(switch.chat, "deliver", side_effect=deliver),
                   patch.object(switch.publication, "report_recursive") as recursive,
+                  patch.object(switch.cloudflare, "Cloudflare") as cf,
                   patch.object(switch.ipv4, "DeSECA") as ds4,
                   patch.object(switch.dns, "DeSEC") as ds6,
                   patch.object(switch, "desec_publication_timing") as timing,
                   patch.object(switch, "authoritative", side_effect=authoritative)):
                 switch.monitor_publication()
-            for probe in (ds4,ds6,timing):
+            for probe in (cf,ds4,ds6,timing):
                 probe.assert_not_called()
+            self.assertEqual(sum("Cloudflare API — Verified" in msg for msg in messages),1)
             self.assertEqual(sum("deSEC API — Verified" in msg for msg in messages),1)
             self.assertEqual(recursive.call_count, 2)
             self.assertEqual(len(messages), 3)
@@ -160,7 +162,7 @@ class ReceiptTests(unittest.TestCase):
                       patch.object(switch, "authoritative") as authoritative,
                       patch.object(switch, "watch") as watch,
                       patch.object(switch, "desec_publication_timing") as timing,
-                      patch.object(switch, "publication_api_target_status") as api,
+                      patch.object(switch.cloudflare, "Cloudflare") as api,
                       patch.object(switch.publication, "report_recursive") as recursive,
                       patch.object(switch.chat, "deliver") as deliver):
                     switch.monitor_publication()
@@ -193,20 +195,6 @@ class ReceiptTests(unittest.TestCase):
             deliver.assert_not_called()
             self.assertIn("Switch Superseded", summary.read_text())
             self.assertNotIn("Both APIs Verified", summary.read_text())
-
-    def test_api_target_recheck_read_only_matches_or_detects_drift(self):
-        targets = validate_receipt(receipt(), EVENT, switch.VALIDATE)
-        cf = Mock()
-        cf.list_name.return_value = [
-            {"id": f"{i:032x}", "type": "A", "name": dns.DOMAIN,
-             "content": ip, "ttl": 900, "proxied": False}
-            for i, ip in enumerate(targets["cloudflare"]["A"])]
-        self.assertEqual(switch.publication_api_target_status(targets, cf), "current")
-        cf.list_name.return_value = [r for r in cf.list_name.return_value if r["content"]!=OTHER]
-        self.assertEqual(switch.publication_api_target_status(targets, cf), "changed")
-        cf.list_name.side_effect = dns.ControllerError("read unavailable")
-        self.assertEqual(switch.publication_api_target_status(targets, cf), "unknown")
-        cf.request.assert_not_called()
 
     def test_target_changed_alert_does_not_claim_publication_or_recovery(self):
         message = render_publication(receipt(), "target_changed", 60.0, False, "https://example.test/run", NOW)

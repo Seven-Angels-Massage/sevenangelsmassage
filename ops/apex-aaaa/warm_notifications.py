@@ -100,39 +100,46 @@ def notice_message(item):
 
 class Reporter:
     """Owner-scoped reporting seam, called separately from the DNS writer lock."""
-    def __init__(self,rpc,*,send_chat,heartbeat,read_controls,providers,
+    def __init__(self,rpc,*,send_chat,heartbeat,read_controls,
                  monthly_authorized=lambda:False,clock=lambda:datetime.now(timezone.utc)):
         self.rpc,self.send_chat,self.heartbeat=rpc,send_chat,heartbeat
-        self.read_controls,self.providers,self.clock=read_controls,providers,clock
+        self.read_controls,self.clock=read_controls,clock
         self.monthly_authorized=monthly_authorized
         self.switch=warm_reporting.Delivery(rpc,current=lambda work:self.target_status(work)=="current",
                                             deliver=self.deliver_switch)
 
-    def current(self,work):
+    def observed_state(self,work):
         control=self.read_controls()
         self.rpc({"op":"observe","control":control})
         state=self.rpc({"op":"status"})
-        return control==work.control==state["observed"]
+        return state if control==work.control==state["observed"] else None
+
+    def current(self,work):
+        return self.observed_state(work) is not None
 
     def target_status(self,work):
-        if not self.current(work):
+        state=self.observed_state(work)
+        if state is None:
             return "superseded"
         try:
-            # Check the durable readback and source, never poll deSEC for reporting.
-            state=self.rpc({"op":"status"})
+            # Compare both verified journal entries without DNS provider clients.
             if state["active"] is not None:
                 return "unknown"
             last=state["last"]
-            if not last or last["outcome"]!="verified" or last["epoch"]<work.epoch or last["stages"]["desec"]!="verified":
+            if not last or last["outcome"]!="verified" or last["epoch"]<work.epoch:
                 return "unknown"
-            pair=last["plan"]["journal"]["targets"]["desec"]
-            if warm_reporting.digest(pair)!=last["plan"]["targets"]["desec"]:
-                return "unknown"
+            plan=last["plan"]
+            targets=plan["journal"]["targets"]
+            for provider in ("cloudflare","desec"):
+                if (last["stages"][provider]!="verified" or
+                        warm_reporting.digest(targets[provider])!=plan["targets"][provider]):
+                    return "unknown"
+            pair=targets["desec"]
             if any((apex_switch.VALIDATE[k](pair[k]["records"]) if pair[k] else ())!=work.targets["desec"][k]
                    or (pair[k] and pair[k]["ttl"]!=apex_switch.TTL) for k in apex_switch.VALIDATE):
                 return "changed"
-            rows=self.providers.source()
-            cf={k:apex_switch.VALIDATE[k]([ip for ip,(_,r) in rows.items() if r["type"]==k])
+            rows=targets["cloudflare"]
+            cf={k:apex_switch.VALIDATE[k]([ip for ip,r in rows.items() if r["type"]==k])
                 for k in apex_switch.VALIDATE}
             return "current" if cf==work.targets["cloudflare"] else "changed"
         except ERRORS:

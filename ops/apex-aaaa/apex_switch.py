@@ -709,17 +709,6 @@ def audit(*, full=False):
         publication.report_recursive(targets, VALIDATE)
 
 
-def publication_api_target_status(targets, cf):
-    """Compare the source only. The completed switch already verified deSEC."""
-    try:
-        rows = ordinary.inventory(cf)
-        current_cf = {kind: VALIDATE[kind]([ip for ip, (_, row) in rows.items()
-                                           if row["type"] == kind]) for kind in VALIDATE}
-        return "current" if current_cf == targets["cloudflare"] else "changed"
-    except (dns.ControllerError, OSError, ValueError, KeyError, TypeError):
-        return "unknown"
-
-
 def desec_publication_timing(api, observed_at):
     """Domain timestamps are diagnostic only, not proof of apex settlement."""
     try:
@@ -785,14 +774,7 @@ def monitor_publication():
     def still_current():
         return publication_event_current((number, expected, close_time, event_time))
 
-    def target_status():
-        # Delayed publication may recheck Cloudflare, never reopen deSEC.
-        try:
-            cf = cloudflare.Cloudflare(os.environ["CLOUDFLARE_APEX_AAAA_TOKEN"], read_attempts=1)
-            return publication_api_target_status(targets, cf)
-        except (dns.ControllerError, KeyError):
-            return "unknown"
-
+    # The signed DNS checks use the verified receipt. Only GitHub can supersede the event here.
     # Neither Chat transport nor recursive visibility may hold the DNSSEC probe loop.
     def deliver(message):
         if not webhook:
@@ -843,7 +825,7 @@ def monitor_publication():
         result = watch(lambda *, full: authoritative(targets, report=True, full=full,
                                                        cloudflare_only=not full, background_sample=full),
                        still_current, report, elapsed=(chat.utcnow() - event_time).total_seconds(),
-                       target_status=target_status, fast_until=30, foreground_stage="cloudflare")
+                       fast_until=30, foreground_stage="cloudflare")
         if result not in {"superseded", "target_changed"}:
             # Refresh recursive visibility at the final observation, even if the
             # early background sample preceded full authoritative convergence.

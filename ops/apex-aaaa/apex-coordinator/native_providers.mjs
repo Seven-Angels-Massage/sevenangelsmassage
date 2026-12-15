@@ -124,7 +124,9 @@ export async function nativeBroker(storage,{admission,credentials,grants,evidenc
         if(regular){
           const addresses=Object.keys(before).filter(ip=>ordinary(before[ip][1])).sort();
           check(c.control['32'].mode==='START'&&!same(addresses,s.ordinaryCheckpoint.records.slice().sort())&&
-            same(before,c.plan.journal.before)&&same(before,await cloud()));
+            same(before,c.plan.journal.before));
+          // The common non-manual guard below confirms the inventory again
+          // after deriving the target and before any deSEC access.
         }
         const initial=manual?await mirror():await settledMirror(storage,s);
         // No caller data is used to choose managed addresses, retired

@@ -227,8 +227,8 @@ class ConfigTests(TestCase):
             svc=entry.build(env)
             self.assertFalse(svc.started)
             self.assertFalse(svc.reporter.monthly_authorized())
-            self.assertIsNot(svc.runtime.reserved.providers,svc.reporter.providers)
-            self.assertIsNot(svc.reporter.providers,svc.notice_reporter.providers)
+            for reporter in (svc.reporter,svc.notice_reporter,svc.heartbeat_reporter):
+                self.assertFalse(hasattr(reporter,"providers"))
             self.assertEqual(svc.actor,"northflank")
 
     def test_cloudflare_warm_checkpoint_does_not_restore_old_artifact(self):
@@ -254,7 +254,7 @@ class ObservationTests(TestCase):
                 return proof
             raise AssertionError(c)
         chat=Mock(side_effect=AssertionError("notification must not run"))
-        r=Reporter(rpc,send_chat=chat,heartbeat=Mock(),read_controls=Mock(),providers=Mock(),clock=lambda:NOW)
+        r=Reporter(rpc,send_chat=chat,heartbeat=Mock(),read_controls=Mock(),clock=lambda:NOW)
         def observe(work,*,emit,**kwargs):
             emit("cloudflare",2,True);emit("full",3,True);return "full"
         with patch("warm_reporting.recover",return_value=work), \

@@ -98,7 +98,6 @@ class Providers:
         return actual
 
     def cloudflare(self, before, plan, guard):
-        require(self.source() == before, "Cloudflare revision changed")
         # Reconstruct exact allowed batch from the vetted switch target:
         # no non-apex writes, arbitrary record IDs, puts or patches.
         target = plan.cloudflare_target
@@ -113,11 +112,14 @@ class Providers:
             require(ordinary.record(row) == row, "Invalid Cloudflare batch record")
         require({k: v for k, v in plan.cloudflare_batch.items() if v} ==
                 {k: v for k, v in expected.items() if v}, "Unexpected Cloudflare batch")
-        guard()
+        # Use the guard's fresh inventory, including IDs, immediately before dispatch.
+        current = guard()
+        require(current == before, "Cloudflare revision changed")
         if any(expected.values()):
             with self._cf_lock:
                 self.cf.request("POST", payload={k: v for k, v in expected.items() if v})
-        actual = live_view(self.source())
+            current = self.source()
+        actual = live_view(current)
         require(actual == target, "Cloudflare readback mismatch")
         return actual
 
@@ -162,9 +164,10 @@ class Reserved:
                 require(response.get("admitted") is True, "Stage not admitted")
                 began = True
                 def guard():
-                    fresh()
+                    rows = fresh()
                     response = self.rpc({"op": "guard", "epoch": epoch, "stage": name, "source": source})
                     require(response.get("admitted") is True, "Mutation not admitted")
+                    return rows
                 actual = actions[name](guard)
                 # Receipts describe verified provider results even when
                 # superseded. Completion independently rechecks all controls
