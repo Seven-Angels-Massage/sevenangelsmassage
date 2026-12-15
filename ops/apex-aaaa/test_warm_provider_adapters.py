@@ -196,8 +196,11 @@ class AdaptersTests(TestCase):
         self.assertEqual(self.wire.calls, [])
 
     def test_unchanged_normal_tick_avoids_all_mutations(self):
+        self.provider.bulk.snapshot_pair = Mock(side_effect=AssertionError("idle deSEC read"))
         result, complete = self.runner.ordinary_normal()
         self.assertTrue(complete, result)
+        self.assertEqual(result, {"desec":"standby"})
+        self.provider.bulk.snapshot_pair.assert_not_called()
         self.assertEqual(self.wire.calls, [])
 
     def test_issue_change_during_write_prevents_completion(self):

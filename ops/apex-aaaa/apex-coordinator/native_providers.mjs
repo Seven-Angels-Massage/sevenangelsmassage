@@ -1,11 +1,11 @@
 import {refresh} from './signed_observer.mjs';
-import {scheduledReceiver} from './native_schedule.mjs';
+import {scheduledReceiver,settledMirror} from './native_schedule.mjs';
 import {switchReceiver} from './native_actions.mjs';
 // In-process Cloudflare Worker adapters. No executor URL, RPC to another
 // service, controller-owned write token or automatic retry.
 import {sha256} from './operator_handoff.mjs';
 import {createPrivateBroker} from './private_broker.mjs';
-import {check,same,encode,digest,inventory,view,rrsets,pair,recovery,blobSha,timestamp,types,domain} from './native_inventory.mjs';
+import {check,same,encode,digest,inventory,ordinary,view,rrsets,pair,recovery,blobSha,timestamp,types,domain} from './native_inventory.mjs';
 import {derive,batch} from './native_plan.mjs';
 const repo='https://api.github.com/repos/Seven-Angels-Massage/sevenangelsmassage';
 const cf='https://api.cloudflare.com/client/v4/zones/71c82fe983658e4aea213fc38acfe425/dns_records';
@@ -13,6 +13,27 @@ const ds='https://desec.io/api/v1/domains/'+domain+'/rrsets/';
 const file=repo+'/contents/ordinary-apex-state.json',branch='dns/ordinary-apex-state';
 const ids={'4':6669544465,'25':6850530419,'32':6871017840};
 const sinks=['cloudflare','desec','recovery'];
+
+// Shared by both controllers on the same private object. No timer wakes
+// deSEC to test recovery. Missing/invalid Retry-After needs operator review.
+export async function desecRequest(storage,clock,send){
+  const key='native-desec-hold-v1',now=clock(),hold=storage.kv.get(key);
+  if(hold!==undefined)check(Number.isSafeInteger(hold?.until)&&now>=hold.until);
+  const r=await send();
+  if(r.status===429){
+    const value=r.headers.get('retry-after')?.trim()??'';
+    const at=clock();
+    const retry=/^\d{1,9}$/.test(value)?at+Number(value)*1000:
+      /^[A-Z][a-z]{2}, .* GMT$/.test(value)?Date.parse(value):NaN;
+    const until=Number.isSafeInteger(retry)&&retry>at?retry:null;
+    storage.transactionSync(()=>{
+      const old=storage.kv.get(key);
+      if(old===undefined||old.until!==null&&(until===null||until>old.until))storage.kv.put(key,{until});
+    });
+    throw Error('deSEC throttled');
+  }
+  return r;
+}
 
 export async function nativeBroker(storage,{admission,credentials,grants,evidence:local,observer,wakeKey,delivery,clock=Date.now,transport=fetch}){
   // Grant fingerprints must be independently pinned and scope-audited at
@@ -37,8 +58,9 @@ export async function nativeBroker(storage,{admission,credentials,grants,evidenc
     const headers={Authorization:(stage==='desec'?'Token ':'Bearer ')+tokens[stage],
       Accept:'application/json','User-Agent':'SAM-Apex-Private-Broker','Cache-Control':'no-cache'};
     if(body)headers['Content-Type']='application/json';
-    const r=await transport(url,{method,redirect:'error',headers,signal:AbortSignal.timeout(8000),
+    const send=()=>transport(url,{method,redirect:'error',headers,signal:AbortSignal.timeout(8000),
       body:body?JSON.stringify(body):undefined});
+    const r=stage==='desec'?await desecRequest(storage,clock,send):await send();
     check(!r.redirected&&(method==='GET'?r.status===200:stage==='desec'?[200,201,204].includes(r.status):r.status===200));
     if(stage==='desec'&&method==='GET')check(!r.headers.get('link'));
     if(r.status===204)return null;
@@ -92,13 +114,38 @@ export async function nativeBroker(storage,{admission,credentials,grants,evidenc
       if(c.op==='observe')return same(s.observed,c.control)||same((await controls()).control,c.control);
       if(c.op==='reserve'){
         check(s.active===null&&s.epoch===c.epoch&&same(s.observed,c.control));
-        const ordinary=c.kind==='ordinary-normal'||c.issue==='32';
-        const [before,initial,prior,issues]=await Promise.all([cloud(),mirror(),ordinary?saved():null,controls()]);
+        const regular=c.kind==='ordinary-normal',manual=c.kind==='switch';
+        check(manual||regular||c.kind==='routine');
+        const ordinaryGroup=regular||c.issue==='32';
+        check(manual?Object.hasOwn(ids,c.issue)&&c.mode===c.control[c.issue].mode&&
+          !same(s.applied[c.issue],c.control[c.issue]):same(s.applied,c.control));
+        const [before,prior,issues]=await Promise.all([cloud(),ordinaryGroup?saved():null,controls()]);
+        check(same(issues.control,c.control));
+        if(regular){
+          const addresses=Object.keys(before).filter(ip=>ordinary(before[ip][1])).sort();
+          check(c.control['32'].mode==='START'&&!same(addresses,s.ordinaryCheckpoint.records.slice().sort())&&
+            same(before,c.plan.journal.before)&&same(before,await cloud()));
+        }
+        const initial=manual?await mirror():await settledMirror(storage,s);
         // No caller data is used to choose managed addresses, retired
         // addresses, probe evidence, or routine eligibility.
-        const proof=ordinary?null:await evidence({kind:c.kind,scope:c.kind==='routine'?c.plan.journal.detail.scope:undefined,issue:c.issue,mode:c.mode,
+        const proof=ordinaryGroup?null:await evidence({kind:c.kind,scope:c.kind==='routine'?c.plan.journal.detail.scope:undefined,issue:c.issue,mode:c.mode,
           control:structuredClone(issues.control),epoch:s.epoch,before:structuredClone(before),initial:structuredClone(initial)});
-        await derive(s,c,{before,initial,saved:prior,issues},proof);
+        const targets=await derive(s,c,{before,initial,saved:prior,issues},proof);
+        if(!manual){
+          // Transition from offline proposal to a separate confirmed change.
+          // A timer, forged proposal or metadata-only edit cannot open deSEC.
+          check(types.some(k=>!same(targets.desec[k]?.records??[],initial[k]?.records??[])));
+          check(same(before,await cloud())&&same((await controls()).control,c.control)&&same(read(),s));
+          // One automatic opening per completed epoch, even across a
+          // timeout, restart or stale checkpoint. Manual switches stay separate.
+          storage.transactionSync(()=>{
+            const key='native-auto-attempt-v1';
+            check(same(read(),s)&&storage.kv.get(key)!==s.epoch);
+            storage.kv.put(key,s.epoch);
+          });
+          check(same(await mirror(),initial));
+        }
         return true;
       }
       if(c.op==='complete')return same((await controls()).control,s.active.control);
@@ -117,8 +164,15 @@ export async function nativeBroker(storage,{admission,credentials,grants,evidenc
   const providers={};
   for(const stage of sinks){
     providers[stage]={stage,scope:'apex-a-aaaa-only',grantId:pins[stage],
-      async readDigest(){
-        const value=stage==='cloudflare'?view(await cloud()):stage==='desec'?pair(await mirror()):(await saved())[0];
+      async readDigest(c){
+        if(stage==='desec'){
+          const sets=await mirror(),hash=await digest(pair(sets));
+          const active=read().active;
+          if(hash===c.target&&active?.epoch===c.epoch&&active.actor===c.actor&&active.stages.desec==='in-flight')
+            storage.kv.put('native-mirror-v1',{epoch:c.epoch,actor:c.actor,sets});
+          return hash;
+        }
+        const value=stage==='cloudflare'?view(await cloud()):(await saved())[0];
         return digest(value);
       },
       async prepare(c){
@@ -176,7 +230,7 @@ export async function nativeBroker(storage,{admission,credentials,grants,evidenc
       return c;
     }
     broker.actionsWake=switchReceiver({key:wakeKey,admission,broker,read,controls,
-      scheduled:scheduledReceiver({storage,read,cloud,mirror,controls,evidence,clock,delivery,transport}),
+      scheduled:scheduledReceiver({storage,read,cloud,controls,evidence,clock,delivery,transport}),
       policy:()=>storage.kv.get('native-actions-policy-v1'),build,clock});
   }
   return broker;

@@ -43,7 +43,16 @@ export async function deliver({call,transport,delivery,guard,clock,start,cp,cont
   return (await call({op:'cycle-ack',minute:cycle.minute,claim:cycle.claim})).acknowledged===true;
 }
 
-export function scheduledReceiver({storage,read,cloud,mirror,controls,evidence,clock,delivery,transport}){
+// A matched readback only becomes usable after its whole operation
+// completes. Unknown, cancelled or transferred state never triggers a GET.
+export async function settledMirror(storage,s){
+  const last=s.last, row=storage.kv.get('native-mirror-v1');
+  check(s.active===null&&last?.outcome==='verified'&&last.actor===s.owner&&
+    last.epoch+1===s.epoch&&last.stages.desec==='verified'&&row?.epoch===last.epoch&&
+    row.actor===s.owner&&await digest(pair(row.sets))===last.plan.targets.desec);
+  return row.sets;
+}
+export function scheduledReceiver({storage,read,cloud,controls,evidence,clock,delivery,transport}){
   return async({kind,issueSet,call,permitted})=>{
     const start=clock(),s=read(),{control}=issueSet;
     const guard=()=>{
@@ -53,7 +62,7 @@ export function scheduledReceiver({storage,read,cloud,mirror,controls,evidence,c
     guard();
     if(kind==='routine')endpoints(delivery);
     else check(kind==='bunny'&&control['25'].mode==='START');
-    const [before,initial]=await Promise.all([cloud(),mirror()]);
+    const [before,initial]=await Promise.all([cloud(),settledMirror(storage,s)]);
     const input={kind:'routine',scope:kind,control,epoch:s.epoch,before,initial};
     const proof=await evidence(structuredClone(input));
     const detail={scope:kind,routineCheckpoint:proof.checkpoint};
@@ -65,7 +74,7 @@ export function scheduledReceiver({storage,read,cloud,mirror,controls,evidence,c
     if(same(view(before),targets.cloudflare)&&same(pair(initial),targets.desec)){
       // No dispatch or journal growth on unchanged cycles. Recheck the
       // snapshot and evidence before committing just the checkpoint.
-      const [rows,sets,issues]=await Promise.all([cloud(),mirror(),controls()]);
+      const [rows,sets,issues]=await Promise.all([cloud(),settledMirror(storage,read()),controls()]);
       check(same(rows,before)&&same(sets,initial)&&same(issues.control,control));
       const source=await digest(view(rows));
       check(same(proof,await evidence(input)));

@@ -4,13 +4,15 @@ No listener, writer credentials, automatic activation or controller plan.
 The enrolled observer must independently read provider snapshots and issues.
 Use a separate signer. Never expose the key to the controller or probe child.
 """
-from copy import deepcopy
+from copy import copy, deepcopy
+from types import SimpleNamespace
 from dataclasses import asdict
 import json
 import re
 import time
 
 import apex_switch
+import controller as dns
 import bunny_broker
 import warm_admission
 import warm_checkpoint
@@ -49,7 +51,7 @@ def _changes(prepared, before, initial, control, request):
     return dict(add=add, retire=retire, mirror=sorted(set(mirror)), checkpoint=checkpoint)
 
 
-def observe(challenge, *, planner, probes, checkpoint, reserve, signer, now=lambda:int(time.time()*1000)):
+def observe(challenge, *, planner, probes, checkpoint, reserve, signer, settled_pair=None, now=lambda:int(time.time()*1000)):
     """Use the existing independent ManagedPlanner and cancellable Supervisor.
 
     The planner factory must wire the same pre-spend reservation callback into
@@ -62,6 +64,30 @@ def observe(challenge, *, planner, probes, checkpoint, reserve, signer, now=lamb
             and re.fullmatch('[a-f0-9]{64}',q['nonce']), 'Invalid observation challenge')
     scope = q['scope']
     planner = planner(reserve)
+    if scope in ('bunny','routine'):
+        # Private readback from the completed transaction, never a live
+        # provider callback or controller data. Bound to q.initial below.
+        require(isinstance(settled_pair,dict) and set(settled_pair)=={'A','AAAA'},
+                'Missing settled mirror')
+        require(digest(settled_pair)==q['initial'], 'Wrong mirror binding')
+        cached = {}
+        for k, validate in apex_switch.VALIDATE.items():
+            raw = settled_pair[k]
+            if raw is None and k == 'AAAA':
+                cached[k] = None
+                continue
+            require(isinstance(raw,dict) and set(raw)=={'ttl','records','touched'}
+                    and raw['ttl']==apex_switch.TTL and isinstance(raw['touched'],str)
+                    and raw['touched'] and isinstance(raw['records'],list) and raw['records'],
+                    'Incomplete settled mirror')
+            records = validate(raw['records'])
+            require(sorted(records)==raw['records'], 'Unnormalized settled mirror')
+            cached[k] = dns.Snapshot(records,raw['ttl'],raw['touched'])
+        planner = copy(planner)
+        planner.providers = SimpleNamespace(source=planner.providers.source,
+            bulk=SimpleNamespace(snapshot_pair=lambda:deepcopy(cached)))
+        # Simulation only. Actual provider policy still applies at execution.
+        planner.minimum_ttl = lambda: cached["A"].ttl
     def fresh():
         require(0 <= now()-q['at'] <= 30000, 'Expired observation')
         vector = warm_admission.validated_vector(planner.read_states())

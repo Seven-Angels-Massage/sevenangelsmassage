@@ -14,9 +14,11 @@ import test_warm_provider_adapters as fixture
 from warm_broker import Capture
 
 
-def vectors():
+def vectors(*, matched=False):
     f=fixture.AdaptersTests()
     f.setUp()
+    if matched:
+        f.wire.ds['A'].remove('1.1.1.1')
     result=dict(state=deepcopy(f.coordinator.state),recovery=deepcopy(f.wire.store),
                 desired={'4':fixture.fixtures.SwitchTests.cf,'25':fixture.fixtures.SwitchTests.bunny},requests=[])
     planner=Capture(f.coordinator.rpc,lambda:deepcopy(f.controls),f.provider)
@@ -38,7 +40,8 @@ def vectors():
 class NativeBroker(TestCase):
     def test_private_native_execution(self):
         script=Path(__file__).parent/'apex-coordinator/native_check.mjs'
-        v=vectors()
+        v=vectors(matched=True)
+        v["independent"]=vectors()
         key=secrets.token_hex(32)
         v.update(wakeKey=key,revision='1'*40,wakes=[])
         for i,r in enumerate(v['requests']):

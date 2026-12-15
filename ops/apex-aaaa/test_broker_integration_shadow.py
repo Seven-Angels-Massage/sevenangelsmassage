@@ -172,7 +172,12 @@ class Integration(unittest.TestCase):
         a=self.reserve();self.dispatch(a,"recovery");self.dispatch(a,"desec");self.complete(a)
         self.assertNotIn("9.9.9.9",pair(self.sink.snapshot())["A"]["records"])
         self.assertNotIn("9.9.9.9",checkpoint(self.sink.recovery()[0])["records"])
-        before=self.sink.calls();a=self.reserve();self.dispatch(a,"desec");self.dispatch(a,"recovery");self.complete(a)
+        before=self.sink.calls()
+        from unittest.mock import patch
+        with patch.object(self.sink.readers.bulk,"snapshot_pair",side_effect=AssertionError("idle read")):
+            idle=self.broker.independent_reserve(self.co.state(),{"kind":"ordinary-normal"})
+            self.assertEqual(idle,[{"desec":"standby"},True])
+            self.assertIsNone(self.co.state()["active"])
         self.assertEqual(self.sink.calls(),before)
 
     def test_writer_cannot_bypass_or_tamper_and_standby_denied(self):
@@ -265,6 +270,9 @@ class Integration(unittest.TestCase):
         self.assertFalse(self.ask({"op":"observe","control":self.sink.controls()})["accepted"])
         self.assertTrue(self.ask({"op":"observe","control":self.sink.controls()},"northflank")["accepted"])
         self.assertEqual(self.sink.calls(),["recovery","desec"])
+        # Give the new owner a real synthetic change. An unchanged cycle
+        # must no longer generate a reservation for either controller.
+        self.sink.access(lambda d:d.update(cf=[r for r in d["cf"] if r["content"]!="9.9.9.9"]),write=True)
         proposal=self.broker.independent_reserve(self.co.state(),{"kind":"ordinary-normal"})
         self.assertFalse(self.ask(proposal)["accepted"])
         self.assertTrue(self.ask(proposal,"northflank")["accepted"])
@@ -274,7 +282,8 @@ class Integration(unittest.TestCase):
             self.assertEqual(r["result"]["status"],"verified")
         self.assertTrue(self.ask({"op":"complete","epoch":fresh["epoch"],"source":fresh["plan"]["source"]},
                                  "northflank")["accepted"])
-        self.assertEqual(self.sink.calls(),["recovery","desec"])
+        self.assertEqual(self.sink.calls(),["recovery","desec","recovery","desec"])
+        self.assertNotIn("9.9.9.9",pair(self.sink.snapshot())["A"]["records"])
 
     def test_ambiguous_matching_readback_is_not_receipt(self):
         self.manual_add();a=self.reserve()

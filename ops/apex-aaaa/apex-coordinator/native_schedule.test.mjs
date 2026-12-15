@@ -1,8 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {deliver} from './native_schedule.mjs';
+import {desecRequest} from './native_providers.mjs';
+import {deliver,settledMirror} from './native_schedule.mjs';
 import {localEvidence,recordObservation} from './native_policy.mjs';
-import {labels} from './native_inventory.mjs';
+import {labels,digest,pair} from './native_inventory.mjs';
 
 const delivery={chat:'https://chat.googleapis.com/v1/spaces/test/messages?key=a&token=b',
   heartbeat:'https://sm.hetrixtools.net/hb/?s=test'};
@@ -87,4 +88,78 @@ test('discard observations that cross an owner change',async()=>{
     reserve(1);map.get('apex-v1').owner='northflank';return result;
   }));
   await assert.rejects(localEvidence(storage,input));
+});
+
+test('missing, transferred or uncertain mirror cannot bootstrap an idle read',async()=>{
+  const {storage,map}=sample(),s=map.get('apex-v1');
+  const sets={A:{records:['75.2.60.5'],ttl:900,touched:'x'},AAAA:null};
+  s.epoch=3;
+  s.last={actor:s.owner,epoch:2,outcome:'verified',stages:{desec:'verified'},
+    plan:{targets:{desec:await digest(pair(sets))}}};
+  await assert.rejects(settledMirror(storage,s));
+  map.set('native-mirror-v1',{actor:s.owner,epoch:2,sets});
+  assert.deepEqual(await settledMirror(storage,s),sets);
+  for(const patch of [{owner:'northflank'},{epoch:5},{active:{}},
+    {last:{...s.last,outcome:'operator-recovered'}},{last:{...s.last,stages:{desec:'uncertain'}}}])
+    await assert.rejects(settledMirror(storage,{...s,...patch}));
+  sets.A.records.push('8.8.8.8');
+  await assert.rejects(settledMirror(storage,s));
+});
+
+test('429 survives restart, waits for Retry-After and never schedules a probe',async()=>{
+  for(const header of [null,'invalid','60',new Date(61000).toUTCString()]){
+    const {storage}=sample();
+    let calls=0,now=1000;
+    const send=async()=>{calls++;return new Response(null,{status:429,
+      headers:header?{'Retry-After':header}:{}});};
+    await assert.rejects(desecRequest(storage,()=>now,send));
+    now=60999;
+    await assert.rejects(desecRequest({...storage},()=>now,send));
+    assert.equal(calls,1);
+    now=61000;
+    const approved=()=>desecRequest(storage,()=>now,async()=>{calls++;return new Response();});
+    if(header==='60'||header?.includes('GMT'))assert.ok((await approved()).ok);
+    else {await assert.rejects(approved());assert.equal(calls,1);}
+  }
+});
+
+test('an hour of 1-minute and 5-minute idle wakes never consults a live mirror',async()=>{
+  const {scheduledReceiver}=await import('./native_schedule.mjs');
+  const {view,domain}=await import('./native_inventory.mjs');
+  const {storage,map,input}=sample(),s=map.get('apex-v1');
+  const before={'75.2.60.5':['0'.repeat(32),{type:'A',name:domain,content:'75.2.60.5',proxied:false,ttl:900}]};
+  const sets={A:{ttl:900,touched:'test',records:['75.2.60.5']},AAAA:null};
+  const source=await digest(view(before));
+  s.epoch=3;
+  s.last={actor:s.owner,epoch:2,outcome:'verified',stages:{desec:'verified'},
+    plan:{targets:{desec:await digest(pair(sets))}}};
+  map.set('native-mirror-v1',{actor:s.owner,epoch:2,sets});
+  Object.assign(map.get('routine-checkpoint-v1'),{source,epoch:s.epoch,control:input.control,verified:true});
+  let now=1,reads=0,heartbeats=0,proposals=0;
+  const issueSet={control:input.control};
+  const receive=scheduledReceiver({storage,read:()=>s,cloud:async()=>before,controls:async()=>issueSet,
+    mirror:()=>{reads++;throw Error('unexpected deSEC API');},
+    evidence:async i=>{
+      assert.deepEqual(i.initial,sets);
+      const {generation,payload}=map.get('routine-checkpoint-v1');
+      return {add:[],mirror:[],retire:[],checkpoint:{generation,payload}};
+    },clock:()=>now,delivery,transport:async url=>{
+      assert.equal(url,delivery.heartbeat);heartbeats++;return new Response();
+    }});
+  const call=async c=>{
+    if(c.op==='notification-collect')return {};
+    if(c.op==='notification-list')return {items:[]};
+    if(c.op==='cycle-record')return {recorded:true,heartbeat:true,minute:now/60000,claim:'test'};
+    if(c.op==='cycle-ack')return {acknowledged:true};
+    proposals++;throw Error('unexpected admission');
+  };
+  const tick=kind=>receive({kind,issueSet,call,permitted:()=>true});
+  for(let minute=1;minute<=60;minute++){
+    now=minute*60000;
+    assert.equal(await tick('routine'),true);
+    if(minute%5===0)assert.equal(await tick('bunny'),true);
+  }
+  map.delete('native-mirror-v1');
+  await assert.rejects(tick('routine'));
+  assert.deepEqual({reads,proposals,heartbeats},{reads:0,proposals:0,heartbeats:60});
 });

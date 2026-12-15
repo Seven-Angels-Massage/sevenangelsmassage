@@ -97,10 +97,21 @@ assert.deepEqual(result.desired,JSON.parse(reply.body).result.desired);
     def test_independent_routine(self):
         self.q['scope']='routine'
         self.f.cp['payload']=deepcopy(self.cp['payload'])
+        settled=deepcopy(self.pair)
+        self.f.t.read_pair.reset_mock()
+        self.f.t.read_pair.side_effect=AssertionError('scheduled deSEC read')
+        self.p.minimum_ttl=Mock(side_effect=AssertionError('scheduled TTL read'))
+        with self.assertRaises(dns.ControllerError):
+            obs.observe(self.q,**self.opts)
+        with self.assertRaises(dns.ControllerError):
+            obs.observe(self.q,settled_pair={**settled,'A':None},**self.opts)
+        self.opts['settled_pair']=settled
         with patch.object(bunny_watch,'observe',return_value=({},[],self.f.t.bunny)), \
              patch.object(dual_controller,'observe_managed_source',return_value=('sync',self.f.t.desired['AAAA'],'DUAL_SYNC')), \
              patch('managed_discovery.enabled',return_value=False):
             self.p.read_states=Mock(wraps=self.p.read_states)
             out=obs.observe(self.q,**self.opts)
         self.assertEqual(json.loads(out['body'])['result']['routine']['add'],[])
+        self.f.t.read_pair.assert_not_called()
+        self.p.minimum_ttl.assert_not_called()
         self.assertEqual(self.f.fixture.wire.calls,[])

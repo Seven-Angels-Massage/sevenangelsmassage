@@ -32,7 +32,7 @@ export async function exercise(storage,v,actor,fault='',latency=0){
     kv.put('native-actions-policy-v1',{enabled:true,revision:v.revision,allowStart:true});
   }
   let chats=0,pulses=0;
-  let sends=0,reads=0,trip=false;
+  let dsCalls=0,sends=0,reads=0,trip=false;
   async function transport(url,opt){
     if(latency)await new Promise(done=>setTimeout(done,latency));
     const u=new URL(url),m=opt.method,b=opt.body&&JSON.parse(opt.body);
@@ -71,6 +71,7 @@ export async function exercise(storage,v,actor,fault='',latency=0){
       return reply({success:true});
     }
     if(u.hostname==='desec.io'){
+      dsCalls++;
       auth('desec');ok(u.pathname==='/api/v1/domains/'+domain+'/rrsets/','desec path');
       if(m==='GET')return reply(Object.entries(sets).filter(([,s])=>s).map(([type,x])=>
         ({domain,subname:'',type,...x,records:[...x.records].reverse()})));
@@ -211,10 +212,12 @@ export async function exercise(storage,v,actor,fault='',latency=0){
         try{await recordObservation(storage,input,async(...args)=>({...await observe(...args),verified:{}}));}
         catch{rejected=true;}
         ok(rejected,'unverified address');
-        sets.A.records=sets.A.records.filter(x=>x!=='1.1.1.1');
+
       }
       await recordObservation(storage,input,observe);
+      const priorCalls=dsCalls;
       const reply=await dispatch();
+      ok(bunny?dsCalls>priorCalls:dsCalls===priorCalls,'only confirmed change opens deSEC');
       ok(reply&&!(await dispatch()),'scheduled receipt and replay '+kind);
       scheduled.push(reply);
       ok(sets.A.records.includes(ip)&&sends===16,'managed change once');

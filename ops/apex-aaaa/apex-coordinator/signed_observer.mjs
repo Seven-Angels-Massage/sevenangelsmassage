@@ -32,7 +32,7 @@ export async function refresh(storage,input,{pin,exchange},clock=Date.now){
         const t=clock();
         check(open&&t>=at&&t-at<=30000&&(q.scope==='25'||i.kind==='routine'));
         return reserve(count);
-      });
+      },i.kind==='routine'?structuredClone(i.initial):undefined);
       return await verifyObservation(pin,q,response,clock());
     }finally{open=false;}
   },clock);

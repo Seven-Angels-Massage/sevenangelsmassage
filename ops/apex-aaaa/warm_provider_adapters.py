@@ -212,7 +212,18 @@ class Reserved:
                 "Ordinary active completion is not verified")
         prior = status["ordinaryCheckpoint"]
         require(prior is not None, "Ordinary ownership absent")
-        before, initial = self.providers.source(), self.providers.bulk.snapshot_pair()
+        require(status["active"] is None, "Unsettled operation")
+        before = self.providers.source()
+        addresses = sorted(ordinary.ordinary(before))
+        if addresses == sorted(prior["records"]):
+            # Metadata-only changes cannot open the DNS API. Never claim
+            # fresh provider verification on an inventory-only tick.
+            require(checkpoint(ordinary_state.initial([row for _, row in ordinary.ordinary(before).values()])) == prior,
+                    "Ordinary recovery metadata needs review")
+            return {"desec": "standby"}, True
+        require(self.read_controls() == control and self.providers.source() == before and
+                self.rpc({"op":"status"}) == status, "Ordinary change superseded")
+        initial = self.providers.bulk.snapshot_pair()
         # The coordinator's prior independently verified addresses are used
         # only for deletion ownership, not as a source of current records.
         owned = [{"name": dns.DOMAIN, "type": "A" if ip_address(ip).version == 4 else "AAAA",
@@ -241,8 +252,6 @@ class Reserved:
         require(expected_epoch is None or status["epoch"]==expected_epoch, "Routine epoch changed")
         require(status["applied"] == control == expected_control and
                 status["active"] is None, "Routine superseded or held")
-        require(self.providers.source() == before and self.providers.bulk.snapshot_pair() == initial,
-                "Routine snapshots changed")
         require(set(initial) == set(apex_switch.VALIDATE) and
                 set(plan.desec_targets) == set(apex_switch.VALIDATE), "Both routine families required")
         live, target = live_view(before), plan.cloudflare_target
@@ -276,6 +285,10 @@ class Reserved:
             retired = {ip for ip in removed if live[ip]["type"] == kind}
             require(previous - wanted <= retired and wanted - previous <= eligible,
                     "Routine proposal touches unknown or non-managed deSEC records")
+        require(any(set(initial[k].records if initial[k] else ()) != set(plan.desec_targets[k])
+                    for k in apex_switch.VALIDATE), "No confirmed address change")
+        require(self.providers.source() == before and self.providers.bulk.snapshot_pair() == initial,
+                "Routine snapshots changed")
         targets = {"cloudflare": target, "desec": pair_target(plan.desec_targets)}
         actions = {
             "cloudflare": lambda guard: self.providers.cloudflare(before, plan, guard),
