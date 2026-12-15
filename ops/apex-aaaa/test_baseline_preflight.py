@@ -35,3 +35,20 @@ class Preflight(TestCase):
         x['payload']['bunny']['eligibility_version']=99
         with self.assertRaises(w.dns.ControllerError):
             baseline_preflight.prepare(x)
+
+    def test_private_history_cross_runtime(self):
+        at=1797123200000
+        minutes={str(at//60000-i): (150 if i==12 else 0) for i in range(64)}
+        history=dict(scope='globalping-all-reservations-v1',receipt='a'*64,at=at,minutes=minutes)
+        x=example()
+        def prepare():
+            return baseline_preflight.prepare(x,history=history,drained=at-1,now=at+20)
+        self.assertEqual(prepare()['probeHistory'],history)
+        self.assertNotIn('probeHistory',baseline_preflight.prepare(x))
+        x['payload']['bunny']['probe_minutes']={str(at//60000-12):151}
+        with self.assertRaises(ValueError):
+            prepare()
+        x['payload']['bunny']['probe_minutes']={}
+        del minutes[str(at//60000-63)]
+        with self.assertRaises(ValueError):
+            prepare()

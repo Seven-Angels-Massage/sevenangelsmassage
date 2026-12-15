@@ -24,9 +24,38 @@ function appendOnly(prior,p){
   return payloadValid(p)&&prior.payload.alerts.length<=p.alerts.length&&
     prior.payload.alerts.every((a,i)=>eq(a,p.alerts[i]));
 }
+// Private enrollment only. The signed history must cover every minute,
+// including zeroes, up to a verified drain of every producer. Never infer
+// missing counts from the shorter, best-effort Bunny checkpoint.
+export function importedMinutes(history,legacy,drained,now){
+  if(!keys(history,['scope','at','receipt','minutes'])||
+     history.scope!=='globalping-all-reservations-v1'||!hash(history.receipt)||
+     !Number.isSafeInteger(history.at)||!Number.isSafeInteger(drained)||
+     !Number.isSafeInteger(now)||history.at<drained||history.at>now||now-history.at>30000)return null;
+  const end=Math.floor(history.at/60000);
+  const required=Array.from({length:WINDOW+1},(_,i)=>String(end-i));
+  if(!keys(history.minutes,required)||!legacy||typeof legacy!=='object'||Array.isArray(legacy))return null;
+  const minutes={};
+  let used=0;
+  for(const k of required){
+    const n=history.minutes[k];
+    if(!Number.isSafeInteger(n)||n<0||n>LIMIT)return null;
+    used+=n;
+    if(n)minutes[k]=n;
+  }
+  for(const [k,n] of Object.entries(legacy)){
+    if(!/^(0|[1-9][0-9]{0,9})$/.test(k)||Number(k)>end||!Number.isSafeInteger(n)||n<1||
+       n>LIMIT||(Number(k)>=end-WINDOW&&n>history.minutes[k]))return null;
+  }
+  return used<=LIMIT?minutes:null;
+}
+
 function currentBudget(kv,now){
   const saved=kv.get(BUDGET);
-  if(!saved||!Number.isSafeInteger(saved.lastNow)||now<saved.lastNow)return null;
+  if(!saved||!Number.isSafeInteger(saved.lastNow)||!Number.isSafeInteger(now)||now<saved.lastNow||
+     !saved.minutes||typeof saved.minutes!=='object'||Array.isArray(saved.minutes)||
+     Object.entries(saved.minutes).some(([k,n])=>!/^(0|[1-9][0-9]{0,9})$/.test(k)||
+       Number(k)>Math.floor(saved.lastNow/60000)||!Number.isSafeInteger(n)||n<1||n>LIMIT))return null;
   const minute=Math.floor(now/60000);
   const entries=Object.fromEntries(Object.entries(saved.minutes).filter(([k])=>Number(k)>=minute-WINDOW&&Number(k)<=minute));
   return {lastNow:now,authorization:saved.authorization??null,minutes:entries,used:Object.values(entries).reduce((a,b)=>a+b,0),minute};

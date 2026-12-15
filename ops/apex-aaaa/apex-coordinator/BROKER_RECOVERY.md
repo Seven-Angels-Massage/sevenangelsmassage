@@ -165,13 +165,49 @@ Never use reconstructed provider rows as production evidence. Stop on missing,
 stale, partial or inconsistent data. The offline tool checks consistency only.
 Merge the returned manifest fields including seedDigest into the pinned
 manifest. Supply the same snapshot as the sixth argument of enrollActions.
-The transaction installs the mirror and checkpoint with ownership and charges
-the full initial probe allowance. Checkpoint verification awaits an independent
-observation. No switch is inferred. A fresh install with unknown spend holds new Globalping reservations through
-minute bucket 63 inclusive. Bucket 64 permits the first new debit if capacity
-remains. Allow 63–64 minutes for this once. This affects Bunny START and
-checks requiring Bunny probes. STOP history remains locally available.
-Never clear the budget or infer an unused allowance from a fresh deployment.
+The one-shot transaction installs ownership, mirror, checkpoint and probe
+budget together. Checkpoint verification awaits an independent observation.
+No switch is inferred.
+
+## Initial Globalping budget
+
+The project ceiling remains 250 units across both controllers. A cold
+installation with unknown spend holds new reservations through minute
+bucket 63 inclusive. Bucket 64 permits the first new debit if capacity
+remains. Allow 63–64 minutes in this case. This affects Bunny START and
+checks requiring new probes. STOP history remains locally available.
+
+For an immediate start with known spend, independently account for **all**
+producers before signing, including START, scheduled work, reserved but
+unconfirmed requests, and any other usage sharing the allowance. Drain all
+producers and keep them stopped. Use the original UTC reservation minutes.
+Do not infer missing minutes from the ordinary Bunny checkpoint. It retains
+only 61 buckets and a process can stop before saving its latest activity.
+
+Supply history, drained and now as keyword arguments to baseline_preflight.prepare.
+Times are integer Unix milliseconds. The private history object contains
+
+- scope equal to globalping-all-reservations-v1
+- at, the capture time after the last drain, no more than 30 seconds old
+- receipt, the lowercase SHA-256 digest of independently reviewed evidence
+- minutes, a map of all 64 consecutive UTC Unix minute numbers ending with
+  floor(at / 60000) to nonnegative integer units. Include explicit zeroes
+  only where the evidence establishes zero usage.
+
+Both operator roles must verify the source evidence and sign the manifest
+including probeHistory. The code checks coverage, freshness, amounts, the
+checkpoint lower bound and both signatures. It cannot establish the truth
+or completeness of the external accounting. No live source is enrolled.
+A contradictory or malformed report blocks installation. If history is
+unavailable, omit it before signing and use the conservative path. Never
+inject a zero balance, clear a running budget, or import again at handoff.
+
+The offline native_check fixture starts with 130 synthetic units already
+spent and exercises all six switches through signed wakes, a managed update,
+an ordinary change, idle monitoring and a two-way transfer on the same
+SQLite database. Separate tests model lost responses, denied dispatch,
+restarts, interrupted enrollment, replay and fallback expiry. These are
+synthetic qualification results only.
 
 ## Transfer with a saved baseline
 

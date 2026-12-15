@@ -559,8 +559,18 @@ test('all eight initial switch combinations survive reversed provider order',asy
 import {privateObserver,refresh} from './signed_observer.mjs';
 import {localEvidence} from './native_policy.mjs';
 
-test('both handoffs, private challenge, first scheduled check, stale controller and reply rejection',async t=>{
+function history(used=130){
+  const end=Math.floor(now/60000);
+  return {at:now,receipt:random(),scope:'globalping-all-reservations-v1',
+    minutes:Object.fromEntries(Array.from({length:64},(_,i)=>[end-i,i===1?used:0]))};
+}
+
+for(const accelerated of [true,false])test('signed observer across both transfers, imported history='+accelerated,async t=>{
   const f=await seededFixture(t);
+  if(accelerated){
+    f.manifest.probeHistory=history();
+    f.signature=await f.signFirst();
+  }
   assert.equal(await f.install(f.signature,undefined,f.input),true);
   const keys=()=>crypto.subtle.generateKey('Ed25519',false,['sign','verify']);
   const pub=async k=>Buffer.from(await crypto.subtle.exportKey('raw',k.publicKey)).toString('hex');
@@ -594,8 +604,8 @@ test('both handoffs, private challenge, first scheduled check, stale controller 
       try{return await localEvidence(f.storage,i,clock());}
       catch{return refresh(f.storage,i,client,clock);}
     }});
-  // Advance through the conservative initial budget window, never reset it.
-  f.fault.time=now+65*60000;
+  // The audited run begins immediately. Exercise unknown usage separately.
+  f.fault.time=accelerated?now:now+65*60000;
   for(const [from,to] of [['actions','northflank'],['northflank','actions']]){
     const budget=f.kv.get('globalping-budget-v1');
     assert.equal(await f.transfer('freeze',from,to),true);
@@ -619,6 +629,8 @@ test('both handoffs, private challenge, first scheduled check, stale controller 
     f.fault.time+=60000;
   }
   assert.equal(samples,3);assert.equal(calls,3);
+  const spend=Object.values(f.kv.get('globalping-budget-v1').minutes).reduce((a,b)=>a+b,0);
+  assert.equal(spend,accelerated?132:2);
   assert.deepEqual(f.calls,[]);assert.deepEqual(f.reads,[]);
 });
 
@@ -661,4 +673,64 @@ test('initial unknown probe spend holds through bucket 63, transfer cannot reset
   const history=await localEvidence(f.storage,{kind:'switch',mode:'STOP',issue:'25'},now);
   assert.deepEqual(history.history,['9.9.9.9']);
   assert.equal(probe(64).reserved,true);
+});
+
+test('signed debit ages in original minute, restart cannot refund or spend 251',async t=>{
+  const f=await seededFixture(t);
+  f.manifest.probeHistory=history(246);
+  const sig=await f.signFirst();
+  assert.equal(await f.install(sig),true);
+  const probe=(count,at)=>f.storage.transactionSync(()=>routineOperation(f.kv,f.state(),
+    {op:'probe-reserve',epoch:1,control,scope:'routine',count},'actions',at));
+  assert.equal(probe(4,now).used,250);
+  f.reopen();
+  assert.equal(await f.install(sig),false);
+  assert.equal(probe(1,now).reserved,false);
+  assert.equal(probe(1,now+62*60000).reserved,false);
+  assert.equal(probe(1,now+63*60000).used,5);
+  assert.equal(probe(1,now),null);
+  for(const minutes of [null,[],{'-1':2},{[Math.floor(now/60000)]:-50}]){
+    f.kv.put('globalping-budget-v1',{lastNow:now,minutes});
+    assert.equal(probe(1,now),null);
+  }
+});
+
+test('missing minute, wrong scope, malformed, stale or unsigned spend never seeds the broker',async t=>{
+  const f=await seededFixture(t),end=Math.floor(now/60000);
+  for(const change of [h=>delete h.minutes[end-63],h=>h.minutes[end+1]=0,
+      h=>h.minutes[end]=-1,h=>h.minutes[end]=121,h=>h.minutes[end]=true,
+      h=>h.minutes[end]=0.5,h=>h.scope='bunny-only',h=>h.receipt='unverified',
+      h=>h.at--,h=>h.at++,h=>h.extra=true]){
+    const h=history();change(h);f.manifest.probeHistory=h;
+    assert.equal(await f.install(await f.signFirst()),false);
+  }
+  f.manifest.probeHistory=history();
+  const signature=await f.signFirst();
+  f.manifest.probeHistory.minutes[end-1]=0;
+  assert.equal(await f.install(signature),false);
+  assert.equal(await f.install(f.signature),false);
+  assert.deepEqual(f.kv.list({limit:1}),[]);
+});
+
+test('checkpoint contradicting a signed lower count blocks import',async t=>{
+  const f=await seededFixture(t),end=Math.floor(now/60000);
+  f.input.payload.bunny.probe_minutes={[end-1]:131};
+  Object.assign(f.manifest,(await prepareBaseline(f.input)).manifest,{probeHistory:history()});
+  assert.equal(await f.install(await f.signFirst(),undefined,f.input),false);
+  assert.deepEqual(f.kv.list({limit:1}),[]);
+  f.manifest.probeHistory=history(131);
+  assert.equal(await f.install(await f.signFirst(),undefined,f.input),true);
+});
+
+test('interrupted optimized enrollment rolls back at every transaction write',async t=>{
+  for(let i=1;i<=11;i++){
+    const f=await seededFixture(t),put=f.kv.put;
+    f.manifest.probeHistory=history();
+    const sig=await f.signFirst();
+    let writes=0;
+    f.kv.put=(k,v)=>{put(k,v);if(++writes===i)throw Error('interruption');};
+    await assert.rejects(f.install(sig),/interruption/);
+    f.reopen();
+    assert.deepEqual(f.kv.list({limit:1}),[]);
+  }
 });

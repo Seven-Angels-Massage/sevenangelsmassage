@@ -139,7 +139,9 @@ export async function verifyFirstEnrollment(envelope,env,manifest){
   if(!verified)return null;
   const {body:b,digest}=verified;
   if(!hash(manifest?.seedDigest))return null;
-  if(!exact(manifest,['objectId','oldGrants','grants','baselines','control','ordinaryCheckpoint','seedDigest'])||
+  const budget=Object.hasOwn(manifest,'probeHistory');
+  if(!exact(manifest,['objectId','oldGrants','grants','baselines','control','ordinaryCheckpoint','seedDigest',
+       ...(budget?['probeHistory']:[])])||
      !hash(manifest.objectId)||!['oldGrants','grants','baselines'].every(k=>exact(manifest[k],SINKS))||
      !exact(b,['version','scope','op','manifestDigest','from','to','stamp','nonce','drain','fences','settlement'])||
      b.version!==1||b.op!=='enroll-actions'||!scope(b.scope)||b.from!=='actions'||b.to!=='actions'||
@@ -156,6 +158,6 @@ export async function verifyFirstEnrollment(envelope,env,manifest){
          !settled(v,'not-in-plan',now)||v.disposition!=='settled'||v.readback!==manifest.baselines[s]||
          v.evidence.at<Math.max(f.evidence.at,b.drain.evidence.at))return null;
     }
-    return {digest,nonce:b.nonce,until:b.stamp+MAX_AGE};
+    return {digest,nonce:b.nonce,until:b.stamp+MAX_AGE,drained:b.drain.evidence.at};
   };
 }

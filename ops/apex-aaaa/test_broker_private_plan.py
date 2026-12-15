@@ -1,4 +1,5 @@
 from unittest import TestCase
+from unittest.mock import patch
 from copy import deepcopy
 import test_warm_provider_adapters as fixture
 from broker_private_plan import PrivatePlanner
@@ -43,3 +44,18 @@ class PrivateTests(TestCase):
         self.r['plan']['journal']['detail']['batch']={'invalid':True}
         with self.assertRaises(dns.ControllerError): self.send('recovery')
         self.assertFalse(self.f.wire.calls)
+
+    def test_guard_shares_inventory_and_preserves_readback(self):
+        self.send('recovery')
+        provider = self.f.provider
+        with patch.object(provider, 'source', wraps=provider.source) as source:
+            self.send('cloudflare')
+            # One guard sample and one independent post-write verification.
+            self.assertEqual(source.call_count, 2)
+
+    def test_guard_rejects_inventory_drift_before_batch(self):
+        self.send('recovery')
+        self.f.modify_ordinary()
+        with self.assertRaisesRegex(dns.ControllerError, 'Cloudflare source changed'):
+            self.send('cloudflare')
+        self.assertEqual(self.f.wire.calls, ['recovery'])

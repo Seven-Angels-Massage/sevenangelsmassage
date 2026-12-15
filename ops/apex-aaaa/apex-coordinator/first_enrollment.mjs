@@ -6,7 +6,7 @@ import {verifyFirstEnrollment} from './operator_handoff.mjs';
 
 import {prepareBaseline} from './initial_baseline.mjs';
 import {same} from './native_inventory.mjs';
-import {routineOperation} from './routine_store.mjs';
+import {routineOperation,importedMinutes} from './routine_store.mjs';
 
 export async function enrollActions(ctx,env,expected,envelope,clock=Date.now,input=undefined){
   const manifest=structuredClone(expected);
@@ -27,6 +27,10 @@ export async function enrollActions(ctx,env,expected,envelope,clock=Date.now,inp
     if(!kv.list({limit:1})[Symbol.iterator]().next().done)return false;
     if(sql.exec("SELECT name FROM sqlite_schema WHERE name <> '_cf_KV' LIMIT 1").toArray().length)return false;
     const {control,ordinaryCheckpoint,grants}=manifest;
+    const audited=Object.hasOwn(manifest,'probeHistory');
+    const minutes=audited?importedMinutes(manifest.probeHistory,seed.payload.bunny.probe_minutes??{},
+      proof.drained,now):null;
+    if(audited&&!minutes)return false;
     let state;
     try{
       state=transition(initialState(),'operator',{op:'activate',epoch:0,owner:'actions',
@@ -36,6 +40,9 @@ export async function enrollActions(ctx,env,expected,envelope,clock=Date.now,inp
     const seeded=routineOperation(kv,state,{op:'checkpoint-seed',epoch:state.epoch,
       control,source:manifest.baselines.cloudflare,payload:seed.payload},'actions',now);
     if(seeded?.generation!==1)throw Error('invalid initial checkpoint');
+    // Only this dual-signed, one-shot installer can replace the initial
+    // conservative charge. No controller operation accepts a history.
+    if(audited)kv.put('globalping-budget-v1',{lastNow:now,minutes});
     kv.put('native-mirror-v1',{actor:'actions',epoch:state.epoch,sets:seed.sets,
       enrollment:proof.digest,baseline:manifest.baselines.desec});
     for(const id of Object.values(manifest.oldGrants))kv.put('retired-grant-v1:'+id,proof.digest);

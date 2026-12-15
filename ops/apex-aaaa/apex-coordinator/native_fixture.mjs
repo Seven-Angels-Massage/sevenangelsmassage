@@ -10,7 +10,7 @@ const random=()=>hex(crypto.getRandomValues(new Uint8Array(32)));
 const ok=(x,tag)=>{if(!x)throw Error(tag);};
 const bytes=new TextEncoder();
 const ids={'4':6669544465,'25':6850530419,'32':6871017840};
-export async function exercise(storage,v,actor,fault='',latency=0){
+export async function exercise(storage,v,actor,fault='',latency=0,installer){
   const {kv}=storage, initial=v.requests[0].plan.journal;
   let rows=structuredClone(initial.before),sets=structuredClone(initial.initial),saved=v.recovery,control;
   const tokens={},grants={},calls=[];
@@ -19,16 +19,25 @@ export async function exercise(storage,v,actor,fault='',latency=0){
   }
   const {issues,...writes}=grants;
   const admission={APEX_ADMISSION_ACTIONS_KEY:random(),APEX_ADMISSION_NORTHFLANK_KEY:random()};
-  kv.put('apex-v1',{...v.state,owner:actor});
-  kv.put('operator-ledger-v1',{handoff:null,enrolled:{owner:actor,grants:writes}});
-  kv.put('apex-auth-v1',{lastNow:0,entries:[]});
-  kv.put('routine-checkpoint-v1',{generation:1,payload:{alerts:[],
-    A:{desec_managed:v.desired['4'].A},AAAA:{desec_managed:v.desired['4'].AAAA},
-    bunny:{published:Object.fromEntries(Object.values(v.desired['25']).flat().map(ip=>[ip,{failures:0,incident:false}])),reported_publication:{}}}});
-  kv.put('globalping-budget-v1',{lastNow:Date.now(),minutes:{}});
   const wake=fault==='wake',receipts=[];
+  let afterSchedules;
+  const payload={alerts:[],
+    A:{desec_managed:v.desired['4'].A},AAAA:{desec_managed:v.desired['4'].AAAA},
+    bunny:{published:Object.fromEntries(Object.values(v.desired['25']).flat().map(ip=>[ip,{failures:0,incident:false}])),reported_publication:{}}};
+  if(wake&&installer){
+    afterSchedules=await installer(storage,admission,writes,{control:v.state.observed,saved,
+      cloudflare:Object.values(rows).map(([id,r])=>({...r,id})),
+      desec:Object.entries(sets).filter(([,rr])=>rr).map(([type,rr])=>({domain,type,subname:'',...rr})),
+      payload:{...payload,bunny:{...payload.bunny,eligibility_version:3,reported_publication:v.desired['25']}}});
+  }else{
+    kv.put('apex-v1',{...v.state,owner:actor});
+    kv.put('operator-ledger-v1',{handoff:null,enrolled:{owner:actor,grants:writes}});
+    kv.put('apex-auth-v1',{lastNow:0,entries:[]});
+    kv.put('routine-checkpoint-v1',{generation:1,payload});
+    kv.put('globalping-budget-v1',{lastNow:Date.now(),minutes:{}});
+    if(wake)kv.put('actions-wakes-v1',{last:0,entries:[]});
+  }
   if(wake){
-    kv.put('actions-wakes-v1',{last:0,entries:[]});
     kv.put('native-actions-policy-v1',{enabled:true,revision:v.revision,allowStart:true});
   }
   let chats=0,pulses=0;
@@ -205,7 +214,10 @@ export async function exercise(storage,v,actor,fault='',latency=0){
       const bunny=kind==='bunny';
       offset=scheduled.length*60000;
       const edit=scheduled.length===1;
-      if(bunny)next.payload.bunny.published[ip]={failures:0,incident:false};
+      if(bunny){
+        next.payload.bunny.published[ip]={failures:0,incident:false};
+        if(afterSchedules)next.payload.bunny.reported_publication.A.push(ip);
+      }
       const routine={add:bunny?[row]:[],retire:[],mirror:bunny?[ip]:[],
         checkpoint:{generation:next.generation,payload:next.payload}};
       const observe=async(ctx,cp,reserve)=>{
@@ -243,6 +255,9 @@ export async function exercise(storage,v,actor,fault='',latency=0){
       }
       ok(pulses===scheduled.length-1&&chats===(bunny?0:1),'scoped reporting');
     }
+    if(afterSchedules)await afterSchedules({control,saved,payload:kv.get('routine-checkpoint-v1').payload,
+      cloudflare:Object.values(rows).map(([id,r])=>({...r,id})),
+      desec:Object.entries(sets).filter(([,rr])=>rr).map(([type,rr])=>({domain,type,subname:'',...rr}))},clock());
     return {receipts,scheduled};
   }
   if(wake)return {receipts};

@@ -40,9 +40,12 @@ class PrivatePlan:
             action = self._actions.pop(stage, None)
         require(action is not None, 'Stage unavailable')
         def check():
-            require(self._source_ok(self._providers.source()), 'Cloudflare source changed')
+            rows = self._providers.source()
+            require(self._source_ok(rows), 'Cloudflare source changed')
             require(self._controls() == proposal['control'], 'Controls changed')
             require(guard(dict(claim)) is True, 'Claim no longer authorized')
+            # Supply the exact inventory already checked to the batch adapter.
+            return rows
         check.claim = dict(claim)
         actual = action(check)
         require(digest(actual) == claim['target'], 'Provider readback mismatch')
