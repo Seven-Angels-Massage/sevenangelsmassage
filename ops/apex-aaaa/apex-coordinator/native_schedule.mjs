@@ -47,11 +47,13 @@ export async function deliver({call,transport,delivery,guard,clock,start,cp,cont
 // completes. Unknown, cancelled or transferred state never triggers a GET.
 export async function settledMirror(storage,s){
   const last=s.last, row=storage.kv.get('native-mirror-v1');
-  // Initial signed settlement is distinct from a completed switch. Only
-  // usable in the original epoch, before any reservation has completed.
-  if(last===null&&s.epoch===1&&row?.enrollment){
-    check(s.active===null&&s.owner==='actions'&&row.actor===s.owner&&row.epoch===1&&
-      s.handoff?.to==='actions'&&s.handoff.evidence===row.enrollment&&
+  // A signed settlement is usable only in its own activation epoch.
+  // A transfer never fabricates a completed switch or reuses the old epoch.
+  if(row?.enrollment){
+    const ledger=storage.kv.get('operator-ledger-v1');
+    check(ledger?.nativeBaseline===true&&ledger.handoff===null&&ledger.enrolled?.owner===s.owner&&
+      s.active===null&&['actions','northflank'].includes(s.owner)&&row.actor===s.owner&&row.epoch===s.epoch&&
+      (last===null||last.epoch<s.epoch-1)&&s.handoff?.to===s.owner&&s.handoff.evidence===row.enrollment&&
       same(s.observed,s.applied)&&await digest(pair(row.sets))===row.baseline);
     return row.sets;
   }
@@ -85,7 +87,9 @@ async function ordinaryChange(s,issueSet,before,initial,saved,call){
   return (await call({op:'complete',epoch,source})).epoch;
 }
 
-export function scheduledReceiver({storage,read,cloud,saved,controls,evidence,clock,delivery,transport}){
+export function scheduledReceiver({storage,read,cloud,saved,controls,evidence,clock,delivery,transport,actor='actions'}){
+  // Fixed by the trusted caller at construction. Never read from the wake.
+  check(['actions','northflank'].includes(actor));
   // Persist only the attempted minute. A cold start, failed GET or stale
   // epoch must hold until the next minute, never replay the request.
   let sample;
@@ -110,7 +114,7 @@ export function scheduledReceiver({storage,read,cloud,saved,controls,evidence,cl
     let s=read();
     const guard=()=>{
       const cur=read();
-      check(permitted()&&!cur.active&&same(cur.applied,control)&&same(cur.observed,control)&&cur.owner==='actions');
+      check(permitted()&&!cur.active&&same(cur.applied,control)&&same(cur.observed,control)&&cur.owner===actor);
     };
     guard();
     if(kind==='routine')endpoints(delivery);
@@ -148,7 +152,7 @@ export function scheduledReceiver({storage,read,cloud,saved,controls,evidence,cl
       storage.transactionSync(()=>{
         guard();check(read().epoch===epoch&&Math.floor(clock()/60000)===minute);
         check(routineOperation(storage.kv,read(),{op:'checkpoint-save',control,epoch,source,
-          generation:proof.checkpoint.generation,payload:proof.checkpoint.payload},'actions',clock()));
+          generation:proof.checkpoint.generation,payload:proof.checkpoint.payload},actor,clock()));
       });
     }else{
       epoch=(await call(c)).epoch;

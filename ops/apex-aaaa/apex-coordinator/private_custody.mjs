@@ -5,6 +5,9 @@ import {finishDispatch} from './broker_dispatch.mjs';
 import {verify,applyVerified,PRIVATE_PATH} from './writer_admission.mjs';
 import {snapshot,verifyHandoff,applyHandoff} from './operator_handoff.mjs';
 
+import {prepareBaseline} from './initial_baseline.mjs';
+import {same} from './native_inventory.mjs';
+
 const stages=['cloudflare','desec','recovery'];
 const denied=()=>({accepted:false,status:'denied'});
 const held=()=>({accepted:false,status:'held'});
@@ -105,25 +108,55 @@ export function bindCustody(storage,{admission,providers,verifyPlan,clock=Date.n
 
 // Private operator only, never exposed on the controller dispatch interface.
 // No first-use enrollment: a missing or incomplete ledger blocks a handoff.
-export async function transferCustody(storage,envelope,env,clock=Date.now){
+export async function transferCustody(storage,envelope,env,clock=Date.now,input){
   const kv=storage.kv;
   const admitted=await verifyHandoff(envelope,env,kv.get('apex-v1'),clock());
   if(!admitted)return false;
+  const b=admitted.body;
+  let seed;
+  if(b.seedDigest||input!==undefined){
+    try{
+      seed=await prepareBaseline(input);
+      const m=seed.manifest;
+      if(b.op!=='activate'||m.seedDigest!==b.seedDigest||!same(m.control,b.control)||
+         !same(m.ordinaryCheckpoint,b.ordinaryCheckpoint)||
+         stages.some(k=>m.baselines[k]!==b.settlement[k].readback))return false;
+    }catch{return false;}
+  }
   return storage.transactionSync(()=>{
     const current=kv.get('apex-v1'),ledger=kv.get('operator-ledger-v1');
     if(!current||!ledger)return false;
     if(admitted.body.op==='activate'){
       if(!ledger.handoff||ledger.enrolled!==null)return false;
     }else if(ledger.handoff!==null||!ledger.enrolled)return false;
-    const result=applyHandoff(current,ledger,admitted,clock());
+    const now=clock(),result=applyHandoff(current,ledger,admitted,now);
     if(!result.accepted)return false;
     // A reverse transfer must never resurrect a retired credential, even
     // across providers, restarts or after operator nonce entries expire.
     const fences=admitted.body.fences;
+    const cp=kv.get('routine-checkpoint-v1'),budget=kv.get('globalping-budget-v1');
+    if(ledger.nativeBaseline||cp||budget||kv.get('native-mirror-v1')||seed){
+      if(ledger.nativeBaseline!==true||!Number.isSafeInteger(cp?.generation)||cp.generation<1||
+         !Number.isSafeInteger(budget?.lastNow)||budget.lastNow>now)return false;
+      result.ledger.nativeBaseline=true;
+      if(b.op==='activate'){
+        // Never refresh a stale checkpoint from a controller proposal.
+        // Both operator signatures cover the new snapshot and all receipts.
+        if(!seed||!same(cp.payload,seed.payload)||!same(cp.control,b.control)||
+           !same(current.observed,b.control)||!same(current.applied,b.control)||
+           !same(current.ordinaryCheckpoint,b.ordinaryCheckpoint))return false;
+      }
+    }
     if(admitted.body.op==='activate'){
       if(stages.some(s=>kv.get('retired-grant-v1:'+fences[s].newGrant)!==undefined))return false;
     }else{
       for(const s of stages)kv.put('retired-grant-v1:'+fences[s].oldGrant,admitted.digest);
+    }
+    if(seed){
+      const epoch=result.state.epoch;
+      kv.put('routine-checkpoint-v1',{...cp,epoch,verified:false,source:seed.manifest.baselines.cloudflare});
+      kv.put('native-mirror-v1',{actor:b.to,epoch,sets:seed.sets,enrollment:admitted.digest,
+        baseline:seed.manifest.baselines.desec});
     }
     kv.put('operator-ledger-v1',result.ledger);
     kv.put('apex-v1',result.state);

@@ -167,7 +167,27 @@ Merge the returned manifest fields including seedDigest into the pinned
 manifest. Supply the same snapshot as the sixth argument of enrollActions.
 The transaction installs the mirror and checkpoint with ownership and charges
 the full initial probe allowance. Checkpoint verification awaits an independent
-observation. No switch is inferred. Missing evidence holds after transfer.
+observation. No switch is inferred. A fresh install with unknown spend holds new Globalping reservations through
+minute bucket 63 inclusive. Bucket 64 permits the first new debit if capacity
+remains. Allow 63–64 minutes for this once. This affects Bunny START and
+checks requiring Bunny probes. STOP history remains locally available.
+Never clear the budget or infer an unused allowance from a fresh deployment.
+
+## Transfer with a saved baseline
+
+For a native activation, rerun the private preflight on independently
+settled snapshots. Both roles must sign seedDigest in the activation body.
+Pass the snapshot to transferCustody as argument five. The three settlement
+digests must match the prior freeze, with fresh evidence. Any pending issue
+revision, changed recovery inventory or conflicting managed checkpoint holds
+activation for explicit reconciliation. Never discard an intervening switch.
+The new epoch, mirror, checkpoint and grant ledger commit together. Restart
+and confirm the new actor is enrolled, the old wake is denied and the first
+scheduled check verifies the checkpoint before declaring readiness. Preserve
+the existing budget and minute sample guard. Transfers do not reset either.
+The GitHub wake remains Actions-only. Select the scheduler actor only inside
+the trusted adapter after authentication. No Northflank ingress is enabled
+by this offline rehearsal.
 
 Both operator roles sign the same enroll-actions evidence including the
 SHA-256 of the canonical manifest. Check the resulting owner, epoch 1, control
@@ -292,6 +312,21 @@ to trusted audit flags. A lost response leaves an unresolved claim. Review
 provider state before resolving it. Handback never restores permissions.
 
 ## Independent evidence and Git history — qualification only
+
+The privateObserver adapter signs the exact request body with a broker-only
+Ed25519 key. private_observation.Receiver verifies the pinned broker key
+before invoking its replay store or planner. A timeout consumes the nonce.
+The SQLite replay store is for local qualification. Production requires
+durable atomic claims shared by all replicas, bounded execution and an
+authenticated private transport that confirms each budget debit synchronously.
+No public endpoint, key or observer deployment is configured here.
+
+Keep distinct public pins for broker requests, observer responses and
+emergency audit signatures. Construct RoleSigner in each independent process
+with just its own protected signing handle. Pass the audit role's sign method
+to emergency_audit.Auditor. Keep audit custody available outside Cloudflare.
+Never place any private signing material in controller inputs, code, logs,
+the public ledger or artifacts. Hold on unavailable keys or pin mismatch.
 
 The private signed_observer adapter challenges an independent read-only
 observer with a fresh nonce and hashes of the issue vector, checkpoint,

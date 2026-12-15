@@ -39,7 +39,7 @@ export async function enrollActions(ctx,env,expected,envelope,clock=Date.now,inp
     kv.put('native-mirror-v1',{actor:'actions',epoch:state.epoch,sets:seed.sets,
       enrollment:proof.digest,baseline:manifest.baselines.desec});
     for(const id of Object.values(manifest.oldGrants))kv.put('retired-grant-v1:'+id,proof.digest);
-    kv.put('operator-ledger-v1',{lastNow:now,handoff:null,enrolled:{owner:'actions',grants},
+    kv.put('operator-ledger-v1',{lastNow:now,nativeBaseline:true,handoff:null,enrolled:{owner:'actions',grants},
       entries:[{nonce:proof.nonce,until:proof.until}]});
     kv.put('apex-auth-v1',{lastNow:now,entries:[]});
     kv.put('actions-wakes-v1',{last:Math.floor(now/1000),entries:[]});

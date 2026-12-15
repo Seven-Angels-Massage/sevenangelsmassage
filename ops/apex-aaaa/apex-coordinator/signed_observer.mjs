@@ -39,3 +39,24 @@ export async function refresh(storage,input,{pin,exchange},clock=Date.now){
   },clock);
   return localEvidence(storage,input,clock());
 }
+
+// Private request framing only. The transport and broker key are injected at
+// construction by the operator. Neither a URL nor a key comes from a wake.
+export async function privateObserver({binding,key,pin,brokerPin,auditPin}){
+  for(const p of [pin,brokerPin,auditPin])binary(p,32);
+  check(new Set([pin,brokerPin,auditPin]).size===3&&key.type==='private'&&
+    key.algorithm.name==='Ed25519'&&!key.extractable&&typeof binding.observe==='function');
+  const verifier=await crypto.subtle.importKey('raw',binary(brokerPin,32),'Ed25519',false,['verify']);
+  return {pin,async exchange(challenge,reserve,initial,sample){
+    const routine=['routine','bunny'].includes(challenge.scope);
+    check(routine?(!!initial&&!!sample):(initial===undefined&&sample===undefined));
+    const body=JSON.stringify({challenge,initial:initial??null,sample:sample??null});
+    check(bytes(body).length<=524288);
+    const raw=bytes('sam-apex-observer-request-v1\n'+body);
+    const sig=await crypto.subtle.sign('Ed25519',key,raw);
+    check(await crypto.subtle.verify('Ed25519',verifier,sig,raw));
+    // Reserve must confirm a durable debit before any paid-budget probe.
+    // refresh closes the capability after this one exchange.
+    return binding.observe({body,signature:hex(new Uint8Array(sig))},reserve);
+  }};
+}

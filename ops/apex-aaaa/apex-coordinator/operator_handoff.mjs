@@ -41,7 +41,9 @@ function settled(x,stage,now) {
       ['committed','rejected','settled'].includes(x.disposition));
 }
 function valid(body,state,now){
-  if(!exact(body,['version','scope','op','epoch','stateDigest','from','to','stamp','nonce','drain','fences','settlement','control','ordinaryCheckpoint'])||
+  const seeded=body&&Object.hasOwn(body,'seedDigest');
+  if(seeded&&(body.op!=='activate'||!hash(body.seedDigest)))return false;
+  if(!exact(body,['version','scope','op','epoch','stateDigest','from','to','stamp','nonce','drain','fences','settlement','control','ordinaryCheckpoint',...(seeded?['seedDigest']:[])])||
     body.version!==1||!scope(body.scope)||!['freeze','recover','activate'].includes(body.op)||
     body.epoch!==state.epoch||!hash(body.stateDigest)||!WRITERS.includes(body.from)||!WRITERS.includes(body.to)||
     body.from===body.to||!stamp(body.stamp,now)||typeof body.nonce!=='string'||!NONCE.test(body.nonce)||

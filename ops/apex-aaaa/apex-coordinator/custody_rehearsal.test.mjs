@@ -79,12 +79,13 @@ function fixture(t,empty=false){
     const s=state();
     trusted={source:random(),targets:{cloudflare:random(),desec:random()},ordinaryCheckpoint:null,
       journal:{before:{},initial:{A:null,AAAA:null},targets:{cloudflare:{},desec:{}},detail:{}}};
+    if(empty&&!ordinary)trusted.targets={cloudflare:values.cloudflare,desec:values.desec};
     if(ordinary){
       for(const obj of [trusted.targets,trusted.journal.targets]){obj.recovery=obj.cloudflare;delete obj.cloudflare;}
       trusted.ordinaryCheckpoint=cp;
     }
     change(s.owner,{op:'reserve',epoch:s.epoch,kind:ordinary?'ordinary-normal':'routine',issue:null,mode:null,
-      control,previousOrdinaryCheckpoint:cp.digest,plan:trusted});
+      control,previousOrdinaryCheckpoint:s.ordinaryCheckpoint.digest,plan:trusted});
   }
   async function sign(actor,stage,extra={}){
     const s=state(),stamp=String(now),nonce=random().slice(0,32);
@@ -97,21 +98,25 @@ function fixture(t,empty=false){
   // Seed only the SQLite fixture. No production grant is installed here.
   let old=map(s=>providers[s].grantId);
   if(!empty)kv.put('operator-ledger-v1',{...ledger(),handoff:null,enrolled:{owner:'actions',grants:old}});
-  async function transfer(op,from,to,fresh=map(random)){
-    const s=state(),activate=op==='activate';
-    const evidence=()=>({at:now,receipt:random()});
-    const body=JSON.stringify({version:1,scope:'apex-a-aaaa-only',op,from,to,epoch:s.epoch,
-      stateDigest:await sha256(snapshot(s)),stamp:now,nonce:random().slice(0,32),
+  async function transfer(op,from,to,fresh=map(random),sample,edit=x=>{}){
+    const at=fault.time??now,s=state(),activate=op==='activate';
+    const evidence=()=>({at,receipt:random()});
+    const m=activate&&sample?(await prepareBaseline(sample)).manifest:null;
+    const data={version:1,scope:'apex-a-aaaa-only',op,from,to,epoch:s.epoch,
+      stateDigest:await sha256(snapshot(s)),stamp:at,nonce:random().slice(0,32),
       drain:{writer:from,schedulerDisabled:true,runningJobs:0,activeProcesses:0,clientRequests:0,evidence:evidence()},
       fences:map(k=>({scope:'apex-a-aaaa-only',oldGrant:old[k],oldGrantDenied:true,
         newGrant:activate?fresh[k]:null,newGrantScoped:activate,evidence:evidence()})),
       settlement:map(k=>({stage:s.active?.stages[k]??'not-in-plan',terminal:true,pending:0,
         disposition:'settled',baseline:values[k],readback:values[k],evidence:evidence()})),
-      control:activate?control:null,ordinaryCheckpoint:activate?cp:null});
+      ...(m?{seedDigest:m.seedDigest}:{}),
+      control:activate?control:null,ordinaryCheckpoint:activate?(m?.ordinaryCheckpoint??cp):null};
+    edit(data);
+    const body=JSON.stringify(data);
     const digest=await sha256(body);
     const mac=(key,role)=>createHmac('sha256',Buffer.from(key,'hex')).update(signedBytes(role,digest)).digest('hex');
     const ok=await transferCustody(storage,{body,approval:mac(env.APEX_OPERATOR_APPROVAL_KEY,'approval'),
-      verification:mac(env.APEX_OPERATOR_VERIFIER_KEY,'verification')},env,()=>now);
+      verification:mac(env.APEX_OPERATOR_VERIFIER_KEY,'verification')},env,()=>at,activate?sample:undefined);
     if(ok&&activate){
       old=fresh;
       for(const s of stages)providers[s].grantId=fresh[s];
@@ -360,7 +365,8 @@ async function installation(t){
       verification:mac(env.APEX_OPERATOR_VERIFIER_KEY,'verification')};
   }
   const install=(e,clock=()=>now,input=sample)=>enrollActions({id,storage:f.storage},env,manifest,e,clock,input);
-  return {...f,manifest,signFirst,install};
+  const transfer=(op,from,to,fresh,input=sample,edit)=>f.transfer(op,from,to,fresh,input,edit);
+  return {...f,manifest,signFirst,install,transfer};
 }
 test('empty store to Actions once, reopen and reverse a full handoff',async t=>{
   const f=await installation(t),e=await f.signFirst();
@@ -548,4 +554,111 @@ test('all eight initial switch combinations survive reversed provider order',asy
     assert.deepEqual(await prepareBaseline(x),expected);
     assert.equal(expected.manifest.ordinaryCheckpoint.records.length,2);
   }
+});
+
+import {privateObserver,refresh} from './signed_observer.mjs';
+import {localEvidence} from './native_policy.mjs';
+
+test('both handoffs, private challenge, first scheduled check, stale controller and reply rejection',async t=>{
+  const f=await seededFixture(t);
+  assert.equal(await f.install(f.signature,undefined,f.input),true);
+  const keys=()=>crypto.subtle.generateKey('Ed25519',false,['sign','verify']);
+  const pub=async k=>Buffer.from(await crypto.subtle.exportKey('raw',k.publicKey)).toString('hex');
+  const broker=await keys(),observer=await keys();
+  const clock=()=>f.fault.time;
+  let calls=0,samples=0,prior,forceReplay=false;
+  const binding={async observe({body,signature},reserve){
+    calls++;
+    assert.ok(await crypto.subtle.verify('Ed25519',broker.publicKey,Buffer.from(signature,'hex'),
+      Buffer.from('sam-apex-observer-request-v1\n'+body)));
+    const {challenge,initial,sample}=JSON.parse(body);
+    assert.equal(challenge.owner,f.state().owner);
+    assert.equal(challenge.epoch,f.state().epoch);
+    assert.deepEqual(initial,f.seed.sets);
+    assert.deepEqual(sample,inventory(f.input.cloudflare));
+    if(forceReplay)return prior;
+    assert.equal(reserve(1),true);
+    const {generation,payload}=f.kv.get('routine-checkpoint-v1');
+    const result={sourceReady:true,publicationVerified:true,
+      routine:{add:[],retire:[],mirror:[],checkpoint:{generation,payload}}};
+    const raw=JSON.stringify({challenge,result});
+    prior={body:raw,signature:Buffer.from(await crypto.subtle.sign('Ed25519',observer.privateKey,
+      Buffer.from('sam-apex-observation-v1\n'+raw))).toString('hex')};
+    return prior;
+  }};
+  const client=await privateObserver({binding,key:broker.privateKey,pin:await pub(observer),
+    brokerPin:await pub(broker),auditPin:await pub(await keys())});
+  const issueSet={control},wake={issueSet,kind:'bunny',permitted:()=>true,call:()=>assert.fail('write')};
+  const receiver=actor=>scheduledReceiver({actor,storage:f.storage,read:f.state,clock,controls:()=>issueSet,
+    cloud:()=>{samples++;return inventory(f.input.cloudflare);},evidence:async i=>{
+      try{return await localEvidence(f.storage,i,clock());}
+      catch{return refresh(f.storage,i,client,clock);}
+    }});
+  // Advance through the conservative initial budget window, never reset it.
+  f.fault.time=now+65*60000;
+  for(const [from,to] of [['actions','northflank'],['northflank','actions']]){
+    const budget=f.kv.get('globalping-budget-v1');
+    assert.equal(await f.transfer('freeze',from,to),true);
+    f.reopen();
+    await assert.rejects(receiver(from)(wake));
+    assert.equal(await f.transfer('activate',from,to),true);
+    f.reopen();
+    assert.deepEqual(f.kv.get('globalping-budget-v1'),budget);
+    await assert.rejects(receiver(from)(wake));
+    const next=receiver(to);
+    if(prior){
+      forceReplay=true;
+      await assert.rejects(next(wake));
+      assert.equal(f.kv.get('routine-checkpoint-v1').verified,false);
+      forceReplay=false;
+      f.fault.time+=60000;
+    }
+    assert.equal(await next(wake),true);
+    assert.equal(f.kv.get('routine-checkpoint-v1').verified,true);
+    assert.equal(f.state().last,null);
+    f.fault.time+=60000;
+  }
+  assert.equal(samples,3);assert.equal(calls,3);
+  assert.deepEqual(f.calls,[]);assert.deepEqual(f.reads,[]);
+});
+
+test('drift, missing proof and interrupted handoff keep custody frozen',async t=>{
+  const f=await seededFixture(t);
+  assert.equal(await f.install(f.signature),true);
+  assert.equal(await f.transfer('freeze','actions','northflank'),true);
+  const activate=(input,edit)=>f.transfer('activate','actions','northflank',undefined,input,edit);
+  assert.equal(await activate(null),false);
+  assert.equal(await activate(f.input,b=>delete b.seedDigest),false);
+  assert.equal(await activate(f.input,b=>b.seedDigest=random()),false);
+  const drift=structuredClone(f.input);drift.payload.alerts.push({});
+  assert.equal(await activate(drift),false);
+  const put=f.kv.put;
+  for(const stage of ['routine-checkpoint-v1','native-mirror-v1','operator-ledger-v1','apex-v1']){
+    f.kv.put=(k,v)=>{put(k,v);if(k===stage)throw Error('disk');};
+    await assert.rejects(activate(f.input),/disk/);
+    f.kv.put=put;f.reopen();
+    assert.equal(f.state().owner,null);
+    assert.equal(f.kv.get('routine-checkpoint-v1').epoch,1);
+    assert.equal(f.kv.get('native-mirror-v1').actor,'actions');
+  }
+  assert.equal(await activate(f.input),true);
+});
+
+import {routineOperation} from './routine_store.mjs';
+test('initial unknown probe spend holds through bucket 63, transfer cannot reset it',async t=>{
+  const f=await seededFixture(t);
+  assert.equal(await f.install(f.signature),true);
+  const probe=minute=>f.storage.transactionSync(()=>{
+    const s=f.state();
+    return routineOperation(f.kv,s,{op:'probe-reserve',epoch:s.epoch,control,
+      scope:'routine',count:1},s.owner,(Math.floor(now/60000)+minute)*60000+1);
+  });
+  assert.equal(probe(1).reserved,false);
+  assert.equal(await f.transfer('freeze','actions','northflank'),true);
+  assert.equal(await f.transfer('activate','actions','northflank'),true);
+  f.reopen();
+  assert.equal(probe(63).reserved,false);
+  const history=await localEvidence(f.storage,{kind:'switch',mode:'STOP',issue:'25'},now);
+  assert.deepEqual(history.history,['9.9.9.9']);
+  assert.equal(probe(64).reserved,true);
 });
