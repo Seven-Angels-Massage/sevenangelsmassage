@@ -21,7 +21,7 @@ export async function deliver({call,transport,delivery,guard,clock,start,cp,cont
     const {payload}=await call({op:'notification-get',seq});
     const text=kind==='monthly'?payload.message:
       ['SAM managed apex DNS',domain,new Date(payload.at).toISOString(),
-       kind==='routine'?'Verified changes':'Bunny observation',
+       kind==='routine'?'Cloudflare API and deSEC API — Verified for this change':'Bunny observation',
        JSON.stringify(kind==='routine'?payload.delta:payload.event)].join('\n');
     check(typeof text==='string'&&text.length>0&&text.length<=12000);
     const {claim}=await call({op:'notification-begin',seq});

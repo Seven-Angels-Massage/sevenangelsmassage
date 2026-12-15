@@ -76,7 +76,7 @@ def notice_message(item):
            f"Zone: {chat.DOMAIN}", f"Recorded: {stamp:%Y-%m-%d %H:%M:%S UTC}",
            "Historical evidence; does not assert current DNS availability."]
     if kind=="routine":
-        lines+=["Both provider API readbacks verified at completion.",f"Operation epoch: {payload['epoch']}"]
+        lines+=["Cloudflare API and deSEC API — Verified for this change",f"Operation epoch: {payload['epoch']}"]
         for family in ("A","AAAA"):
             for provider in ("cloudflare","desec"):
                 d=payload["delta"][family][provider]
@@ -118,15 +118,23 @@ class Reporter:
         if not self.current(work):
             return "superseded"
         try:
-            if self.rpc({"op":"status"})["active"] is not None:
+            # Check the durable readback and source, never poll deSEC for reporting.
+            state=self.rpc({"op":"status"})
+            if state["active"] is not None:
                 return "unknown"
+            last=state["last"]
+            if not last or last["outcome"]!="verified" or last["epoch"]<work.epoch or last["stages"]["desec"]!="verified":
+                return "unknown"
+            pair=last["plan"]["journal"]["targets"]["desec"]
+            if warm_reporting.digest(pair)!=last["plan"]["targets"]["desec"]:
+                return "unknown"
+            if any((apex_switch.VALIDATE[k](pair[k]["records"]) if pair[k] else ())!=work.targets["desec"][k]
+                   or (pair[k] and pair[k]["ttl"]!=apex_switch.TTL) for k in apex_switch.VALIDATE):
+                return "changed"
             rows=self.providers.source()
-            ds=self.providers.bulk.snapshot_pair()
             cf={k:apex_switch.VALIDATE[k]([ip for ip,(_,r) in rows.items() if r["type"]==k])
                 for k in apex_switch.VALIDATE}
-            return ("current" if cf==work.targets["cloudflare"] and all(
-                dns.matches(ds[k],work.targets["desec"][k],apex_switch.TTL) for k in cf)
-                else "changed")
+            return "current" if cf==work.targets["cloudflare"] else "changed"
         except ERRORS:
             return "unknown"
 

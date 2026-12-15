@@ -29,7 +29,7 @@ class Paths(TestCase):
         for name in readers:
             job = str(jobs[name])
             self.assertIn('secrets.CLOUDFLARE_APEX_OBSERVER_TOKEN', job)
-            self.assertIn('secrets.DESEC_APEX_OBSERVER_TOKEN', job)
+            self.assertEqual('secrets.DESEC_APEX_OBSERVER_TOKEN' in job, name=='dual-preview')
             self.assertNotIn(name, flags)
         self.assertEqual(flags,{})
         for name in set(jobs)-readers:

@@ -109,9 +109,9 @@ def render_publication(receipt, stage, seconds, operational, run_url, now, *, cl
         "Request: " + request,
         "Status: " + status,
         f"Elapsed: {seconds:.3f} seconds from issue event",
-        f"Both API readbacks verified at {op['api_verified_seconds']:.3f} seconds from issue event",
     ]
     if stage == "api":
+        lines.extend(["Cloudflare API — Verified", "deSEC API — Verified for this switch"])
         lines.append("API performance: " + (
             "Within 10 seconds" if seconds <= 10 else "Exceeded 10 seconds") +
             (" (ordinary API completion)" if number == 32 else " (not authoritative publication verification)"))
@@ -130,7 +130,7 @@ def render_publication(receipt, stage, seconds, operational, run_url, now, *, cl
             lines.extend([
                 f"{label} {kind} added: " + (", ".join(delta["added"]) or "None"),
                 f"{label} {kind} removed: " + (", ".join(delta["removed"]) or "None"),
-                f"{label} {kind} verified API target: " + (", ".join(receipt[provider][kind]) or "Empty"),
+                f"{label} {kind} switch target: " + (", ".join(receipt[provider][kind]) or "Empty"),
             ])
     lines.append("Run: " + run_url)
     return "\n".join(lines)

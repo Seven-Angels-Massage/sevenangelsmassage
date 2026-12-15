@@ -54,6 +54,7 @@ class ReportingTests(TestCase):
         self.cycle={"heartbeat":True,"minute":5,"claim":"fixture","actor":"northflank"}
         def rpc(c):
             self.calls.append(c)
+            if c["op"]=="observe":return {}
             if c["op"]=="status":return self.state
             if c["op"]=="notification-get":return self.item
             if c["op"]=="notification-begin":
@@ -67,6 +68,25 @@ class ReportingTests(TestCase):
             raise AssertionError(c)
         self.reporter=Reporter(rpc,send_chat=self.sender,heartbeat=self.beat,
             read_controls=self.control,providers=Mock(),monthly_authorized=self.owner,clock=lambda:NOW)
+
+    def test_reporting_uses_verified_journal_and_never_opens_desec(self):
+        from warm_provider_adapters import digest
+        cf={"A":("75.2.60.5",),"AAAA":()}
+        ds={"A":{"ttl":900,"records":["75.2.60.5"]},"AAAA":None}
+        work=Mock(control=self.control(),epoch=2,targets={"cloudflare":cf,"desec":cf})
+        plan={"journal":{"targets":{"desec":ds}},"targets":{"desec":digest(ds)}}
+        self.state["last"]={"epoch":2,"outcome":"verified","stages":{"desec":"verified"},"plan":plan}
+        self.reporter.providers.source.return_value={"75.2.60.5":("row",{"type":"A"})}
+        bulk=self.reporter.providers.bulk.snapshot_pair
+        bulk.side_effect=AssertionError("unexpected deSEC reporting read")
+        self.assertEqual(self.reporter.target_status(work),"current")
+        ds["A"]["records"].append("8.8.8.8")
+        self.assertEqual(self.reporter.target_status(work),"unknown")
+        plan["targets"]["desec"]=digest(ds)
+        self.assertEqual(self.reporter.target_status(work),"changed")
+        self.state["last"]["stages"]["desec"]="uncertain"
+        self.assertEqual(self.reporter.target_status(work),"unknown")
+        bulk.assert_not_called()
 
     def test_claim_precedes_send_and_restart_holds_uncertain(self):
         def timed_out(message):

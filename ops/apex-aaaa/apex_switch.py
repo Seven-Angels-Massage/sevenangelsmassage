@@ -709,19 +709,13 @@ def audit(*, full=False):
         publication.report_recursive(targets, VALIDATE)
 
 
-def publication_api_target_status(targets, cf, clients):
-    """Read-only comparison of the historical receipt with the current APIs."""
+def publication_api_target_status(targets, cf):
+    """Compare the source only. The completed switch already verified deSEC."""
     try:
-        with ThreadPoolExecutor(max_workers=3) as pool:
-            cf_read = pool.submit(ordinary.inventory, cf)
-            ds_reads = {kind: pool.submit(api.snapshot) for kind, api in clients.items()}
-            rows = cf_read.result()
-            states = {kind: job.result() for kind, job in ds_reads.items()}
+        rows = ordinary.inventory(cf)
         current_cf = {kind: VALIDATE[kind]([ip for ip, (_, row) in rows.items()
-                                             if row["type"] == kind]) for kind in VALIDATE}
-        same = (current_cf == targets["cloudflare"] and all(
-            dns.matches(states[kind], targets["desec"][kind], TTL) for kind in VALIDATE))
-        return "current" if same else "changed"
+                                           if row["type"] == kind]) for kind in VALIDATE}
+        return "current" if current_cf == targets["cloudflare"] else "changed"
     except (dns.ControllerError, OSError, ValueError, KeyError, TypeError):
         return "unknown"
 
@@ -792,13 +786,10 @@ def monitor_publication():
         return publication_event_current((number, expected, close_time, event_time))
 
     def target_status():
-        # Existing scoped credentials; this observer invokes only API reads.
-        # No API queries are added to the successful DNSSEC fast path.
+        # Delayed publication may recheck Cloudflare, never reopen deSEC.
         try:
             cf = cloudflare.Cloudflare(os.environ["CLOUDFLARE_APEX_AAAA_TOKEN"], read_attempts=1)
-            clients = {"A": ipv4.DeSECA(os.environ["DESEC_APEX_A_TOKEN"], read_attempts=1),
-                       "AAAA": dns.DeSEC(os.environ["DESEC_APEX_AAAA_TOKEN"], read_attempts=1)}
-            return publication_api_target_status(targets, cf, clients)
+            return publication_api_target_status(targets, cf)
         except (dns.ControllerError, KeyError):
             return "unknown"
 
@@ -816,13 +807,6 @@ def monitor_publication():
             print("Publication Google Chat delivery acknowledged.", flush=True)
         except (chat.NotificationError, dns.ControllerError):
             print("::warning::Publication Google Chat delivery could not be confirmed.", flush=True)
-
-    def timing():
-        try:
-            return desec_publication_timing(
-                ipv4.DeSECA(os.environ["DESEC_APEX_A_TOKEN"], read_attempts=1), chat.utcnow)
-        except (dns.ControllerError, KeyError):
-            return {"status": "unavailable", "scope": "whole-zone diagnostic"}
 
     with ThreadPoolExecutor(max_workers=1) as notices, ThreadPoolExecutor(max_workers=2) as background:
         recursive = None
@@ -856,7 +840,6 @@ def monitor_publication():
         if number == ordinary.ISSUE_NUMBER:
             return
 
-        domain_timing = background.submit(timing)
         result = watch(lambda *, full: authoritative(targets, report=True, full=full,
                                                        cloudflare_only=not full, background_sample=full),
                        still_current, report, elapsed=(chat.utcnow() - event_time).total_seconds(),
@@ -867,11 +850,6 @@ def monitor_publication():
             if recursive is not None:
                 recursive.result()
             publication.report_recursive(targets, VALIDATE)
-        metric = domain_timing.result()
-        print(json.dumps({"desec_domain_timing": metric}, sort_keys=True), flush=True)
-        with Path(os.environ["GITHUB_STEP_SUMMARY"]).open("a", encoding="utf-8") as summary:
-            summary.write("\n deSEC whole-zone timing (not proof of apex settlement): "
-                          + json.dumps(metric, sort_keys=True) + "\n")
 
 
 def scheduled_gate():

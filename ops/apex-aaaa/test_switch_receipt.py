@@ -60,12 +60,18 @@ class ReceiptTests(unittest.TestCase):
                 data = receipt()
                 data["operation"].update(issue=number, state=state)
                 message = render_publication(data, "operational", 12.125, True, "https://example.test/run", NOW)
+                notice = render_publication(data, "api", 3.5, False, "https://example.test/run", NOW)
+                self.assertEqual(notice.count("deSEC API — Verified"), 1)
+                for stage in ("pending","cloudflare","operational","full","warning","escalated","target_changed","superseded"):
+                    followup = render_publication(data, stage, 12, True, "https://example.test/run", NOW)
+                    self.assertNotIn("deSEC API — Verified", followup)
+                    self.assertNotIn("Both API readbacks verified", followup)
                 self.assertIn(heading + " — Operationally Verified", message)
                 self.assertIn(f"Group: #{number} {group}", message)
                 self.assertIn("Time: 2026-12-12 09:02:03 PHT", message)
                 self.assertIn(f"deSEC A removed: {BUNNY_A}", message)
                 self.assertIn(f"Cloudflare AAAA removed: {BUNNY_AAAA}", message)
-                self.assertIn("Cloudflare AAAA verified API target: Empty", message)
+                self.assertIn("Cloudflare AAAA switch target: Empty", message)
                 self.assertIn("Within 15-second interim limit" if number == 32 else
                               "Within 30-second interim limit", message)
 
@@ -122,8 +128,14 @@ class ReceiptTests(unittest.TestCase):
                   patch.object(switch.chat, "utcnow", return_value=NOW),
                   patch.object(switch.chat, "deliver", side_effect=deliver),
                   patch.object(switch.publication, "report_recursive") as recursive,
+                  patch.object(switch.ipv4, "DeSECA") as ds4,
+                  patch.object(switch.dns, "DeSEC") as ds6,
+                  patch.object(switch, "desec_publication_timing") as timing,
                   patch.object(switch, "authoritative", side_effect=authoritative)):
                 switch.monitor_publication()
+            for probe in (ds4,ds6,timing):
+                probe.assert_not_called()
+            self.assertEqual(sum("deSEC API — Verified" in msg for msg in messages),1)
             self.assertEqual(recursive.call_count, 2)
             self.assertEqual(len(messages), 3)
             self.assertIn("STOP — Both APIs Verified", messages[0])
@@ -189,17 +201,12 @@ class ReceiptTests(unittest.TestCase):
             {"id": f"{i:032x}", "type": "A", "name": dns.DOMAIN,
              "content": ip, "ttl": 900, "proxied": False}
             for i, ip in enumerate(targets["cloudflare"]["A"])]
-        clients = {"A": Mock(), "AAAA": Mock()}
-        clients["A"].snapshot.return_value = dns.Snapshot(targets["desec"]["A"], 900)
-        clients["AAAA"].snapshot.return_value = None
-        self.assertEqual(switch.publication_api_target_status(targets, cf, clients), "current")
-        clients["AAAA"].snapshot.return_value = dns.Snapshot((BUNNY_AAAA,), 900)
-        self.assertEqual(switch.publication_api_target_status(targets, cf, clients), "changed")
-        clients["A"].snapshot.side_effect = dns.ControllerError("read unavailable")
-        self.assertEqual(switch.publication_api_target_status(targets, cf, clients), "unknown")
+        self.assertEqual(switch.publication_api_target_status(targets, cf), "current")
+        cf.list_name.return_value = [r for r in cf.list_name.return_value if r["content"]!=OTHER]
+        self.assertEqual(switch.publication_api_target_status(targets, cf), "changed")
+        cf.list_name.side_effect = dns.ControllerError("read unavailable")
+        self.assertEqual(switch.publication_api_target_status(targets, cf), "unknown")
         cf.request.assert_not_called()
-        for api in clients.values():
-            api.request.assert_not_called()
 
     def test_target_changed_alert_does_not_claim_publication_or_recovery(self):
         message = render_publication(receipt(), "target_changed", 60.0, False, "https://example.test/run", NOW)
