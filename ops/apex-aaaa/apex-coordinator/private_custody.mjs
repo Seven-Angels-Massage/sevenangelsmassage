@@ -6,7 +6,8 @@ import {verify,applyVerified,PRIVATE_PATH} from './writer_admission.mjs';
 import {snapshot,verifyHandoff,applyHandoff} from './operator_handoff.mjs';
 
 import {prepareBaseline} from './initial_baseline.mjs';
-import {same} from './native_inventory.mjs';
+import {same,digest} from './native_inventory.mjs';
+import {pinnedRoles,validGrants,prepareCustody,boundObserver} from './native_custody.mjs';
 
 const stages=['cloudflare','desec','recovery'];
 const denied=()=>({accepted:false,status:'denied'});
@@ -113,6 +114,20 @@ export async function transferCustody(storage,envelope,env,clock=Date.now,input)
   const admitted=await verifyHandoff(envelope,env,kv.get('apex-v1'),clock());
   if(!admitted)return false;
   const b=admitted.body;
+  const profile=kv.get('native-custody-v1');
+  let fingerprint;
+  if(profile){
+    try{
+      fingerprint=await digest(profile);
+      if(!same(pinnedRoles(env),profile.roles))return false;
+      if(b.op==='activate'){
+        const {custody,grants}=await prepareCustody(env);
+        if(!same(profile,custody)||!validGrants(grants,custody)||
+           !stages.every(k=>b.fences[k].newGrant===grants[k]))return false;
+        await boundObserver(env,profile.roles);
+      }
+    }catch{return false;}
+  }
   let seed;
   if(b.seedDigest||input!==undefined){
     try{
@@ -125,7 +140,11 @@ export async function transferCustody(storage,envelope,env,clock=Date.now,input)
   }
   return storage.transactionSync(()=>{
     const current=kv.get('apex-v1'),ledger=kv.get('operator-ledger-v1');
-    if(!current||!ledger)return false;
+    if(!current||!ledger||ledger.custodyDigest!==fingerprint||
+       !same(profile,kv.get('native-custody-v1')))return false;
+    const pinned=kv.get('native-pins-v1');
+    if(profile?!same(pinned,{...Object.fromEntries(stages.map(k=>[k,b.fences[k].oldGrant])),
+         issues:profile.access.issues}):pinned!==undefined)return false;
     if(admitted.body.op==='activate'){
       if(!ledger.handoff||ledger.enrolled!==null)return false;
     }else if(ledger.handoff!==null||!ledger.enrolled)return false;
@@ -157,6 +176,13 @@ export async function transferCustody(storage,envelope,env,clock=Date.now,input)
       kv.put('routine-checkpoint-v1',{...cp,epoch,verified:false,source:seed.manifest.baselines.cloudflare});
       kv.put('native-mirror-v1',{actor:b.to,epoch,sets:seed.sets,enrollment:admitted.digest,
         baseline:seed.manifest.baselines.desec});
+    }
+    if(profile){
+      result.ledger.custodyDigest=fingerprint;
+      if(b.op==='activate')kv.put('native-pins-v1',{...result.ledger.enrolled.grants,issues:profile.access.issues});
+      // A successful transfer never re-enables an earlier controller policy.
+      kv.put('native-actions-policy-v1',{revision:profile.revision,enabled:false,
+        allowRoutine:false,allowBunny:false,allowStart:false});
     }
     kv.put('operator-ledger-v1',result.ledger);
     kv.put('apex-v1',result.state);

@@ -5,6 +5,7 @@ import {initialState,transition} from './state.mjs';
 import {verifyFirstEnrollment} from './operator_handoff.mjs';
 
 import {prepareBaseline} from './initial_baseline.mjs';
+import {reviewCustody} from './native_custody.mjs';
 import {same} from './native_inventory.mjs';
 import {routineOperation,importedMinutes} from './routine_store.mjs';
 
@@ -15,8 +16,11 @@ export async function enrollActions(ctx,env,expected,envelope,clock=Date.now,inp
   const start=clock();
   const check=await verifyFirstEnrollment(envelope,env,manifest);
   if(!check||!check(start))return false;
-  let seed;
+  let seed,custodyDigest;
   try{
+    // Legacy fixture manifests deliberately cannot start the native Worker.
+    if(Object.hasOwn(manifest,'custody'))custodyDigest=await reviewCustody(env,manifest);
+    else if(env.APEX_PRIVATE_ADMISSION!==undefined)return false;
     seed=await prepareBaseline(input);
     if(!Object.entries(seed.manifest).every(([k,v])=>same(manifest[k],v)))return false;
   }catch{return false;}
@@ -46,7 +50,15 @@ export async function enrollActions(ctx,env,expected,envelope,clock=Date.now,inp
     kv.put('native-mirror-v1',{actor:'actions',epoch:state.epoch,sets:seed.sets,
       enrollment:proof.digest,baseline:manifest.baselines.desec});
     for(const id of Object.values(manifest.oldGrants))kv.put('retired-grant-v1:'+id,proof.digest);
+    if(custodyDigest){
+      const {custody}=manifest;
+      kv.put('native-custody-v1',custody);
+      kv.put('native-pins-v1',{...grants,issues:custody.access.issues});
+      kv.put('native-actions-policy-v1',{revision:custody.revision,enabled:false,
+        allowRoutine:false,allowBunny:false,allowStart:false});
+    }
     kv.put('operator-ledger-v1',{lastNow:now,nativeBaseline:true,handoff:null,enrolled:{owner:'actions',grants},
+      ...(custodyDigest?{custodyDigest}:{}),
       entries:[{nonce:proof.nonce,until:proof.until}]});
     kv.put('apex-auth-v1',{lastNow:now,entries:[]});
     kv.put('actions-wakes-v1',{last:Math.floor(now/1000),entries:[]});

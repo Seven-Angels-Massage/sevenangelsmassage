@@ -66,9 +66,9 @@ def observe(challenge, *, planner, probes, checkpoint, reserve, signer, settled_
             and re.fullmatch('[a-f0-9]{64}',q['nonce']), 'Invalid observation challenge')
     scope = q['scope']
     planner = planner(reserve)
-    if scope in ('bunny','routine'):
-        # Private readback from the completed transaction, never a live
-        # provider callback or controller data. Bound to q.initial below.
+    if scope in ('bunny','routine') or settled_pair is not None or apex_sample is not None:
+        # Signed broker sample for START or prior settlement for routine checks.
+        # Keep independent source verification for confirmed routine changes.
         require(isinstance(settled_pair,dict) and set(settled_pair)=={'A','AAAA'},
                 'Missing settled mirror')
         require(digest(settled_pair)==q['initial'], 'Wrong mirror binding')

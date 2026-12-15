@@ -75,16 +75,59 @@ class Receiver:
             check(type(now) is int and type(q['at']) is int and 0 <= now-q['at'] <= 30000
                   and re.fullmatch('[0-9a-f]{64}', q['nonce'])
                   and q['scope'] in ('routine','bunny','4','25'))
-            if q['scope'] in ('routine','bunny'):
-                check(type(data['initial']) is dict and type(data['sample']) is dict)
-            else:
-                check(data['initial'] is None and data['sample'] is None)
+            check(type(data['initial']) is dict and type(data['sample']) is dict)
             check(self.claim(q['nonce'],q['at'],now) is True)
             def debit(n):
                 check(type(n) is int and 1 <= n <= 4 and 0 <= self.clock()-q['at'] <= 30000)
-                check(reserve(n) is True)
+                check(reserve(n) is True and 0 <= self.clock()-q['at'] <= 30000)
                 return True
             return observe(q, signer=self.signer, reserve=debit, now=self.clock,
                            settled_pair=data['initial'], apex_sample=data['sample'], **self.dependencies)
         except Exception:
             raise ValueError('Private observation unavailable') from None
+
+
+class BoundReceiver:
+    """Observer side of a private request with signed, ordered pre-spend.
+
+    The binding adapter must wait for charge() to return the matching signed
+    acknowledgement. No retry or refund when the transport is uncertain.
+    """
+
+    def __init__(self, *, pins, handle, **dependencies):
+        self.receiver = Receiver(pins=pins, handle=handle, **dependencies)
+        self._sign = handle
+        self._verify = Ed25519PublicKey.from_public_bytes(pins['observer']).verify
+
+    def observe(self, message, charge):
+        from hashlib import sha256
+        from threading import Lock
+
+        sequence = 0
+        lock = Lock()
+        failed = False
+        # Bind the callback to the same bytes that Receiver authenticates.
+        check(type(message) is dict and type(message.get('body')) is str and len(message['body']) <= 524288)
+        message = dict(message)
+        request = sha256(message['body'].encode()).hexdigest()
+
+        def reserve(count):
+            nonlocal sequence, failed
+            with lock:
+                check(not failed and sequence < 250)
+                failed = True
+                sequence += 1
+                body = f'{request}\n{sequence}\n{count}'.encode()
+                data = b'sam-apex-debit-v1\n' + body
+                sig = self._sign(data)
+                self._verify(sig, data)
+                ack = charge(dict(sequence=sequence, count=count, signature=sig.hex()))
+                check(type(ack) is dict and set(ack) == {'signature'} and
+                      re.fullmatch('[0-9a-f]{128}', ack['signature']))
+                self.receiver.verify(bytes.fromhex(ack['signature']), b'sam-apex-debited-v1\n' + body)
+                failed = False
+                return True
+
+        result = self.receiver.receive(message, reserve)
+        check(not failed)
+        return result

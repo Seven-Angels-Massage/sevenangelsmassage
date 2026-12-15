@@ -3,7 +3,7 @@ import {check,view,same,digest,pair,domain,ordinary} from './native_inventory.mj
 import {derive} from './native_plan.mjs';
 import {routineOperation} from './routine_store.mjs';
 
-function endpoints(delivery){
+export function endpoints(delivery){
   const chat=new URL(delivery.chat),hb=delivery.heartbeat;
   check(chat.origin==='https://chat.googleapis.com'&&!chat.username&&!chat.password&&!chat.hash&&
     /^\/v1\/spaces\/[A-Za-z0-9_-]+\/messages$/.test(chat.pathname)&&chat.searchParams.size===2&&

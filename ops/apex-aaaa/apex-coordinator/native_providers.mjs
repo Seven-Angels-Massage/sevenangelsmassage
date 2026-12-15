@@ -1,3 +1,4 @@
+import {prepareCustody,boundObserver} from './native_custody.mjs';
 import {refresh} from './signed_observer.mjs';
 import {scheduledReceiver,settledMirror} from './native_schedule.mjs';
 import {switchReceiver} from './native_actions.mjs';
@@ -236,17 +237,28 @@ export async function nativeBroker(storage,{admission,credentials,grants,evidenc
 
 // Only a broker-local verifier can supply history and managed eligibility.
 // Disable all methods on an unprovisioned object or wrong namespace binding.
-export function nativeCoordinatorClass(DurableObject,localEvidence,observer){
+export function nativeCoordinatorClass(DurableObject,localEvidence){
   return class ApexPrivateBroker extends DurableObject {
     #broker;
     constructor(ctx,env){
       super(ctx,env);
       check(ctx.id.equals(env.APEX_PRIVATE_BROKER.idFromName('sam-apex-private-v1')));
       ctx.blockConcurrencyWhile(async()=>{
-        const pins=ctx.storage.kv.get('native-pins-v1');
-        const enrolled=ctx.storage.kv.get('operator-ledger-v1')?.enrolled;
-        if(!pins||!enrolled||!sinks.every(k=>pins[k]===enrolled.grants?.[k])||
-           typeof localEvidence!=='function')return;
+        const kv=ctx.storage.kv,ledger=kv.get('operator-ledger-v1');
+        const pins=kv.get('native-pins-v1'),profile=kv.get('native-custody-v1');
+        if(env.APEX_PRIVATE_ADMISSION!=='enabled'||!profile||!pins||!ledger?.enrolled||
+           ledger.handoff!==null||ledger.nativeBaseline!==true||typeof localEvidence!=='function')return;
+        const {grants,custody}=await prepareCustody(env);
+        if(!same(profile,custody)||ledger.custodyDigest!==await digest(profile)||
+           !same(grants,ledger.enrolled.grants)||!same(pins,{...grants,issues:profile.access.issues})||
+           kv.get('native-actions-policy-v1')?.revision!==profile.revision)return;
+        // Resolve the observation capability only on a managed evidence miss.
+        // A disconnected observer must never gate manual STOP or ordinary switching.
+        let client;
+        const observer={pin:profile.roles.observer,async exchange(...args){
+          client??=await boundObserver(env,profile.roles);
+          return client.exchange(...args);
+        }};
         const admission={APEX_ADMISSION_ACTIONS_KEY:env.APEX_ADMISSION_ACTIONS_KEY,
           APEX_ADMISSION_NORTHFLANK_KEY:env.APEX_ADMISSION_NORTHFLANK_KEY};
         this.#broker=await nativeBroker(ctx.storage,{admission,observer,grants:pins,wakeKey:env.APEX_ACTIONS_WAKE_KEY,

@@ -142,7 +142,7 @@ export async function verifyFirstEnrollment(envelope,env,manifest){
   if(!hash(manifest?.seedDigest))return null;
   const budget=Object.hasOwn(manifest,'probeHistory');
   if(!exact(manifest,['objectId','oldGrants','grants','baselines','control','ordinaryCheckpoint','seedDigest',
-       ...(budget?['probeHistory']:[])])||
+       ...(budget?['probeHistory']:[]),...(Object.hasOwn(manifest,'custody')?['custody']:[])])||
      !hash(manifest.objectId)||!['oldGrants','grants','baselines'].every(k=>exact(manifest[k],SINKS))||
      !exact(b,['version','scope','op','manifestDigest','from','to','stamp','nonce','drain','fences','settlement'])||
      b.version!==1||b.op!=='enroll-actions'||!scope(b.scope)||b.from!=='actions'||b.to!=='actions'||

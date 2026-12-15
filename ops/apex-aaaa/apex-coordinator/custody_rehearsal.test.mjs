@@ -362,7 +362,7 @@ async function installation(t){
   }
   const install=(e,clock=()=>now,input=sample)=>enrollActions({id,storage:f.storage},env,manifest,e,clock,input);
   const transfer=(op,from,to,fresh,input=sample,edit)=>f.transfer(op,from,to,fresh,input,edit);
-  return {...f,manifest,signFirst,install,transfer};
+  return {...f,installerEnv:env,id,manifest,signFirst,install,transfer};
 }
 test('empty store to Actions once, reopen and reverse a full handoff',async t=>{
   const f=await installation(t),e=await f.signFirst();
@@ -728,5 +728,122 @@ test('interrupted optimized enrollment rolls back at every transaction write',as
     await assert.rejects(f.install(sig),/interruption/);
     f.reopen();
     assert.deepEqual(f.kv.list({limit:1}),[]);
+  }
+});
+
+import {prepareCustody,boundObserver} from './native_custody.mjs';
+import {nativeCoordinatorClass} from './native_providers.mjs';
+
+async function deployableFixture(t){
+  const f=await seededFixture(t);
+  const pair=async()=>crypto.subtle.generateKey('Ed25519',true,['sign','verify']);
+  const pub=async k=>Buffer.from(await crypto.subtle.exportKey('raw',k.publicKey)).toString('hex');
+  const request=await pair(),env=f.installerEnv;
+  Object.assign(env,{
+    APEX_REQUEST_SIGNING_PKCS8:Buffer.from(await crypto.subtle.exportKey('pkcs8',request.privateKey)).toString('base64'),
+    APEX_REQUEST_PUBLIC_KEY:await pub(request),APEX_OBSERVER_PUBLIC_KEY:await pub(await pair()),
+    APEX_AUDIT_PUBLIC_KEY:await pub(await pair()),APEX_REVIEWED_REVISION:'3'.repeat(40),
+    APEX_ACTIONS_WAKE_KEY:random(),APEX_PRIVATE_ISSUE_READER:random(),APEX_PRIVATE_CLOUDFLARE:random(),
+    APEX_PRIVATE_DESEC:random(),APEX_PRIVATE_RECOVERY:random(),APEX_PRIVATE_ADMISSION:'disabled',
+    APEX_PRIVATE_CHAT:'https://chat.googleapis.com/v1/spaces/test/messages?key=mock&token=mock',
+    APEX_PRIVATE_HEARTBEAT:'https://sm.hetrixtools.net/hb/?s=mock',
+    APEX_PRIVATE_OBSERVER:{observe(){assert.fail('unexpected observation');}}});
+  const profile=await prepareCustody(env);
+  Object.assign(f.manifest,profile);
+  const signature=await f.signFirst();
+  const start=async overrides=>{
+    let ready;
+    const Class=nativeCoordinatorClass(class {},localEvidence);
+    const instance=new Class({storage:f.storage,id:f.id,blockConcurrencyWhile:fn=>{ready=fn();}},
+      {...env,APEX_PRIVATE_ADMISSION:'enabled',...overrides});
+    await ready;
+    return instance;
+  };
+  return {...f,signature,start,env};
+}
+
+test('private provisioning stores fingerprints atomically, starts locked and rejects substitutions after restart',async t=>{
+  t.mock.method(Date,'now',()=>now);
+  const f=await deployableFixture(t),{env,signature}=f;
+  const status=()=>privateEnvelope(f,{op:'status'});
+  assert.equal((await (await f.start()).brokerRequest(await status())).accepted,false);
+  for(const [name,value] of Object.entries({
+    APEX_PRIVATE_ISSUE_READER:random(),APEX_ACTIONS_WAKE_KEY:env.APEX_ADMISSION_ACTIONS_KEY,
+    APEX_PRIVATE_RECOVERY:env.APEX_PRIVATE_DESEC,APEX_REQUEST_PUBLIC_KEY:random(),
+    APEX_PRIVATE_ADMISSION:'enabled',APEX_PRIVATE_OBSERVER:null,APEX_REQUEST_SIGNING_PKCS8:'bad',
+    APEX_OBSERVER_PUBLIC_KEY:env.APEX_AUDIT_PUBLIC_KEY,APEX_REVIEWED_REVISION:'2'.repeat(40)})){
+    const original=env[name];env[name]=value;
+    assert.equal(await f.install(signature),false,name);
+    env[name]=original;
+    assert.equal(f.kv.list({limit:1}).length,0);
+  }
+  const roles=f.manifest.custody.roles,old=roles.broker;
+  roles.broker=random();
+  assert.equal(await f.install(signature),false);
+  assert.equal(await f.install(await f.signFirst()),false);
+  roles.broker=old;
+  assert.equal(await f.install(signature),true);
+  f.reopen();
+  assert.deepEqual(f.kv.get('native-pins-v1'),{...f.manifest.grants,issues:f.manifest.custody.access.issues});
+  assert.equal(f.kv.get('native-actions-policy-v1').enabled,false);
+  const serialized=JSON.stringify(f.kv.list({limit:100}));
+  for(const key of ['APEX_REQUEST_SIGNING_PKCS8','APEX_PRIVATE_DESEC','APEX_PRIVATE_CLOUDFLARE',
+    'APEX_PRIVATE_RECOVERY','APEX_PRIVATE_CHAT','APEX_PRIVATE_HEARTBEAT','APEX_PRIVATE_ISSUE_READER',
+    'APEX_ACTIONS_WAKE_KEY','APEX_ADMISSION_ACTIONS_KEY','APEX_ADMISSION_NORTHFLANK_KEY'])
+    assert.ok(!serialized.includes(env[key]),key);
+  const started=await f.start({APEX_PRIVATE_OBSERVER:undefined});
+  assert.equal((await started.brokerRequest(await status())).accepted,true);
+  assert.equal((await started.brokerRequest(await privateEnvelope(f,{op:'status'},PRIVATE_PATH,'northflank'))).accepted,false);
+  for(const overrides of [{APEX_PRIVATE_ADMISSION:'disabled'},{APEX_PRIVATE_DESEC:random()},
+    {APEX_AUDIT_PUBLIC_KEY:random()},{APEX_ADMISSION_NORTHFLANK_KEY:random()}]){
+    assert.equal((await (await f.start(overrides)).brokerRequest(await status())).accepted,false);
+  }
+  await assert.rejects(boundObserver({...env,APEX_REQUEST_SIGNING_PKCS8:'bad'},roles));
+  const saved=f.kv.get('native-custody-v1');
+  f.kv.put('native-custody-v1',{...saved,revision:'f'.repeat(40)});
+  assert.equal((await (await f.start()).brokerRequest(await status())).accepted,false);
+});
+
+test('a failed pin write rolls back ownership, checkpoints and signing metadata',async t=>{
+  const f=await deployableFixture(t),put=f.kv.put;
+  f.kv.put=(key,value)=>{if(key==='native-pins-v1')throw Error('fixture disk');put(key,value);};
+  await assert.rejects(f.install(f.signature),/fixture disk/);
+  f.reopen();
+  assert.equal(f.kv.list({limit:1}).length,0);
+});
+
+test('dual-signed transfer rotates provider fingerprints without changing signing authorities',async t=>{
+  t.mock.method(Date,'now',()=>now);
+  const f=await deployableFixture(t);
+  assert.equal(await f.install(f.signature),true);
+  const ledger=f.kv.get('globalping-budget-v1');
+  const {env}=f;
+  for(const [from,to] of [['actions','northflank'],['northflank','actions']]){
+    const current=f.kv.get('native-pins-v1');
+    const transfer=async(op,grants,e=env)=>{
+      const s=f.state(),activate=op==='activate',ev=()=>({at:now,receipt:random()});
+      const b={version:1,scope:'apex-a-aaaa-only',op,from,to,epoch:s.epoch,stateDigest:await sha256(snapshot(s)),
+        stamp:now,nonce:random().slice(0,32),drain:{writer:from,schedulerDisabled:true,runningJobs:0,
+          activeProcesses:0,clientRequests:0,evidence:ev()},
+        fences:map(k=>({scope:'apex-a-aaaa-only',oldGrant:current[k],oldGrantDenied:true,
+          newGrant:activate?grants[k]:null,newGrantScoped:activate,evidence:ev()})),
+        settlement:map(k=>({stage:'not-in-plan',terminal:true,pending:0,disposition:'settled',
+          baseline:f.values[k],readback:f.values[k],evidence:ev()})),
+        ...(activate?{seedDigest:f.seed.manifest.seedDigest}:{}),control:activate?control:null,
+        ordinaryCheckpoint:activate?f.seed.manifest.ordinaryCheckpoint:null};
+      return transferCustody(f.storage,await operators.sign(JSON.stringify(b)),e,()=>now,activate?f.input:undefined);
+    };
+    assert.equal(await transfer('freeze'),true);
+    for(const k of stages)env['APEX_PRIVATE_'+k.toUpperCase()]=random();
+    const {grants}=await prepareCustody(env);
+    assert.equal(await transfer('activate',map(random)),false);
+    assert.equal(await transfer('activate',grants,{...env,APEX_OBSERVER_PUBLIC_KEY:random()}),false);
+    assert.equal(f.state().owner,null);
+    assert.equal(await transfer('activate',grants),true);
+    f.reopen();
+    assert.equal(f.state().owner,to);
+    assert.deepEqual(f.kv.get('native-pins-v1'),{...grants,issues:current.issues});
+    assert.deepEqual(f.kv.get('globalping-budget-v1'),ledger);
+    assert.equal((await (await f.start()).brokerRequest(await privateEnvelope(f,{op:'status'},PRIVATE_PATH,to))).accepted,true);
   }
 });

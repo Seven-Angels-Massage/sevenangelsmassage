@@ -4,7 +4,11 @@ Run with PyYAML in the audit environment, not in the controller image.
 import json, re, subprocess, sys
 import yaml
 
-TOKEN = re.compile(r'\b(?:CLOUDFLARE_APEX_AAAA|DESEC_APEX_(?:AAAA|A|BULK))_TOKEN\b',re.I)
+TOKEN = re.compile(
+    r'\b(?:(?:CLOUDFLARE_APEX_AAAA|DESEC_APEX_(?:AAAA|A|BULK))_TOKEN|'
+    r'APEX_(?:PRIVATE_(?:CLOUDFLARE|DESEC|RECOVERY|ISSUE_READER)|'
+    r'ADMISSION_(?:ACTIONS|NORTHFLANK)_KEY|OPERATOR_(?:APPROVAL|VERIFIER)_KEY|'
+    r'(?:REQUEST|OBSERVER|AUDIT|APPROVAL|VERIFIER)_SIGNING_PKCS8))\b', re.I)
 
 def audit(source):
     doc = yaml.load(source, Loader=yaml.BaseLoader)

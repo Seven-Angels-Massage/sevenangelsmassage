@@ -32,8 +32,7 @@ export async function refresh(storage,input,{pin,exchange},clock=Date.now){
         const t=clock();
         check(open&&t>=at&&t-at<=30000&&(q.scope==='25'||i.kind==='routine'));
         return reserve(count);
-      },i.kind==='routine'?structuredClone(i.initial):undefined,
-        i.kind==='routine'?structuredClone(i.before):undefined);
+      },structuredClone(i.initial),structuredClone(i.before));
       return await verifyObservation(pin,q,response,clock());
     }finally{open=false;}
   },clock);
@@ -48,9 +47,8 @@ export async function privateObserver({binding,key,pin,brokerPin,auditPin}){
     key.algorithm.name==='Ed25519'&&!key.extractable&&typeof binding.observe==='function');
   const verifier=await crypto.subtle.importKey('raw',binary(brokerPin,32),'Ed25519',false,['verify']);
   return {pin,async exchange(challenge,reserve,initial,sample){
-    const routine=['routine','bunny'].includes(challenge.scope);
-    check(routine?(!!initial&&!!sample):(initial===undefined&&sample===undefined));
-    const body=JSON.stringify({challenge,initial:initial??null,sample:sample??null});
+    check(initial&&sample);
+    const body=JSON.stringify({challenge,initial,sample});
     check(bytes(body).length<=524288);
     const raw=bytes('sam-apex-observer-request-v1\n'+body);
     const sig=await crypto.subtle.sign('Ed25519',key,raw);

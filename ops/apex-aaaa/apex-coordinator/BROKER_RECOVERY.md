@@ -420,6 +420,45 @@ complete rolling ledger and allow for concurrent work. A positive remaining
 balance alone does not prove START readiness. Never create probe credit by
 discarding an earlier minute or treating a missing interval as zero.
 
+## Private enrollment preparation (no activation)
+
+1. Review the exact draft revision, deployment authority, scope evidence for
+   each grant and the audit of all workflow paths. Separately verify the
+   current owner, independent admins and every credential consumer. Compare
+   issuer-side permissions with effective permissions. A digest cannot prove
+   rights or revocation. Keep production on Actions until supervised cutover.
+2. Pin five independent raw Ed25519 public keys in the private installer and
+   broker. Use the two operator pins above, APEX_REQUEST_PUBLIC_KEY for the
+   broker, APEX_OBSERVER_PUBLIC_KEY for the read-only observer and
+   APEX_AUDIT_PUBLIC_KEY for the external emergency auditor. The broker holds
+   only its own Ed25519 request signer (APEX_REQUEST_SIGNING_PKCS8, base64 DER
+   secret). The temporary decoded bytes are cleared after non-extractable
+   import. Anyone with access to the backing secret or arbitrary deployment
+   privileges may still be able to sign. Never put any signer in a workflow.
+3. In the private installer, with APEX_PRIVATE_ADMISSION set to disabled, use
+   prepareCustody(env) to obtain the grants and custody fields for the manifest.
+   Pin the reviewed Actions revision, both admission credentials, the Actions
+   wake credential, issue reader, chat and heartbeat destinations and the
+   three independent provider grants. Review the resulting fingerprints out
+   of band. Keep the manifest private. Combine with the object, retired grant
+   fingerprints, validated baseline and optional complete probe history before
+   both signers approve its digest. Do not pass a draft SHA as the final
+   Actions revision without checking the actual deployed workflow.
+4. Independently qualify the private binding, replay store, signed debit
+   acknowledgement, reporting and actual grant restrictions before enrollment.
+   reviewCustody checks local key possession and binding shape only. In a
+   supervised drain, verify old grants are denied and all sends settled.
+   Missing history uses the conservative 64-bucket hold. Never truncate it.
+5. The installer atomically saves the pinned profile, grant fingerprints,
+   owner, replay state, mirror, budget and disabled Actions policy. A legacy
+   rehearsal without that profile cannot start the native Worker. Reopen and
+   compare every fingerprint. Neither installation nor a handoff enables
+   ingress. A separate reviewed release must set the policy and admission
+   gates. Stop on drift. Do not reset the object or restore retired secrets.
+   Freeze retains the previous pins. Activation checks the replacement grant
+   fingerprints against the dual-signed fences and preserves the original
+   signing identities and budget. Restart with the new grants before use.
+
 ## Independent evidence and Git history — qualification only
 
 The privateObserver adapter signs the exact request body with a broker-only
@@ -428,7 +467,19 @@ before invoking its replay store or planner. A timeout consumes the nonce.
 The SQLite replay store is for local qualification. Production requires
 durable atomic claims shared by all replicas, bounded execution and an
 authenticated private transport that confirms each budget debit synchronously.
-No public endpoint, key or observer deployment is configured here.
+The private runtime adapter expects APEX_PRIVATE_OBSERVER.observe(message,
+charge) on a trusted binding. The observer must await each clearance before
+a probe. BoundReceiver expects a blocking charge adapter. A real runtime
+must bridge asynchronous replies and enforce cancellation. The disposable
+pipe test exercises this contract across two processes. No host, public
+endpoint, persistent signer, remote binding or observer deployment is created.
+
+For each charge, sign the request body SHA-256 hex, decimal sequence (from
+1), and count (1 to 4), separated by LF. Prefix with sam-apex-debit-v1 and
+LF. The broker verifies the observer signature and durably reserves before
+signing the same fields with the sam-apex-debited-v1 prefix. Lost replies
+remain charged. The capability closes on return or deadline. Never retry
+a debit or let callers choose the origin, signing keys or budget scope.
 
 Keep distinct public pins for broker requests, observer responses and
 emergency audit signatures. Construct RoleSigner in each independent process
@@ -439,16 +490,18 @@ the public ledger or artifacts. Hold on unavailable keys or pin mismatch.
 
 The private signed_observer adapter challenges an independent read-only
 observer with a fresh nonce and hashes of the issue vector, checkpoint,
-source inventory and both deSEC revisions. independent_observer.py rereads
-these inputs, runs the existing managed discovery or routine planner and
-signs that specific response. Its key must be inaccessible to the controllers.
+source inventory and both deSEC revisions. The observer validates the
+broker's signed START or routine snapshots, independently checks control and
+checkpoint freshness, runs discovery and signs that specific response.
+Confirmed routine changes keep the source drift guard. There is no observer
+provider reread for unchanged checks or START over this channel. Its key must be inaccessible to the controllers.
 The trusted planner factory must bind its budget to the same broker reservation
 callback as the probe supervisor. Do not pass arbitrary workflow data as
 observations or accept a supplied signing key. The challenge lifetime is
 30 seconds including discovery. Never dispatch a cold CI workflow for each
 switch without first qualifying that deadline. STOP and ordinary operations
-do not wait for discovery. The private transport and production key are
-intentionally unbound. No new service, public route or provider host.
+do not wait for discovery. The real private transport and production key
+remain unprovisioned. No new service, public route or provider host.
 
 The Python Bunny checkpoint maps each published IP to its failure count
 and incident state. Preserve the map. Match addresses by key and retain

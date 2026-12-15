@@ -1,3 +1,4 @@
+import os
 import json
 from pathlib import Path
 import sqlite3
@@ -116,3 +117,89 @@ console.log(JSON.stringify(result.sourceReady&&result.publicationVerified));
         self.assertTrue(p.claim_once(self.db,'b'*64,31000,31000))
         with self.assertRaises(ValueError):
             p.claim_once(self.db,'a'*64,1,2)
+
+
+class ProcessChannel(unittest.TestCase):
+    """Node and Python exchange signed frames through disposable pipes."""
+
+    def exercise(self, fault):
+        from threading import Timer
+        f = fixture.SignedTests()
+        f.setUp()
+        f.f.t.read_pair.reset_mock()
+        f.f.t.read_pair.side_effect = AssertionError('observer deSEC reread')
+        f.p.providers.source = Mock(side_effect=AssertionError('observer Cloudflare reread'))
+        script = Path(__file__).parent/'apex-coordinator/observer_channel_fixture.mjs'
+        pins = dict(observer=f.key.public_key().public_bytes_raw(),
+                    audit=Ed25519PrivateKey.generate().public_key().public_bytes_raw())
+        with subprocess.Popen(['node',script], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                              text=True, env={'PATH':os.environ['PATH']}) as child:
+            timer = Timer(12, child.kill)
+            timer.start()
+            self.addCleanup(timer.cancel)
+
+            def send(data):
+                child.stdin.write(json.dumps(data)+'\n')
+                child.stdin.flush()
+
+            def read():
+                return json.loads(child.stdout.readline())
+
+            send(dict(pin=pins['observer'].hex(),auditPin=pins['audit'].hex(),
+                      control=f.control,cp=f.cp,initial=f.pair,before=f.before,fault=fault))
+            packet = read()
+            pins['broker'] = bytes.fromhex(packet['brokerPin'])
+            debits = []
+            def charge(frame):
+                if fault == 'tamper':
+                    frame['count'] = 3
+                send(frame)
+                reply = read()
+                if fault == 'replay':
+                    send(frame)
+                    self.assertEqual(read(), {'held':True})
+                    raise ValueError('replay')
+                if fault == 'lost':
+                    raise TimeoutError
+                if fault == 'wrong-ack':
+                    return {'signature':'0'*128}
+                return reply.get('ack')
+
+            def probes(task, args, *, control, reserve_probe):
+                self.assertEqual(task, 'bunny-start')
+                for count in [1]*6+[4]*2:
+                    self.assertTrue(reserve_probe(count))
+                    debits.append(count)
+                return f.f.t.bunny
+
+            f.probes.run.side_effect = probes
+            db = sqlite3.connect(':memory:')
+            self.addCleanup(db.close)
+            receiver = p.BoundReceiver(pins=pins,handle=f.key.sign,claim=lambda *a:p.claim_once(db,*a),
+                                       clock=lambda:110,planner=f.opts['planner'],checkpoint=f.opts['checkpoint'],
+                                       probes=f.probes)
+            if fault:
+                with self.assertRaises(ValueError):
+                    receiver.observe(packet['message'],charge)
+                response = None
+            else:
+                response = receiver.observe(packet['message'],charge)
+            with self.assertRaises(ValueError):
+                receiver.observe(packet['message'],charge)
+            send(dict(done=True,response=response))
+            result = read()
+            self.assertEqual(child.wait(timeout=5),0)
+            timer.cancel()
+        f.f.t.read_pair.assert_not_called()
+        f.p.providers.source.assert_not_called()
+        self.assertEqual(sum(debits),0 if fault else 14)
+        self.assertEqual(result['used'],220 if fault in ('tamper','expired') else 221 if fault else 234)
+        self.assertEqual(result['desired'],None if fault else {k:list(v) for k,v in f.f.t.bunny.items()})
+
+    def test_distinct_signers_with_confirmed_pre_spend(self):
+        self.exercise('')
+
+    def test_rejected_or_uncertain_pre_spend(self):
+        for fault in ('tamper','expired','replay','lost','wrong-ack'):
+            with self.subTest(fault=fault):
+                self.exercise(fault)
