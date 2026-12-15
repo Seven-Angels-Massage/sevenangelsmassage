@@ -1,5 +1,5 @@
 // Synthetic-only fixture. No external fetch, environment access or real keys.
-import {localEvidence} from './native_policy.mjs';
+import {localEvidence,recordObservation} from './native_policy.mjs';
 import {wakeGateway,wakePath} from './native_actions.mjs';
 import {nativeBroker} from './native_providers.mjs';
 import {sha256} from './operator_handoff.mjs';
@@ -22,7 +22,7 @@ export async function exercise(storage,v,actor,fault='',latency=0){
   kv.put('apex-v1',{...v.state,owner:actor});
   kv.put('operator-ledger-v1',{handoff:null,enrolled:{owner:actor,grants:writes}});
   kv.put('apex-auth-v1',{lastNow:0,entries:[]});
-  kv.put('routine-checkpoint-v1',{generation:1,payload:{
+  kv.put('routine-checkpoint-v1',{generation:1,payload:{alerts:[],
     A:{desec_managed:v.desired['4'].A},AAAA:{desec_managed:v.desired['4'].AAAA},
     bunny:{published:Object.values(v.desired['25']).flat(),reported_publication:{}}}});
   kv.put('globalping-budget-v1',{lastNow:Date.now(),minutes:{}});
@@ -31,11 +31,19 @@ export async function exercise(storage,v,actor,fault='',latency=0){
     kv.put('actions-wakes-v1',{last:0,entries:[]});
     kv.put('native-actions-policy-v1',{enabled:true,revision:v.revision,allowStart:true});
   }
+  let chats=0,pulses=0;
   let sends=0,reads=0,trip=false;
   async function transport(url,opt){
     if(latency)await new Promise(done=>setTimeout(done,latency));
     const u=new URL(url),m=opt.method,b=opt.body&&JSON.parse(opt.body);
     const reply=data=>Response.json(data);
+    if(u.hostname==='chat.googleapis.com'){
+      ok(m==='POST'&&b.text.includes('84.17.46.52')&&!opt.headers.Authorization,'notice');
+      chats++;return reply({name:'spaces/test/messages/ok'});
+    }
+    if(u.hostname==='sm.hetrixtools.net'){
+      ok(m==='GET'&&chats===1,'heartbeat');pulses++;return reply({});
+    }
     const auth=k=>ok(opt.redirect==='error'&&opt.headers.Authorization===(k==='desec'?'Token ':'Bearer ')+tokens[k],'scope');
     if(m==='GET')reads++;else sends++;
     if(u.hostname==='api.github.com'&&u.pathname.includes('/issues/')){
@@ -87,7 +95,11 @@ export async function exercise(storage,v,actor,fault='',latency=0){
   }
   const options={admission,credentials:tokens,grants,transport,
     evidence:input=>localEvidence(storage,input)};
-  if(wake)options.wakeKey=v.wakeKey;
+  if(wake){
+    options.wakeKey=v.wakeKey;
+    options.delivery={chat:'https://chat.googleapis.com/v1/spaces/test/messages?key=mock&token=mock',
+      heartbeat:'https://sm.hetrixtools.net/hb/?s=mock'};
+  }
   let broker=await nativeBroker(storage,options);
   async function request(c,role=actor){
     const body=JSON.stringify(c),nonce=random().slice(0,32),stamp=String(Date.now());
@@ -100,7 +112,6 @@ export async function exercise(storage,v,actor,fault='',latency=0){
   const run=async r=>{
     control=r.control;
     ok((await request({op:'observe',control})).accepted,'observe');
-    if(r.issue==='25'&&r.mode==='START')ok((await request({op:'probe-reserve',control,epoch:r.epoch,scope:'start',count:1})).result?.reserved,'budget');
     if(r.mode==='START'&&r.issue!=='32'){
       const k='native-eligibility-v1:'+r.issue;
       const proof={epoch:r.epoch,generation:1,control,source:await digest(rows),initial:await digest(sets),
@@ -108,7 +119,14 @@ export async function exercise(storage,v,actor,fault='',latency=0){
       kv.put(k,{...proof,at:proof.at-31000});
       const count=sends;
       ok(!(await request(r)).accepted&&sends===count,'stale managed evidence');
-      kv.put(k,proof);
+      await recordObservation(storage,{kind:'switch',issue:r.issue,mode:r.mode,
+        epoch:r.epoch,control,before:rows,initial:sets},async(input,cp,reserve)=>{
+          if(r.issue==='25')reserve(1);
+          const desired=v.desired[r.issue];
+          const verified=Object.fromEntries(Object.values(desired).flat().map(ip=>[ip,
+            {issue:r.issue,dns:true,https:true,redirect:true,quarantined:false}]));
+          return {sourceReady:true,publicationVerified:true,desired,verified};
+        });
     }
     const x=structuredClone(r);
     if(r.issue==='32'&&r.mode==='STOP')x.plan.journal.detail.batch.deletes.reverse();
@@ -167,6 +185,43 @@ export async function exercise(storage,v,actor,fault='',latency=0){
   for(const r of v.requests)await run(r);
   ok(same(view(rows),view(initial.before))&&same(sets,initial.initial)&&same(saved,v.recovery),'restoration');
   ok(calls.length===14,'provider count');
+  if(wake&&v.schedules){
+    const scheduled=[];
+    const policy=kv.get('native-actions-policy-v1');
+    const ip='84.17.46.52',row={...rows['84.17.46.51'][1],content:ip};
+    for(const msg of v.schedules){
+      const {kind}=JSON.parse(msg.raw);
+      const input={kind:'routine',scope:kind,epoch:state().epoch,control,before:rows,initial:sets};
+      const next=kv.get('routine-checkpoint-v1');
+      const bunny=kind==='bunny';
+      if(bunny)next.payload.bunny.published.push(ip);
+      const routine={add:bunny?[row]:[],retire:[],mirror:bunny?[ip]:[],
+        checkpoint:{generation:next.generation,payload:next.payload}};
+      const observe=async(ctx,cp,reserve)=>{
+        reserve(1);
+        return {sourceReady:true,publicationVerified:true,routine,
+          verified:{[ip]:{issue:'25',dns:true,https:true,redirect:true,quarantined:false}}};
+      };
+      const dispatch=()=>broker.actionsWake(msg.raw,msg.signature);
+      kv.put('native-actions-policy-v1',policy);
+      ok(!await dispatch(),'disabled schedule');
+      kv.put('native-actions-policy-v1',{...policy,allowRoutine:true,allowBunny:true});
+      if(bunny){
+        let rejected=false;
+        try{await recordObservation(storage,input,async(...args)=>({...await observe(...args),verified:{}}));}
+        catch{rejected=true;}
+        ok(rejected,'unverified address');
+        sets.A.records=sets.A.records.filter(x=>x!=='1.1.1.1');
+      }
+      await recordObservation(storage,input,observe);
+      const reply=await dispatch();
+      ok(reply&&!(await dispatch()),'scheduled receipt and replay '+kind);
+      scheduled.push(reply);
+      ok(sets.A.records.includes(ip)&&sends===16,'managed change once');
+      ok(pulses===(bunny?0:1)&&chats===pulses,'scoped reporting');
+    }
+    return {receipts,scheduled};
+  }
   if(wake)return {receipts};
   const result={actor,switches:6,sends,reads,restored:true};
   rows=v.normal.plan.journal.before;

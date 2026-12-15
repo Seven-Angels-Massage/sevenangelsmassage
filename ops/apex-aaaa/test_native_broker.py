@@ -46,10 +46,24 @@ class NativeBroker(TestCase):
             raw=bridge.encode(dict(run=str(i+1),nonce=secrets.token_hex(16),stamp=int(time.time()),
                                    kind='switch',event=event,revision=v['revision']))
             v['wakes'].append(dict(raw=raw.decode(),signature=bridge.mac(key,b'wake',raw)))
+        v['schedules']=[]
+        for i,kind in enumerate(('bunny','routine'),start=7):
+            raw=bridge.encode(dict(run=str(i),nonce=secrets.token_hex(16),stamp=int(time.time()),
+                                    kind=kind,event=None,revision=v['revision']))
+            v['schedules'].append(dict(raw=raw.decode(),signature=bridge.mac(key,b'wake',raw)))
         p=subprocess.run(['node',script],input=json.dumps(v),capture_output=True,text=True,timeout=40)
         self.assertEqual(p.returncode,0,p.stderr)
         self.assertIn('native verified',p.stdout)
         replies=json.loads(next(line[9:] for line in p.stdout.splitlines() if line.startswith('receipts ')))
+        scheduled=json.loads(next(line[10:] for line in p.stdout.splitlines() if line.startswith('scheduled ')))
+        self.assertEqual(len(scheduled),2)
+        for msg,reply in zip(v['schedules'],scheduled):
+            data=reply['body'].encode()
+            obj=json.loads(data)
+            self.assertEqual(bridge.encode(obj),data)
+            self.assertEqual(bridge.mac(key,b'receipt',data),reply['signature'])
+            self.assertEqual(hashlib.sha256(msg['raw'].encode()).hexdigest(),obj['request'])
+            bridge.validate_result(obj['result'],json.loads(msg['raw'])['kind'],None)
         self.assertEqual(len(replies),6)
         for msg,reply in zip(v['wakes'],replies):
             data=reply['body'].encode()

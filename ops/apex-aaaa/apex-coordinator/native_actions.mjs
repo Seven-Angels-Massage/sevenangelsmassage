@@ -15,8 +15,8 @@ async function authenticated(raw,sig,key){
   check(await crypto.subtle.verify('HMAC',await macKey(key),unhex(sig),signed('wake',raw)));
   const r=JSON.parse(raw);
   check(exact(r,['kind','event','nonce','run','revision','stamp'])&&encode(r)===raw&&
-    r.kind==='switch'&&Array.isArray(r.event)&&r.event.length===3&&[4,25,32].includes(r.event[0])&&
-    ['open','closed'].includes(r.event[1])&&timestamp(r.event[2])&&Number.isSafeInteger(r.stamp)&&
+    (r.kind==='switch'?Array.isArray(r.event)&&r.event.length===3&&[4,25,32].includes(r.event[0])&&
+    ['open','closed'].includes(r.event[1])&&timestamp(r.event[2]):['routine','bunny'].includes(r.kind)&&r.event===null)&&Number.isSafeInteger(r.stamp)&&
     typeof r.run==='string'&&/^[1-9][0-9]{0,19}$/.test(r.run)&&typeof r.nonce==='string'&&
     /^[0-9a-f]{32}$/.test(r.nonce)&&typeof r.revision==='string'&&/^[0-9a-f]{40}$/.test(r.revision));
   return r;
@@ -42,19 +42,20 @@ function receipt(s,epoch,command,event,now){
   return out;
 }
 
-export function switchReceiver({key,admission,broker,read,controls,policy,build,clock}){
+export function switchReceiver({key,admission,broker,read,controls,policy,build,clock,scheduled}){
   return async(raw,sig)=>{
     try{
       const r=await authenticated(raw,sig,key);
       check(!Object.values(admission).includes(key));
-      const [number,state,at]=r.event,issue=String(number),mode=state==='open'?'START':'STOP';
+      const scheduledWake=r.kind!=='switch';
+      const [number,state,at]=r.event??[],issue=String(number),mode=state==='open'?'START':'STOP';
       const permitted=()=>{
         const p=policy();
-        return p?.enabled===true&&p.revision===r.revision&&(mode==='STOP'||p.allowStart===true)&&read()?.owner==='actions';
+        return p?.enabled===true&&p.revision===r.revision&&(scheduledWake?(r.kind==='bunny'?p.allowBunny:p.allowRoutine)===true:(mode==='STOP'||p.allowStart===true))&&read()?.owner==='actions';
       };
       check(permitted()&&broker.consume(r.run,r.nonce,r.stamp));
       const issueSet=await controls(),control=issueSet.control;
-      check(control[issue].mode===mode&&(mode==='STOP'?issueSet.closed[issue]:control[issue].revision)===at);
+      if(!scheduledWake)check(control[issue].mode===mode&&(mode==='STOP'?issueSet.closed[issue]:control[issue].revision)===at);
       const call=async command=>{
         const body=encode(command),stamp=String(clock()),nonce=hex(crypto.getRandomValues(new Uint8Array(16)));
         const signature=hex(await crypto.subtle.sign('HMAC',await macKey(admission.APEX_ADMISSION_ACTIONS_KEY),
@@ -63,7 +64,16 @@ export function switchReceiver({key,admission,broker,read,controls,policy,build,
         const reply=await broker.request({actor:'actions',stamp,nonce,signature,body});
         check(reply.accepted);return reply.result;
       };
+      const signResult=async result=>{
+        const body=encode({request:await sha256(raw),result});
+        check(bytes(body).length<=96*1024);
+        return {body,signature:hex(await crypto.subtle.sign('HMAC',await macKey(key),signed('receipt',body)))};
+      };
       await call({op:'observe',control});
+      if(scheduledWake){
+        check(await scheduled({kind:r.kind,issueSet,call,permitted})===true&&permitted());
+        return await signResult({status:'routine-verified',receipt:null});
+      }
       const s=read();
       check(!s.active&&!same(s.applied[issue],control[issue])&&same(s.observed,control));
       const c=await build(s,issueSet,issue,mode);
@@ -76,9 +86,7 @@ export function switchReceiver({key,admission,broker,read,controls,policy,build,
       }else{await step('cloudflare');await step('desec');}
       await call({op:'complete',epoch,source});
       const result={status:'api-verified',receipt:receipt(read(),epoch,c,r.event,clock())};
-      const body=encode({request:await sha256(raw),result});
-      check(bytes(body).length<=96*1024);
-      return {body,signature:hex(await crypto.subtle.sign('HMAC',await macKey(key),signed('receipt',body)))};
+      return await signResult(result);
     }catch{return null;}
   };
 }

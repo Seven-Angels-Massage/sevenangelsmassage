@@ -207,7 +207,55 @@ and returns a signed receipt after durable completion and provider readback.
 Provision the wake key separately from all provider and admission secrets.
 No automatic policy installation or fallback to another controller.
 
-This handler deliberately refuses routine and Bunny-only wake kinds until
-independent scheduled execution and heartbeat evidence are available. Do
-not enable the production workflow based solely on switch tests. The other
-admission path continues to require signed private controller commands.
+## Private scheduled qualification
+
+The same authenticated receiver handles routine and bunny wakes only when
+allowRoutine or allowBunny respectively is explicitly true. Both require a
+null event, the approved revision, matching active owner and settled controls.
+Leave both off until live observation, delivery permissions, provider budgets
+and the full free-tier request count have been verified.
+
+recordObservation is a private adapter for an independent local observer.
+It must receive fresh broker snapshots and an observer that actually performs
+the approved DNS, HTTPS, redirect, publication and quarantine checks. Reserve
+Bunny probes before spending them. Do not expose it to a controller or take
+its input from a wake. The test fixture supplies synthetic observations.
+The production Worker has no live observation implementation connected yet.
+Missing or stale evidence holds managed START and routine work. A manual
+STOP has no dependency on new discovery.
+
+Bunny-only work requires previously matching provider baselines and exact
+Bunny ownership. It cannot modify the Cloudflare-managed checkpoints or
+issue the scheduled heartbeat. The full routine drains up to 16 queued
+notices per batch via the existing claim ledger. An uncertain delivery
+requires review. Do not automatically retry. Private Chat and heartbeat
+bindings must be separately enrolled. No secrets belong in the repository.
+The full routine currently reads both providers even on a no-change cycle.
+Measure the request cost before enabling schedules. Verify signed responses
+using python -m unittest test_native_broker and run the Node tests.
+
+## Proposed total Cloudflare outage procedure — inactive
+
+GitHub Actions is the candidate single emergency controller. This proposal
+creates no workflow, standing emergency token, permission or trigger.
+A broker timeout alone cannot prove that the broker has stopped writing.
+
+1. Require explicit operator activation. Freeze normal wake sources where
+   reachable. At deSEC revoke the broker's apex write authority and verify
+   all other apex write paths are fenced. Drain or resolve in-flight changes.
+   If exclusion cannot be confirmed, hold writes.
+2. Compare a fresh deSEC snapshot with an independently available approved
+   inventory. Preserve unrelated records and the protected address. Never
+   reconstruct a missing pool from guesses or depend on Cloudflare KV.
+3. Only after fencing, issue a temporary deSEC grant limited to the apex
+   A and AAAA record sets for one protected Actions job. Require fresh live
+   controls, stable snapshots and readback. No Northflank fallback grant,
+   www, DNSSEC, nameserver edits or Cloudflare writes. Never claim that both
+   providers are synchronized during this mode.
+4. On recovery stop emergency jobs, revoke the grant and verify it is unusable.
+   Reconcile both inventories and outstanding changes with operator review.
+   Enroll fresh broker authority and resume one owner only after validation.
+   Never auto-failback on the first healthy response.
+
+The bypass covers only deSEC apex records. A Cloudflare outage can still
+affect www, other hosting, or cached DNS answers. GitHub must be available.

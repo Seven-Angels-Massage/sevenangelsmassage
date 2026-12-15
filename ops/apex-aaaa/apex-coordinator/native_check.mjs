@@ -13,6 +13,7 @@ for(const actor of ['actions','northflank'])for(const fault of ['','tamper','los
   transactionSync(fn){db.exec('BEGIN');try{const v=fn();db.exec('COMMIT');return v;}catch(e){db.exec('ROLLBACK');throw e;}}};
   const result=await exercise(storage,v,actor,fault,actor==='northflank'?5:0);
   if(!fault&&actor==='northflank'&&result.reads>=156)throw Error('no concurrent reads shared');
+  if(result.scheduled)console.log('scheduled '+JSON.stringify(result.scheduled));
   if(fault==='wake')console.log('receipts '+JSON.stringify(result.receipts));
   else console.log(result);
   db.close();

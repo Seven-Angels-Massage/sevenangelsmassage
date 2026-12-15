@@ -82,7 +82,7 @@ export async function derive(state,c,observed,proof,construct=false){
   if(next)targets.recovery=next;
   const checkpoint=next?{digest:await digest(next),records:next.records.map(r=>r.content)}:null;
   if(construct){
-    check(kind==='switch');
+    check(kind==='switch'||kind==='routine');
     const hashes={};
     for(const [k,v] of Object.entries(targets))hashes[k]=await digest(v);
     return {source:await digest(before),targets:hashes,ordinaryCheckpoint:checkpoint,

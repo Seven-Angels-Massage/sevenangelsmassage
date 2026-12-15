@@ -1,0 +1,94 @@
+// Co-located scheduled execution. Wakes carry no plan, destinations or evidence.
+import {check,view,same,digest,pair,domain} from './native_inventory.mjs';
+import {derive} from './native_plan.mjs';
+import {routineOperation} from './routine_store.mjs';
+
+function endpoints(delivery){
+  const chat=new URL(delivery.chat),hb=delivery.heartbeat;
+  check(chat.origin==='https://chat.googleapis.com'&&!chat.username&&!chat.password&&!chat.hash&&
+    /^\/v1\/spaces\/[A-Za-z0-9_-]+\/messages$/.test(chat.pathname)&&chat.searchParams.size===2&&
+    ['key','token'].every(k=>chat.searchParams.get(k)&&chat.searchParams.get(k).length<=4096));
+  check(typeof hb==='string'&&/^https:\/\/sm\.hetrixtools\.net\/(hb\/\?s=)?[A-Za-z0-9_-]+$/.test(hb));
+  return {chat,hb};
+}
+
+export async function deliver({call,transport,delivery,guard,clock,start,cp,control,epoch}){
+  const {chat,hb}=endpoints(delivery);
+  const {items}=await call({op:'notification-list',after:0});
+  for(const {seq,status,kind} of items){
+    if(status==='held-legacy')continue;
+    check(status==='pending'&&['routine','bunny','monthly'].includes(kind));
+    const {payload}=await call({op:'notification-get',seq});
+    const text=kind==='monthly'?payload.message:
+      ['SAM managed apex DNS',domain,new Date(payload.at).toISOString(),
+       kind==='routine'?'Verified changes':'Bunny observation',
+       JSON.stringify(kind==='routine'?payload.delta:payload.event)].join('\n');
+    check(typeof text==='string'&&text.length>0&&text.length<=12000);
+    const {claim}=await call({op:'notification-begin',seq});
+    guard();
+    const response=await transport(chat.href,{method:'POST',redirect:'error',signal:AbortSignal.timeout(5000),
+      headers:{'Content-Type':'application/json'},body:JSON.stringify({text})});
+    check(response.ok&&!response.redirected);
+    const name=(await response.json()).name;
+    check(typeof name==='string'&&new RegExp('^spaces/'+chat.pathname.split('/')[3]+'/messages/[A-Za-z0-9._~-]{1,256}$').test(name));
+    check((await call({op:'notification-ack',seq,claim})).acknowledged);
+  }
+  const cycle=await call({op:'cycle-record',status:'verified',duration_ms:clock()-start,
+    epoch,control,generation:cp.generation,saved_at:cp.savedAt});
+  if(!cycle.recorded)return false;
+  check(cycle.heartbeat);
+  guard();
+  const response=await transport(hb,{method:'GET',redirect:'error',signal:AbortSignal.timeout(5000)});
+  check(response.ok&&!response.redirected);
+  return (await call({op:'cycle-ack',minute:cycle.minute,claim:cycle.claim})).acknowledged===true;
+}
+
+export function scheduledReceiver({storage,read,cloud,mirror,controls,evidence,clock,delivery,transport}){
+  return async({kind,issueSet,call,permitted})=>{
+    const start=clock(),s=read(),{control}=issueSet;
+    const guard=()=>{
+      const cur=read();
+      check(permitted()&&!cur.active&&same(cur.applied,control)&&same(cur.observed,control)&&cur.owner==='actions');
+    };
+    guard();
+    if(kind==='routine')endpoints(delivery);
+    else check(kind==='bunny'&&control['25'].mode==='START');
+    const [before,initial]=await Promise.all([cloud(),mirror()]);
+    const input={kind:'routine',scope:kind,control,epoch:s.epoch,before,initial};
+    const proof=await evidence(structuredClone(input));
+    const detail={scope:kind,routineCheckpoint:proof.checkpoint};
+    const c={op:'reserve',kind:'routine',issue:null,mode:null,epoch:s.epoch,control,
+      previousOrdinaryCheckpoint:s.ordinaryCheckpoint?.digest??null,plan:{journal:{detail}}};
+    c.plan=await derive(s,c,{before,initial,issues:issueSet},proof,true);
+    const targets=c.plan.journal.targets;
+    let epoch=s.epoch;
+    if(same(view(before),targets.cloudflare)&&same(pair(initial),targets.desec)){
+      // No dispatch or journal growth on unchanged cycles. Recheck the
+      // snapshot and evidence before committing just the checkpoint.
+      const [rows,sets,issues]=await Promise.all([cloud(),mirror(),controls()]);
+      check(same(rows,before)&&same(sets,initial)&&same(issues.control,control));
+      const source=await digest(view(rows));
+      check(same(proof,await evidence(input)));
+      storage.transactionSync(()=>{
+        guard();check(read().epoch===epoch);
+        check(routineOperation(storage.kv,read(),{op:'checkpoint-save',control,epoch,source,
+          generation:proof.checkpoint.generation,payload:proof.checkpoint.payload},'actions',clock()));
+      });
+    }else{
+      epoch=(await call(c)).epoch;
+      const source=c.plan.source;
+      for(const stage of ['cloudflare','desec'])
+        check((await call({op:'dispatch',stage,epoch,source})).status==='verified');
+      epoch=(await call({op:'complete',epoch,source})).epoch;
+    }
+    const settled=()=>{guard();check(read().epoch===epoch);};
+    check(same((await controls()).control,control));
+    settled();
+    const checkpoint=()=>storage.kv.get('routine-checkpoint-v1');
+    const cp=checkpoint();
+    check(cp.verified&&cp.epoch===epoch&&same(cp.control,control)&&same(cp.payload,proof.checkpoint.payload));
+    if(kind==='bunny')return true;
+    await call({op:'notification-collect',epoch,control,generation:cp.generation});
+    return deliver({call,transport,delivery,guard:settled,clock,start,cp:checkpoint(),control,epoch});
+  };
+}
