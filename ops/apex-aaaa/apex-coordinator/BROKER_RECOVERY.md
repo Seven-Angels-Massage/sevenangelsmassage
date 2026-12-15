@@ -347,6 +347,55 @@ a rehearsal. No new service is selected. Never map manual workflow inputs
 to trusted audit flags. A lost response leaves an unresolved claim. Review
 provider state before resolving it. Handback never restores permissions.
 
+## Signing key custody for pre-production review
+
+No production identities are provisioned by this design. Keep normal DNS
+execution inside the private Cloudflare broker. Never expose private key
+bytes through RPC, status, logs, workflow outputs or recovery artifacts.
+
+| Purpose | Exclusive holder and permission | Verifier |
+|---|---|---|
+| Controller admission | Separate per-controller admission keys. Keep the Actions wake key distinct from both. | Private broker checks the enrolled actor, revision, nonce and epoch. |
+| Observer challenge | Broker-only Ed25519 signing handle imported as non-extractable at runtime. | Independent observer pins the broker public key. |
+| Observation result | Dedicated Ed25519 signing handle inside the read-only observer. Neither controller nor the requesting broker receives it. | Broker pins the observer public key and matches the exact challenge. |
+| Enrollment and transfer | Operator and independent verifier separately approve the canonical manifest and fresh evidence. | Private installer checks both approvals in the transaction. |
+| Emergency decision | Distinct operator and verifier Ed25519 keys held outside the controllers and Cloudflare. | Manual Actions job verifies the two public pins and exact ticket. |
+| Ledger audit | Independent auditor outside the Cloudflare failure domain, with a distinct Ed25519 signing handle and read-only evidence sources. | The emergency job verifies the pinned audit key and fresh decision-bound challenge. |
+| Emergency GitHub App | Isolated grant issuer only. Keep the App private key separate from the audit signer and emergency runner. | Runner receives only a short-lived installation token scoped to the isolated ledger after authorization. |
+
+### Custody checks before enrollment
+
+- Treat anyone able to replace signer code or read its backing secret as
+  having signing authority. Never use a controller-controlled process as
+  its own independent verifier. A non-extractable runtime handle alone
+  cannot isolate a key from code with access to its original secret.
+- The current operator rehearsal verifies two HMACs. A verifier holding
+  both symmetric secrets can create both approvals. Before production,
+  use public-key verification for separately held operator and verifier
+  keys. Keep those keys independent of emergency tickets and the App.
+- Pin public keys and their roles through a reviewed deployment. Verify
+  the private issuer can sign a test challenge and the other roles reject
+  it. Controllers cannot select pins, signing algorithms or destinations.
+  Verify grant fingerprints match native-pins-v1 and the current operator
+  ledger after each transfer before accepting wakes.
+- On rotation, stop affected admissions, settle outstanding requests,
+  verify the replacement out of band, update the relevant pin, and reject
+  the old key in a fresh challenge. Preserve nonce and probe histories.
+  If a key may be exposed, revoke it and hold that path through review.
+- Keep the emergency writer disabled until the App, independent readers,
+  key locations, deployment privileges and fail-closed behavior have been
+  verified. Test the emergency path with Cloudflare unavailable. Require
+  independent proof of fencing and drain before issuing any emergency grant.
+
+### Bunny START readiness
+
+For the current draft, reserve six DNS measurement units plus four per
+candidate address checked. Two candidates require 14 units, four require
+22 and six require 30. Rotating answers can change this count. Check the
+complete rolling ledger and allow for concurrent work. A positive remaining
+balance alone does not prove START readiness. Never create probe credit by
+discarding an earlier minute or treating a missing interval as zero.
+
 ## Independent evidence and Git history — qualification only
 
 The privateObserver adapter signs the exact request body with a broker-only
