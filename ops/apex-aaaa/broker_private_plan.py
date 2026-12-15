@@ -20,13 +20,16 @@ class PrivatePlan:
         self._controls = controls
         self._lock = Lock()
 
+    def matches(self, reservation):
+        return digest(self._proposal) == digest(reservation)
+
     def execute(self, claim, *, owner, reservation, guard):
         """Only after durable admission; guard must check the live in-flight claim.
         The local lock supplements, never replaces, durable replay prevention.
         """
         claim = dict(claim)
         proposal = self._proposal
-        require(owner in ('northflank', 'actions') and digest(reservation) == digest(proposal),
+        require(owner in ('northflank', 'actions') and self.matches(reservation),
                 'Independent plan mismatch')
         stage = claim['stage']
         plan = proposal['plan']

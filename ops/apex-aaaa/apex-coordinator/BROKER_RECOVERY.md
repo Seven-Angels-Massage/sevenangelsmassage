@@ -143,3 +143,45 @@ It refuses missing state and repeated nonce/run during the signature window.
 It is not long-term job deduplication: require one authorized initial run,
 current control and durable claim checks even after expiry. Never install
 signed_fixture.mjs in production: it is an isolated legacy protocol emulator.
+
+## Initial enrollment and the provider process
+
+Keep the installer outside the controller RPC surface. An independent operator
+must first establish that the namespace is new and the designated object has
+never been used or restored. Never wipe an existing store to pass this check.
+Run first_enrollment.enrollActions before broker construction or table setup.
+Pin a manifest from independent observations of the object ID, old and new
+grant IDs, three settled baseline digests, the complete issue vector and the
+ordinary recovery checkpoint. Verify denial of every old grant, scope of each
+new credential, scheduler drain, pending requests and terminal settlement at
+the source. An ID may represent a verified bundle of incumbent permissions.
+Use stable identities for the actual credentials across handoffs. A new alias
+for the same secret is not a new grant.
+
+Both operator roles sign the same enroll-actions evidence including the
+SHA-256 of the canonical manifest. Check the resulting owner, epoch 1, control
+vector, checkpoint and grant bundle before admitting wakes. If the result is
+unknown, inspect storage first. Never retry initialization on a used object.
+For all subsequent changes use transferCustody, which retains retired grant
+IDs across epochs. A reverse handoff needs a new bundle.
+
+broker_provider_host.assemble is a private process component. It pins the
+bundle and rebuilds the controller proposal before reserve. Keep the returned
+execution closure inside the provider process. Pass it only a coordinator
+claim after begin-stage has committed. provider_authority.providerAuthority
+runs on that same coordinator storage. Its snapshot, consume and acknowledge
+operations require a private authenticated channel exclusive to the provider
+process. Bind each connection to its reviewed deployment. Never expose these
+operations to either controller. Choose one executor for a claim. Never also
+dispatch the same claim via a native Worker provider adapter.
+
+A consumed permit is single use even after process failure. An acknowledgment
+means a terminal API response was received. It does not certify readback.
+Return the exact digest to the coordinator only after successful verification.
+On missing evidence hold the operation and investigate before any recovery.
+After grant rotation discard old plans and rebuild the private process.
+
+The local cross-language test uses a pipe and mock provider HTTP. The hosted
+enrollment rehearsal uses a separate named object and synthetic identities.
+Neither supplies the authenticated production channel, actual provider grants,
+independent live observations, or a deployable controller entrypoint.
