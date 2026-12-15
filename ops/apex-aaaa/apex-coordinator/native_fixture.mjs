@@ -94,10 +94,16 @@ export async function exercise(storage,v,actor,fault='',latency=0){
     if(fault==='mismatch')return reply({content:{sha}});
     return reply({content:{sha:await blobSha(bytes.encode(encode(saved)))}});
   }
-  let offset=0;
+  let offset=0,scheduledProof;
   const clock=()=>Date.now()+offset;
   const options={admission,credentials:tokens,grants,transport,clock,
-    evidence:input=>localEvidence(storage,input,clock())};
+    evidence:async input=>{
+      if(scheduledProof&&input.kind==='routine'&&state().last?.kind==='ordinary-normal'){
+        await recordObservation(storage,input,scheduledProof,clock);
+        scheduledProof=null;
+      }
+      return localEvidence(storage,input,clock());
+    }};
   if(wake){
     options.wakeKey=v.wakeKey;
     options.delivery={chat:'https://chat.googleapis.com/v1/spaces/test/messages?key=mock&token=mock',
@@ -197,7 +203,8 @@ export async function exercise(storage,v,actor,fault='',latency=0){
       const input={kind:'routine',scope:kind,epoch:state().epoch,control,before:rows,initial:sets};
       const next=kv.get('routine-checkpoint-v1');
       const bunny=kind==='bunny';
-      if(!bunny)offset=60000; // routine wake follows the Bunny change by one minute
+      offset=scheduled.length*60000;
+      const edit=scheduled.length===1;
       if(bunny)next.payload.bunny.published[ip]={failures:0,incident:false};
       const routine={add:bunny?[row]:[],retire:[],mirror:bunny?[ip]:[],
         checkpoint:{generation:next.generation,payload:next.payload}};
@@ -218,13 +225,23 @@ export async function exercise(storage,v,actor,fault='',latency=0){
 
       }
       await recordObservation(storage,input,observe,clock);
+      if(edit){
+        // Model an external DNS edit after Bunny settled. The scheduler
+        // must mirror it without sending another Cloudflare batch.
+        rows['8.8.8.8']=structuredClone(v.normal.plan.journal.before['8.8.8.8']);
+        scheduledProof=observe;
+      }
       const priorCalls=dsCalls;
       const reply=await dispatch();
-      ok(bunny?dsCalls>priorCalls:dsCalls===priorCalls,'only confirmed change opens deSEC');
+      ok(bunny||edit?dsCalls>priorCalls:dsCalls===priorCalls,'only confirmed changes open deSEC');
       ok(reply&&!(await dispatch()),'scheduled receipt and replay '+kind);
       scheduled.push(reply);
-      ok(sets.A.records.includes(ip)&&sends===16,'managed change once');
-      ok(pulses===(bunny?0:1)&&chats===pulses,'scoped reporting');
+      ok(sets.A.records.includes(ip)&&sends===(bunny?16:18),'managed change once');
+      if(!bunny){
+        ok(sets.A.records.includes('8.8.8.8')&&saved.records.some(r=>r.content==='8.8.8.8'),'ordinary mirrored');
+        ok(same(calls.slice(-2).sort(),['desec','recovery']),'ordinary fan-out only');
+      }
+      ok(pulses===scheduled.length-1&&chats===(bunny?0:1),'scoped reporting');
     }
     return {receipts,scheduled};
   }

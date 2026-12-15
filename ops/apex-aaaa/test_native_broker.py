@@ -50,7 +50,7 @@ class NativeBroker(TestCase):
                                    kind='switch',event=event,revision=v['revision']))
             v['wakes'].append(dict(raw=raw.decode(),signature=bridge.mac(key,b'wake',raw)))
         v['schedules']=[]
-        for i,kind in enumerate(('bunny','routine'),start=7):
+        for i,kind in enumerate(('bunny','routine','routine'),start=7):
             raw=bridge.encode(dict(run=str(i),nonce=secrets.token_hex(16),stamp=int(time.time())+(i-7)*60,
                                     kind=kind,event=None,revision=v['revision']))
             v['schedules'].append(dict(raw=raw.decode(),signature=bridge.mac(key,b'wake',raw)))
@@ -59,7 +59,7 @@ class NativeBroker(TestCase):
         self.assertIn('native verified',p.stdout)
         replies=json.loads(next(line[9:] for line in p.stdout.splitlines() if line.startswith('receipts ')))
         scheduled=json.loads(next(line[10:] for line in p.stdout.splitlines() if line.startswith('scheduled ')))
-        self.assertEqual(len(scheduled),2)
+        self.assertEqual(len(scheduled),3)
         for msg,reply in zip(v['schedules'],scheduled):
             data=reply['body'].encode()
             obj=json.loads(data)

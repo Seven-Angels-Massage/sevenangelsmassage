@@ -1,5 +1,5 @@
 // Co-located scheduled execution. Wakes carry no plan, destinations or evidence.
-import {check,view,same,digest,pair,domain} from './native_inventory.mjs';
+import {check,view,same,digest,pair,domain,ordinary} from './native_inventory.mjs';
 import {derive} from './native_plan.mjs';
 import {routineOperation} from './routine_store.mjs';
 
@@ -52,7 +52,32 @@ export async function settledMirror(storage,s){
     row.actor===s.owner&&await digest(pair(row.sets))===last.plan.targets.desec);
   return row.sets;
 }
-export function scheduledReceiver({storage,read,cloud,controls,evidence,clock,delivery,transport}){
+// Ordinary records originate in Cloudflare. Only address membership
+// changes can open a transaction. Never infer them from managed DNS probes.
+async function ordinaryChange(s,issueSet,before,initial,saved,call){
+  const {control}=issueSet;
+  if(control['32'].mode!=='START')return false;
+  const cp=s.ordinaryCheckpoint;
+  check(cp&&Array.isArray(cp.records));
+  const records=Object.values(view(before)).filter(ordinary)
+    .sort((a,b)=>a.content<b.content?-1:a.content>b.content?1:0);
+  if(same(records.map(r=>r.content),cp.records)){
+    // Metadata drift requires review. It cannot open deSEC.
+    check(await digest({version:3,phase:'active',closed_at:null,records,retired:[]})===cp.digest);
+    return false;
+  }
+  const c={op:'reserve',kind:'ordinary-normal',issue:null,mode:null,epoch:s.epoch,control,
+    previousOrdinaryCheckpoint:cp.digest,plan:{journal:{detail:{}}}};
+  c.plan=await derive(s,c,{before,initial,saved:await saved(),issues:issueSet},null,true);
+  // The broker independently rebuilds and confirms the change at reserve.
+  const {epoch}=await call(c),source=c.plan.source;
+  const results=await Promise.allSettled(['recovery','desec'].map(stage=>
+    call({op:'dispatch',stage,epoch,source})));
+  check(results.every(r=>r.status==='fulfilled'&&r.value.status==='verified'));
+  return (await call({op:'complete',epoch,source})).epoch;
+}
+
+export function scheduledReceiver({storage,read,cloud,saved,controls,evidence,clock,delivery,transport}){
   // Persist only the attempted minute. A cold start, failed GET or stale
   // epoch must hold until the next minute, never replay the request.
   let sample;
@@ -73,7 +98,8 @@ export function scheduledReceiver({storage,read,cloud,controls,evidence,clock,de
     return sample.pending;
   }
   return async({kind,issueSet,call,permitted})=>{
-    const start=clock(),s=read(),{control}=issueSet;
+    const start=clock(),{control}=issueSet;
+    let s=read();
     const guard=()=>{
       const cur=read();
       check(permitted()&&!cur.active&&same(cur.applied,control)&&same(cur.observed,control)&&cur.owner==='actions');
@@ -81,11 +107,22 @@ export function scheduledReceiver({storage,read,cloud,controls,evidence,clock,de
     guard();
     if(kind==='routine')endpoints(delivery);
     else check(kind==='bunny'&&control['25'].mode==='START');
-    const initial=await settledMirror(storage,s);
+    let initial=await settledMirror(storage,s);
     const minute=Math.floor(clock()/60000);
     guard();check(read().epoch===s.epoch);
     const before=structuredClone(await inventory(minute,s,control));
     guard();check(read().epoch===s.epoch&&Math.floor(clock()/60000)===minute);
+    if(kind==='routine'){
+      const next=await ordinaryChange(s,issueSet,before,initial,saved,call);
+      if(next!==false){
+        // Ordinary sync never modifies Cloudflare. Continue with the same
+        // inventory but only the new, verified mirror and ownership state.
+        guard();s=read();
+        check(Number.isSafeInteger(next)&&s.epoch===next&&s.last?.kind==='ordinary-normal');
+        initial=await settledMirror(storage,s);
+        guard();check(read().epoch===next&&Math.floor(clock()/60000)===minute);
+      }
+    }
     const input={kind:'routine',scope:kind,control,epoch:s.epoch,before,initial};
     const proof=await evidence(structuredClone(input));
     const detail={scope:kind,routineCheckpoint:proof.checkpoint};

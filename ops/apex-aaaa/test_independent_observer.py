@@ -106,6 +106,17 @@ assert.deepEqual(result.desired,JSON.parse(reply.body).result.desired);
         with self.assertRaises(dns.ControllerError):
             obs.observe(self.q,settled_pair={**settled,'A':None},**self.opts)
         self.opts['settled_pair']=settled
+        self.p.providers.source=Mock(side_effect=AssertionError('duplicate apex read'))
+        self.p.source_ready=Mock(return_value=True)
+        with self.assertRaises(dns.ControllerError):
+            obs.observe(self.q,**self.opts)
+        with self.assertRaises(dns.ControllerError):
+            obs.observe(self.q,apex_sample={},**self.opts)
+        swapped=deepcopy(self.before)
+        swapped.pop(next(iter(swapped)))
+        with self.assertRaises(dns.ControllerError):
+            obs.observe(self.q,apex_sample=swapped,**self.opts)
+        self.opts['apex_sample']=json.loads(json.dumps(self.before))
         with patch.object(bunny_watch,'observe',return_value=({},[],self.f.t.bunny)), \
              patch.object(dual_controller,'observe_managed_source',return_value=('sync',self.f.t.desired['AAAA'],'DUAL_SYNC')), \
              patch('managed_discovery.enabled',return_value=False):
@@ -115,3 +126,49 @@ assert.deepEqual(result.desired,JSON.parse(reply.body).result.desired);
         self.f.t.read_pair.assert_not_called()
         self.p.minimum_ttl.assert_not_called()
         self.assertEqual(self.f.fixture.wire.calls,[])
+
+        self.p.providers.source.assert_not_called()
+        self.p.source_ready.assert_called_once_with()
+        obj=dict(q=self.q,reply=out,pin=self.key.public_key().public_bytes_raw().hex(),
+                 cp=self.cp,control=self.control,initial=self.pair,before=self.before)
+        p=subprocess.run(['node','--input-type=module','-e',"""
+import {refresh} from './signed_observer.mjs';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+const {q,pin,reply,cp,control,initial,before}=JSON.parse(fs.readFileSync(0,'utf8'));
+const data=new Map([['routine-checkpoint-v1',cp],['globalping-budget-v1',{lastNow:1,minutes:{}}],
+ ['apex-v1',{epoch:1,owner:'actions',active:null,observed:control,applied:control}]]);
+const store={kv:{get:k=>data.get(k),put:(k,v)=>data.set(k,v)},transactionSync:f=>f()};
+crypto.getRandomValues=a=>a.fill(0x33);
+const input={control,initial,before,kind:'routine',scope:'routine',epoch:1};
+const result=await refresh(store,input,{pin,exchange:(challenge,reserve,pair,sample)=>{
+  assert.deepEqual(challenge,q);
+  assert.deepEqual(sample,before);
+  assert.deepEqual(pair,initial);
+  reserve(1);
+  return reply;
+}},()=>100);
+assert.deepEqual(result,JSON.parse(reply.body).result.routine);
+"""],cwd=Path(__file__).parent/'apex-coordinator',input=json.dumps(obj),capture_output=True,text=True,timeout=10)
+        self.assertEqual(p.returncode,0,p.stderr)
+
+    def test_changed_managed_target_requires_independent_source_confirmation(self):
+        self.q['scope']='routine'
+        self.f.cp['payload']=deepcopy(self.cp['payload'])
+        self.opts.update(apex_sample=deepcopy(self.before),settled_pair=deepcopy(self.pair))
+        self.f.t.desired['A']=('104.21.65.88',)
+        self.probes.run.side_effect=lambda task,*a,**kw: {'verified':True} if task=='publication' else self.f.t.desired
+        self.p.providers.source=Mock(return_value={})
+        self.f.t.read_pair.reset_mock()
+        self.f.t.read_pair.side_effect=AssertionError('unexpected deSEC GET')
+        with patch.object(bunny_watch,'observe',return_value=({},[],self.f.t.bunny)), \
+             patch.object(dual_controller,'observe_managed_source',return_value=('sync',self.f.t.desired['AAAA'],'DUAL_SYNC')), \
+             patch('managed_discovery.enabled',return_value=False):
+            with self.assertRaisesRegex(dns.ControllerError,'Source inventory changed'):
+                obs.observe(self.q,**self.opts)
+            self.p.providers.source.assert_called_once_with()
+            self.p.providers.source.return_value=self.before
+            reply=obs.observe(self.q,**self.opts)
+            change=json.loads(reply['body'])['result']['routine']
+            self.assertIn('104.21.65.88',change['mirror'])
+        self.f.t.read_pair.assert_not_called()

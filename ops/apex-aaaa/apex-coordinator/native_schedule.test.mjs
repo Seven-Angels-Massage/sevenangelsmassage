@@ -131,6 +131,7 @@ test('an hour of 1-minute and 5-minute idle wakes never consults a live mirror',
   const sets={A:{ttl:900,touched:'test',records:['75.2.60.5']},AAAA:null};
   const source=await digest(view(before));
   s.epoch=3;
+  s.ordinaryCheckpoint={records:[],digest:await digest({version:3,phase:'active',closed_at:null,records:[],retired:[]})};
   s.last={actor:s.owner,epoch:2,outcome:'verified',stages:{desec:'verified'},
     plan:{targets:{desec:await digest(pair(sets))}}};
   map.set('native-mirror-v1',{actor:s.owner,epoch:2,sets});
@@ -183,4 +184,34 @@ test('an hour of 1-minute and 5-minute idle wakes never consults a live mirror',
   await assert.rejects(tick('routine'));
   assert.equal(cf,62);
   assert.deepEqual({reads,proposals,heartbeats},{reads:0,proposals:0,heartbeats:60});
+});
+
+
+test('ordinary STOP, pending control and metadata drift never open a recovery or DNS transaction',async()=>{
+  const {scheduledReceiver}=await import('./native_schedule.mjs');
+  const {domain}=await import('./native_inventory.mjs');
+  for(const mode of ['STOP','pending','metadata']){
+    const {storage,map,input}=sample(),s=map.get('apex-v1');
+    const sets={A:{ttl:900,touched:'test',records:['75.2.60.5']},AAAA:null};
+    const row={name:domain,content:'8.8.8.8',ttl:900,proxied:false,type:'A'};
+    const before={'8.8.8.8':['1'.repeat(32),{...row,comment:'edited'}],
+      '75.2.60.5':['0'.repeat(32),{...row,content:'75.2.60.5'}]};
+    s.epoch=3;
+    s.ordinaryCheckpoint={records:mode==='metadata'?[row.content]:[],
+      digest:await digest({version:3,phase:'active',closed_at:null,records:[row],retired:[]})};
+    s.last={actor:s.owner,epoch:2,outcome:'verified',stages:{desec:'verified'},
+      plan:{targets:{desec:await digest(pair(sets))}}};
+    map.set('native-mirror-v1',{actor:s.owner,epoch:2,sets});
+    if(mode==='STOP')input.control['32'].mode='STOP';
+    if(mode==='pending')s.applied={...input.control,'32':{mode:'STOP'}};
+    let recovery=0,commands=0,managed=0;
+    const receive=scheduledReceiver({storage,read:()=>s,clock:()=>1,delivery,
+      cloud:async()=>before,saved:async()=>{recovery++;throw Error('unexpected read');},
+      evidence:async()=>{managed++;throw Error('stop at managed boundary');}});
+    await assert.rejects(receive({kind:'routine',issueSet:{control:input.control},permitted:()=>true,
+      call:async()=>{commands++;throw Error('unexpected transaction');}}));
+    assert.equal(recovery,0);
+    assert.equal(commands,0);
+    assert.equal(managed,mode==='STOP'?1:0);
+  }
 });

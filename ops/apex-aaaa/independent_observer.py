@@ -1,7 +1,8 @@
 """Read-only observer for a private, broker-generated challenge.
 
 No listener, writer credentials, automatic activation or controller plan.
-The enrolled observer must independently read provider snapshots and issues.
+Scheduled observations use broker samples bound to the private challenge.
+Issue controls and candidate eligibility are checked independently.
 Use a separate signer. Never expose the key to the controller or probe child.
 """
 from copy import copy, deepcopy
@@ -14,6 +15,7 @@ import time
 import apex_switch
 import controller as dns
 import bunny_broker
+import ordinary_apex
 import warm_admission
 import warm_checkpoint
 from warm_provider_adapters import digest, live_view, require
@@ -51,7 +53,7 @@ def _changes(prepared, before, initial, control, request):
     return dict(add=add, retire=retire, mirror=sorted(set(mirror)), checkpoint=checkpoint)
 
 
-def observe(challenge, *, planner, probes, checkpoint, reserve, signer, settled_pair=None, now=lambda:int(time.time()*1000)):
+def observe(challenge, *, planner, probes, checkpoint, reserve, signer, settled_pair=None, apex_sample=None, now=lambda:int(time.time()*1000)):
     """Use the existing independent ManagedPlanner and cancellable Supervisor.
 
     The planner factory must wire the same pre-spend reservation callback into
@@ -83,8 +85,21 @@ def observe(challenge, *, planner, probes, checkpoint, reserve, signer, settled_
             records = validate(raw['records'])
             require(sorted(records)==raw['records'], 'Unnormalized settled mirror')
             cached[k] = dns.Snapshot(records,raw['ttl'],raw['touched'])
+        # Only the private broker may supply a sample. Do not fall back to
+        # provider requests for a missing, incomplete or substituted inventory.
+        require(isinstance(apex_sample,dict) and 0<len(apex_sample)<=500
+                and digest(apex_sample)==q['source'], 'Wrong apex sample binding')
+        rows = []
+        for ip, entry in apex_sample.items():
+            require(isinstance(entry,(tuple,list)) and len(entry)==2 and
+                    isinstance(entry[1],dict) and entry[1].get('content')==ip,
+                    'Malformed apex sample')
+            rows.append({**entry[1], 'id':entry[0]})
+        sample = ordinary_apex.inventory_rows(rows)
+        require(digest(sample)==q['source'], 'Noncanonical apex sample')
+        independent_source = planner.providers.source
         planner = copy(planner)
-        planner.providers = SimpleNamespace(source=planner.providers.source,
+        planner.providers = SimpleNamespace(source=lambda:deepcopy(sample),
             bulk=SimpleNamespace(snapshot_pair=lambda:deepcopy(cached)))
         # Simulation only. Actual provider policy still applies at execution.
         planner.minimum_ttl = lambda: cached["A"].ttl
@@ -105,7 +120,12 @@ def observe(challenge, *, planner, probes, checkpoint, reserve, signer, settled_
     payload = warm_checkpoint.validated(cp['payload'])
     needs_www = scope=='4' or scope=='routine' and control['4']['mode']=='START'
     if needs_www:
-        require(planner.source_ready() is True, 'Source configuration held')
+        check_source = planner.source_ready
+        ready = check_source()
+        require(ready is True, 'Source configuration held')
+        if scope=='routine':
+            # One separate www eligibility result for both address families.
+            planner.source_ready = lambda: ready
     evidence = {'sourceReady':True,'verified':{},'retirementVerified':{}}
     candidates = {}
     if scope in ('4','25'):
@@ -167,8 +187,11 @@ def observe(challenge, *, planner, probes, checkpoint, reserve, signer, settled_
             require(probes.run('publication',{'expected':expected,'rrtype':k},
                                control=control)['verified'] is True, 'Retirement publication held')
     evidence['publicationVerified']=True
-    if needs_www:
-        require(planner.source_ready() is True, 'Source changed')
+    changing = scope in ('4','25') or proposal.plan is not None
+    if changing and scope in ('routine','bunny'):
+        require(digest(independent_source())==q['source'], 'Source inventory changed')
+    if needs_www and changing:
+        require(check_source() is True, 'Source changed')
     fresh()
     raw=json.dumps({'challenge':q,'result':evidence},sort_keys=True,separators=(',',':'),
                    ensure_ascii=True,allow_nan=False).encode()
