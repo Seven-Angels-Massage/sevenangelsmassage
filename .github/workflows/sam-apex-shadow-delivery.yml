@@ -1,0 +1,62 @@
+name: Temporary isolated apex delivery
+on:
+  pull_request:
+    types: [synchronize]
+permissions: {}
+jobs:
+  delivery:
+    if: github.event.pull_request.number == 45 && github.event.pull_request.draft && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'dns/northflank-warm-preflight' && github.run_attempt <= 3
+    runs-on: ubuntu-24.04
+    timeout-minutes: 4
+    permissions:
+      id-token: write
+    steps:
+      - name: Verify six synthetic operations and reject invalid deliveries
+        env:
+          EXPECT_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          python3 -m venv "$RUNNER_TEMP/isolated-client"
+          "$RUNNER_TEMP/isolated-client/bin/python" -m pip install --disable-pip-version-check --only-binary=:all: requests==2.34.2
+          "$RUNNER_TEMP/isolated-client/bin/python" -I - <<'PY'
+          import hashlib,hmac,json,os,secrets,sys,time,requests
+          actor='actions'
+          key=secrets.token_hex(32) if actor=='actions' else os.environ.pop('SAM_TMP_QUAL')
+          fp=hashlib.sha256(key.encode()).hexdigest()
+          run='qmxo0ivdw'
+          path='/v1/apex-private-broker'
+          url='https://sam-apex-private-qualification.sevenangelsmassage.workers.dev'+path+'/'+run
+          s=requests.Session()
+          s.trust_env=False
+          def send(raw,headers,code):
+              t=time.monotonic()
+              r=s.post(url,data=raw,headers=headers,timeout=(5,20),allow_redirects=False)
+              print(actor,r.status_code,round(time.monotonic()-t,3),r.headers.get('x-sam-qualification')==run,flush=True)
+              assert r.status_code==code and r.headers.get('x-sam-qualification')==run
+              return r.json()
+          def digest(raw):return hashlib.sha256(raw).hexdigest()
+          def enc(x):return json.dumps(x,separators=(',',':'))
+          control={str(n):dict(mode='START',revision='2026-01-01T00:00:00Z') for n in (4,25,32)}
+          send(b'{}',{},401)
+          for i,n in enumerate(('32','32','4','4','25','25')):
+              mode='START' if i%2 else 'STOP'
+              control[n]=dict(mode=mode,revision='2026-01-01T00:00:0%dZ'%(i+1))
+              body=enc(dict(op='observe',control=control))
+              stamp=str(int(time.time()*1000))
+              nonce=secrets.token_hex(16)
+              signed='\n'.join(['sam-apex-writer-v1','POST',path,actor,stamp,nonce,digest(body.encode())])
+              sig=hmac.new(bytes.fromhex(key),signed.encode(),hashlib.sha256).hexdigest()
+              raw=enc(dict(i=i,outer=dict(actor=actor,stamp=stamp,nonce=nonce,body=body,signature=sig))).encode()
+              headers={'X-Test-Key':key,'Content-Type':'application/json','Accept-Encoding':'identity'}
+              if i==0:
+                  send(raw.replace(nonce.encode(),('a'*32).encode()),headers,403)
+                  if actor=='actions':
+                      env=os.environ
+                      aud='sam-'+run+'-'+env['EXPECT_HEAD']+'-'+fp+'-'+digest(raw)
+                      token=s.get(env['ACTIONS_ID_TOKEN_REQUEST_URL'],params={'audience':aud},headers={'Authorization':'Bearer '+env['ACTIONS_ID_TOKEN_REQUEST_TOKEN']},timeout=10,allow_redirects=False).json()['value']
+                      headers['Authorization']='Bearer '+token
+              item=send(raw,headers,200)
+              assert item==dict(owner=actor,i=i,issue=n,mode=mode,epoch=2+2*i,stages=3 if n=='32' else 2,records=7 if i%2 else 5,verified=True)
+              print(n,mode,'verified',flush=True)
+              if i==1:send(raw,headers,409)
+          print('SIX VERIFIED',actor)
+          PY
