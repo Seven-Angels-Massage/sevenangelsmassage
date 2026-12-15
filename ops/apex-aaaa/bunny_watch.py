@@ -41,6 +41,7 @@ FAMILIES = {"A": 4, "AAAA": 6}
 SURVEY_INTERVAL = timedelta(minutes=10)
 VERIFICATION_MAX_AGE = timedelta(minutes=5)
 PROBE_HOURLY_LIMIT = 250
+ROUTINE_LIMIT = PROBE_HOURLY_LIMIT - 30
 ROUTINE_POLL_SECONDS = 2.0
 START_POLL_SECONDS = 0.7  # Above the provider’s documented 500 ms minimum.
 
@@ -302,7 +303,8 @@ def validate(state):
 
 
 class ProbeBudget:
-    def __init__(self, minutes, now, *, reserve_probe=None):
+    def __init__(self, minutes, now, *, reserve_probe=None, switching=False):
+        self.limit = PROBE_HOURLY_LIMIT if switching else ROUTINE_LIMIT
         minute = int(now.timestamp() // 60)
         self.minute = str(minute)
         self.minutes = {key: count for key, count in minutes.items() if minute - 60 <= int(key) <= minute}
@@ -312,7 +314,7 @@ class ProbeBudget:
 
     def reserve(self, count):
         with self.lock:
-            if self.used + count > PROBE_HOURLY_LIMIT:
+            if type(count) is not int or count < 1 or self.used + count > self.limit:
                 return False
             self.used += count
             self.minutes[self.minute] = self.minutes.get(self.minute, 0) + count
@@ -342,7 +344,7 @@ def start_dns_candidates(replies):
 
 def start_candidates(state, now, *, reserve_probe=None):
     """Check explicit START in parallel, without running the periodic survey."""
-    budget = ProbeBudget(state["probe_minutes"], now, reserve_probe=reserve_probe)
+    budget = ProbeBudget(state["probe_minutes"], now, reserve_probe=reserve_probe, switching=True)
 
     started = time.monotonic()
 

@@ -10,7 +10,7 @@ import {writerAllowed,claimDispatch,finishDispatch} from './broker_dispatch.mjs'
 import {verifyHandoff,applyHandoff,snapshot} from './operator_handoff.mjs';
 
 const keys=['APEX_ADMISSION_ACTIONS_KEY','APEX_ADMISSION_NORTHFLANK_KEY',
-  'APEX_OPERATOR_APPROVAL_KEY','APEX_OPERATOR_VERIFIER_KEY','SHADOW_BROKER_KEY'];
+  'APEX_OPERATOR_APPROVAL_PUBLIC_KEY','APEX_OPERATOR_VERIFIER_PUBLIC_KEY','SHADOW_BROKER_KEY'];
 const env=Object.fromEntries(keys.map(k=>[k,process.env[k]]));
 const hex=x=>typeof x==='string'&&/^[0-9a-f]{64}$/.test(x);
 const exact=(x,k)=>x!==null&&typeof x==='object'&&!Array.isArray(x)&&

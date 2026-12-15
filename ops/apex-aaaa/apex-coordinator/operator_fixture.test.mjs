@@ -1,3 +1,5 @@
+import {temporaryOperators} from './operator_test_keys.mjs';
+const operators=await temporaryOperators();
 // Local Worker wrapper rehearsal with explicit mock runtime and durable map.
 // This does not claim a Cloudflare deployment or real provider mutation.
 import {test} from 'node:test';
@@ -12,11 +14,11 @@ const hooks=registerHooks({resolve(specifier,context,next){
 const {default:worker,ApexCoordinator}=await import('./operator_fixture.mjs');
 hooks.deregister();
 const {canonical,PATH}=await import('./writer_admission.mjs');
-const {signedBytes}=await import('./operator_handoff.mjs');
+const alternate=await temporaryOperators();
 const H=x=>x.repeat(64),sha=x=>createHash('sha256').update(x).digest('hex');
 const mac=(key,raw)=>createHmac('sha256',Buffer.from(key,'hex')).update(raw).digest('hex');
 const env={SHADOW_TEST_EXPIRES_MS:String(Date.now()+120000),SHADOW_SIGNED_ADMIN_KEY:H('e'),
-  APEX_OPERATOR_APPROVAL_KEY:H('a'),APEX_OPERATOR_VERIFIER_KEY:H('b'),
+  ...operators.pins,
   APEX_ADMISSION_ACTIONS_KEY:H('c'),APEX_ADMISSION_NORTHFLANK_KEY:H('d')};
 function fixture(){
   let data=new Map(),instance,seq=0;
@@ -39,11 +41,8 @@ function fixture(){
     return call(PATH,{body,headers:{'Content-Type':'application/json','X-SAM-Actor':role,'X-SAM-Stamp':stamp,'X-SAM-Nonce':nonce,
       'X-SAM-Signature':mac(key,canonical(role,stamp,nonce,sha(body)))}},expected);
   }
-  function sign(b,key=env.APEX_OPERATOR_APPROVAL_KEY){
-    const body=JSON.stringify(b),digest=sha(body);
-    return {body,approval:mac(key,signedBytes('approval',digest)),verification:mac(env.APEX_OPERATOR_VERIFIER_KEY,signedBytes('verification',digest))};
-  }
-  const handoff=(e,expected=200)=>call('/v1/operator-fixture-handoff',{body:JSON.stringify(e),headers:{...auth,'Content-Type':'application/json'}},expected);
+  const sign=(b,other=false)=>(other?alternate:operators).sign(JSON.stringify(b));
+  const handoff=async(e,expected=200)=>call('/v1/operator-fixture-handoff',{body:JSON.stringify(await e),headers:{...auth,'Content-Type':'application/json'}},expected);
   return {admin,writer,sign,handoff,runtime};
 }
 test('full isolated Worker wrapper, dual signatures, sink fence, restart and handoff',async()=>{
@@ -68,7 +67,7 @@ test('full isolated Worker wrapper, dual signatures, sink fence, restart and han
   const old=await admin('status');await admin('restart',503);
   const fresh=await admin('status');assert.notEqual(old.instance,fresh.instance);assert.deepEqual(old.fake,fresh.fake);
   await handoff(sign(await read()),409);await admin('settle');
-  const recovered=await read();await handoff(sign(recovered,env.APEX_ADMISSION_ACTIONS_KEY),409);
+  const recovered=await read();await handoff(sign(recovered,true),409);
   await handoff(sign(recovered),409);
   assert.equal((await admin('status')).state.active.stages.desec,'in-flight');
 });

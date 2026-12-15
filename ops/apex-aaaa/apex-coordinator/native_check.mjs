@@ -1,11 +1,12 @@
+import {temporaryOperators} from './operator_test_keys.mjs';
 import {DatabaseSync} from 'node:sqlite';
 import {exercise} from './native_fixture.mjs';
-import {createHmac,randomBytes} from 'node:crypto';
+import {randomBytes} from 'node:crypto';
 import {transferCustody} from './private_custody.mjs';
 import {settledMirror} from './native_schedule.mjs';
 import {enrollActions} from './first_enrollment.mjs';
 import {prepareBaseline} from './initial_baseline.mjs';
-import {sha256,snapshot,signedBytes} from './operator_handoff.mjs';
+import {sha256,snapshot} from './operator_handoff.mjs';
 import assert from 'node:assert/strict';
 
 // Exercise the actual one-shot installer before the Python-generated
@@ -13,8 +14,9 @@ import assert from 'node:assert/strict';
 async function install(storage,admission,grants,input){
   const random=()=>randomBytes(32).toString('hex'),objectId=random(),stamp=Date.now();
   const id={equals:x=>x===objectId,toString:()=>objectId};
+  const {pins,sign}=await temporaryOperators();
   const env={...admission,APEX_PRIVATE_BROKER:{idFromName:()=>objectId},
-    APEX_OPERATOR_APPROVAL_KEY:random(),APEX_OPERATOR_VERIFIER_KEY:random()};
+    ...pins};
   const map=f=>Object.fromEntries(Object.keys(grants).map(k=>[k,f(k)]));
   const {manifest:m}=await prepareBaseline(input);
   const scope='apex-a-aaaa-only',evidence=()=>({at:stamp,receipt:random()});
@@ -28,14 +30,13 @@ async function install(storage,admission,grants,input){
       newGrantScoped:true,evidence:evidence()})),
     settlement:map(k=>({stage:'not-in-plan',terminal:true,pending:0,disposition:'settled',
       baseline:m.baselines[k],readback:m.baselines[k],evidence:evidence()}))});
-  async function sign(body){
-    const d=await sha256(body);
-    const mac=(key,role)=>createHmac('sha256',Buffer.from(key,'hex')).update(signedBytes(role,d)).digest('hex');
-    return {body,approval:mac(env.APEX_OPERATOR_APPROVAL_KEY,'approval'),
-    verification:mac(env.APEX_OPERATOR_VERIFIER_KEY,'verification')};
-  }
   const envelope=await sign(body);
-  assert.equal(await enrollActions({id,storage},env,manifest,envelope,Date.now,input),true);
+  const enroll=e=>enrollActions({id,storage},env,manifest,e,Date.now,input);
+  assert.equal(await enroll({...envelope,approval:envelope.verification}),false);
+  assert.equal(await enroll({...envelope,verification:envelope.approval}),false);
+  assert.equal(await enroll({...envelope,approval:random(),verification:random()}),false);
+  assert.equal(await enroll(envelope),true);
+  assert.equal(await enroll(envelope),false);
   assert.deepEqual(Object.values(storage.kv.get('globalping-budget-v1').minutes),[130]);
   // Retain the same database after all six switches, Bunny reconciliation,
   // an ordinary address change, notification delivery and an idle check.

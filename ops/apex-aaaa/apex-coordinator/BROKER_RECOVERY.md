@@ -171,7 +171,18 @@ No switch is inferred.
 
 ## Initial Globalping budget
 
-The project ceiling remains 250 units across both controllers. A cold
+The project ceiling remains 250 units across both controllers. Routine
+reservations may bring the rolling total to 220. Only a pending Bunny
+START may draw on the final 30 units. START may also use unused routine
+capacity. All debits, including previous switches and imported history,
+count against both thresholds. A switch does not refill the reserve.
+A request crossing its threshold is declined in full before dispatch.
+Ordinary operations and STOP never need this reserve. The Python budget
+also applies these limits locally. Only the shared durable ledger can
+enforce them across processes and transfers. The deployed legacy workflow
+does not gain that guarantee from changes in this draft.
+
+A cold
 installation with unknown spend holds new reservations through minute
 bucket 63 inclusive. Bucket 64 permits the first new debit if capacity
 remains. Allow 63–64 minutes in this case. This affects Bunny START and
@@ -369,10 +380,23 @@ bytes through RPC, status, logs, workflow outputs or recovery artifacts.
   having signing authority. Never use a controller-controlled process as
   its own independent verifier. A non-extractable runtime handle alone
   cannot isolate a key from code with access to its original secret.
-- The current operator rehearsal verifies two HMACs. A verifier holding
-  both symmetric secrets can create both approvals. Before production,
-  use public-key verification for separately held operator and verifier
-  keys. Keep those keys independent of emergency tickets and the App.
+- Enrollment, freeze, recovery and activation require two Ed25519 signatures.
+  Configure APEX_OPERATOR_APPROVAL_PUBLIC_KEY and APEX_OPERATOR_VERIFIER_PUBLIC_KEY
+  with distinct, independently verified raw public pins (64 lowercase hex
+  characters each). Never copy old symmetric bindings or private seeds into
+  those slots. The old operator HMAC format is rejected.
+- Use operator_signer.mjs in each independent signing context with its own
+  non-extractable key and reviewed public pin. Each signer independently
+  checks the evidence and exact serialized body. Sign the UTF-8 string
+  `sam-apex-operator-ed25519-v2`, LF, role (`approval` or `verification`),
+  LF and lowercase SHA-256 hex of the original UTF-8 body, no final newline.
+  Preserve body bytes through assembly. Each signature is 128 lowercase
+  hex characters. Keep both keys separate from admission, observer, audit,
+  emergency tickets and App keys. Test helpers combine disposable roles
+  only for simulation. They do not establish production key isolation.
+- The optional remote network fixture expects separate disposable test_signers
+  (approval and verification seeds in hex) in its local input only. Only
+  public operator pins go into the fixture coordinator configuration.
 - Pin public keys and their roles through a reviewed deployment. Verify
   the private issuer can sign a test challenge and the other roles reject
   it. Controllers cannot select pins, signing algorithms or destinations.

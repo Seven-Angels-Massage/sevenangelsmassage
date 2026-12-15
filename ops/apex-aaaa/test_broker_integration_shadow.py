@@ -1,5 +1,6 @@
 """Persistent fake provider operations only: no DNS credentials/network."""
 import base64
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict
 import hashlib
@@ -109,6 +110,9 @@ class Integration(unittest.TestCase):
         self.tmp=TemporaryDirectory();self.addCleanup(self.tmp.cleanup)
         self.sink=Sink(Path(self.tmp.name)/"providers.db")
         self.keys={k:secrets.token_hex(32) for k in integration.KEYS}
+        self.signers={role:Ed25519PrivateKey.generate() for role in ("approval","verification")}
+        for role,name in (("approval","APPROVAL"),("verification","VERIFIER")):
+            self.keys[f"APEX_OPERATOR_{name}_PUBLIC_KEY"]=self.signers[role].public_key().public_bytes_raw().hex()
         self.co=integration.Coordinator(Path(self.tmp.name)/"coordinator.db",self.keys)
         self.broker=integration.Broker(self.co,self.sink,self.sink.controls,
               lambda n:fixtures.SwitchTests.cf if n==4 else fixtures.SwitchTests.bunny)
@@ -242,8 +246,8 @@ class Integration(unittest.TestCase):
            "control":self.sink.controls() if op=="activate" else None,
            "ordinaryCheckpoint":checkpoint(self.sink.recovery()[0]) if op=="activate" else None}
         body=integration.raw(b);h=hashlib.sha256(body.encode()).hexdigest()
-        env={"body":body,**{r:integration.mac(self.keys["APEX_OPERATOR_"+key+"_KEY"],
-                    f"sam-apex-operator-handoff-v1\n{r}\n{h}") for r,key in (("approval","APPROVAL"),("verification","VERIFIER"))}}
+        env={"body":body,**{r:key.sign(f"sam-apex-operator-ed25519-v2\n{r}\n{h}".encode()).hex()
+                           for r,key in self.signers.items()}}
         return self.co.call("handoff",env)
 
     def test_delayed_provider_settlement_and_two_step_handoff(self):

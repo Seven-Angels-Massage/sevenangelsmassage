@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {createHmac} from 'node:crypto';
 import {authenticate,invoke,invokeResident,gateway} from './broker_network_core.mjs';
 const env={APEX_ADMISSION_ACTIONS_KEY:'a'.repeat(64),APEX_ADMISSION_NORTHFLANK_KEY:'b'.repeat(64),
- APEX_OPERATOR_APPROVAL_KEY:'c'.repeat(64),APEX_OPERATOR_VERIFIER_KEY:'d'.repeat(64),SHADOW_BROKER_KEY:'e'.repeat(64),
+ APEX_OPERATOR_APPROVAL_PUBLIC_KEY:'c'.repeat(64),APEX_OPERATOR_VERIFIER_PUBLIC_KEY:'d'.repeat(64),SHADOW_BROKER_KEY:'e'.repeat(64),
  SHADOW_RUN:'1'.repeat(32),SHADOW_EXPIRES:String(Date.now()+600000)};
 const cryptoNonce=()=>crypto.randomUUID().replaceAll('-','');
 function sign(op,data,overrides={},key=env.SHADOW_BROKER_KEY){

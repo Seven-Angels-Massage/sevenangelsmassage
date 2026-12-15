@@ -15,7 +15,7 @@ const storage={
   transactionSync(fn){db.exec('BEGIN IMMEDIATE');try{const v=fn();db.exec('COMMIT');return v;}catch(e){db.exec('ROLLBACK');throw e;}}
 };
 const env=Object.fromEntries(['APEX_ADMISSION_ACTIONS_KEY','APEX_ADMISSION_NORTHFLANK_KEY',
- 'APEX_OPERATOR_APPROVAL_KEY','APEX_OPERATOR_VERIFIER_KEY','SHADOW_BROKER_KEY','SHADOW_RUN','SHADOW_EXPIRES'].map(k=>[k,process.env[k]]));
+ 'APEX_OPERATOR_APPROVAL_PUBLIC_KEY','APEX_OPERATOR_VERIFIER_PUBLIC_KEY','SHADOW_BROKER_KEY','SHADOW_RUN','SHADOW_EXPIRES'].map(k=>[k,process.env[k]]));
 // The resident synthetic image may retain one private stdin/stdout process.
 // No HTTP listener, provider access or new grant; the same invoke() and SQL
 // transactions are used for each strictly serialized, bounded message.

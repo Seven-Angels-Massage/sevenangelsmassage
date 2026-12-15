@@ -1,3 +1,5 @@
+import {temporaryOperators} from './operator_test_keys.mjs';
+const operators=await temporaryOperators();
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
@@ -9,7 +11,7 @@ import {bindCustody,transferCustody} from './private_custody.mjs';
 import {initialState,transition} from './state.mjs';
 import {createPrivateBroker,privateCoordinatorClass} from './private_broker.mjs';
 import {canonical,BROKER_PATH,PRIVATE_PATH,PATH,privateGateway} from './writer_admission.mjs';
-import {snapshot,sha256,signedBytes} from './operator_handoff.mjs';
+import {snapshot,sha256} from './operator_handoff.mjs';
 
 const random=()=>randomBytes(32).toString('hex');
 const stages=['cloudflare','desec','recovery'];
@@ -48,7 +50,7 @@ function fixture(t,empty=false){
   if(!empty)kv.put('apex-auth-v1',ledger());
 
   const admission={APEX_ADMISSION_ACTIONS_KEY:random(),APEX_ADMISSION_NORTHFLANK_KEY:random()};
-  const env={...admission,APEX_OPERATOR_APPROVAL_KEY:random(),APEX_OPERATOR_VERIFIER_KEY:random()};
+  const env={...admission,...operators.pins};
   const calls=[],reads=[],fault={},values=map(random);
   const capabilities=map(()=>Symbol());
   function sink(stage,cap,target){
@@ -113,10 +115,7 @@ function fixture(t,empty=false){
       control:activate?control:null,ordinaryCheckpoint:activate?(m?.ordinaryCheckpoint??cp):null};
     edit(data);
     const body=JSON.stringify(data);
-    const digest=await sha256(body);
-    const mac=(key,role)=>createHmac('sha256',Buffer.from(key,'hex')).update(signedBytes(role,digest)).digest('hex');
-    const ok=await transferCustody(storage,{body,approval:mac(env.APEX_OPERATOR_APPROVAL_KEY,'approval'),
-      verification:mac(env.APEX_OPERATOR_VERIFIER_KEY,'verification')},env,()=>at,activate?sample:undefined);
+    const ok=await transferCustody(storage,await operators.sign(body),env,()=>at,activate?sample:undefined);
     if(ok&&activate){
       old=fresh;
       for(const s of stages)providers[s].grantId=fresh[s];
@@ -359,10 +358,7 @@ async function installation(t){
       settlement:map(k=>({stage:'not-in-plan',terminal:true,pending:0,disposition:'settled',
         baseline:f.values[k],readback:f.values[k],evidence:evidence()}))};
     edit(b);
-    const body=JSON.stringify(b),digest=await sha256(body);
-    const mac=(key,role)=>createHmac('sha256',Buffer.from(key,'hex')).update(signedBytes(role,digest)).digest('hex');
-    return {body,approval:mac(env.APEX_OPERATOR_APPROVAL_KEY,'approval'),
-      verification:mac(env.APEX_OPERATOR_VERIFIER_KEY,'verification')};
+    return operators.sign(JSON.stringify(b));
   }
   const install=(e,clock=()=>now,input=sample)=>enrollActions({id,storage:f.storage},env,manifest,e,clock,input);
   const transfer=(op,from,to,fresh,input=sample,edit)=>f.transfer(op,from,to,fresh,input,edit);
@@ -675,14 +671,14 @@ test('initial unknown probe spend holds through bucket 63, transfer cannot reset
   assert.equal(probe(64).reserved,true);
 });
 
-test('signed debit ages in original minute, restart cannot refund or spend 251',async t=>{
+test('signed debit ages in original minute, restart cannot refund or spend routine unit 221',async t=>{
   const f=await seededFixture(t);
-  f.manifest.probeHistory=history(246);
+  f.manifest.probeHistory=history(216);
   const sig=await f.signFirst();
   assert.equal(await f.install(sig),true);
   const probe=(count,at)=>f.storage.transactionSync(()=>routineOperation(f.kv,f.state(),
     {op:'probe-reserve',epoch:1,control,scope:'routine',count},'actions',at));
-  assert.equal(probe(4,now).used,250);
+  assert.equal(probe(4,now).used,220);
   f.reopen();
   assert.equal(await f.install(sig),false);
   assert.equal(probe(1,now).reserved,false);

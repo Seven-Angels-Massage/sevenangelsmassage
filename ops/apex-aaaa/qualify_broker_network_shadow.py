@@ -6,6 +6,7 @@ Python process. Each named test uses an isolated fixed object in one run.
 Keys are provided via stdin, never stored in source or printed.
 """
 import json
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 import os
 import re
 import resource
@@ -91,6 +92,13 @@ class RemoteTests(Integration):
         self.tmp=TemporaryDirectory();self.addCleanup(self.tmp.cleanup)
         self.sink=Sink(Path(self.tmp.name)/"providers.db")
         self.keys=self.config["keys"]
+        if CASES[self._testMethodName] in ("handoff","verified-handoff"):
+            # Test-only local signer seeds stay out of the coordinator environment.
+            self.signers={}
+            for role,name in (("approval","APPROVAL"),("verification","VERIFIER")):
+                key=Ed25519PrivateKey.from_private_bytes(bytes.fromhex(self.config["test_signers"][role]))
+                self.assertEqual(key.public_key().public_bytes_raw().hex(),self.keys[f"APEX_OPERATOR_{name}_PUBLIC_KEY"])
+                self.signers[role]=key
         self.co=RemoteCoordinator(self.config["endpoint"],self.config["run"],CASES[self._testMethodName],self.keys)
         self.broker=integration.Broker(self.co,self.sink,self.sink.controls,
             lambda n:fixtures.SwitchTests.cf if n==4 else fixtures.SwitchTests.bunny)

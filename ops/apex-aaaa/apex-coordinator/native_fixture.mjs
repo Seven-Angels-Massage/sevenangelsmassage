@@ -139,8 +139,11 @@ export async function exercise(storage,v,actor,fault='',latency=0,installer){
       ok(!(await request(r)).accepted&&sends===count,'stale managed evidence');
       await recordObservation(storage,{kind:'switch',issue:r.issue,mode:r.mode,
         epoch:r.epoch,control,before:rows,initial:sets},async(input,cp,reserve)=>{
-          if(r.issue==='25')reserve(1);
           const desired=v.desired[r.issue];
+          if(r.issue==='25'){
+            for(let i=0;i<6;i++)reserve(1);
+            for(const ip of Object.values(desired).flat())reserve(4);
+          }
           const verified=Object.fromEntries(Object.values(desired).flat().map(ip=>[ip,
             {issue:r.issue,dns:true,https:true,redirect:true,quarantined:false}]));
           return {sourceReady:true,publicationVerified:true,desired,verified};

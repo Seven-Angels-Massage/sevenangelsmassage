@@ -17,7 +17,7 @@ const OPS=['status','bootstrap','accept-late','revoke','old-attempt','current-at
 const exact=(x,keys)=>x!==null&&typeof x==='object'&&!Array.isArray(x)&&Object.keys(x).length===keys.length&&keys.every(k=>Object.hasOwn(x,k));
 function adminAuth(token,env){
   const key=env.SHADOW_SIGNED_ADMIN_KEY;
-  const all=[key,env.APEX_OPERATOR_APPROVAL_KEY,env.APEX_OPERATOR_VERIFIER_KEY,env.APEX_ADMISSION_ACTIONS_KEY,env.APEX_ADMISSION_NORTHFLANK_KEY];
+  const all=[key,env.APEX_OPERATOR_APPROVAL_PUBLIC_KEY,env.APEX_OPERATOR_VERIFIER_PUBLIC_KEY,env.APEX_ADMISSION_ACTIONS_KEY,env.APEX_ADMISSION_NORTHFLANK_KEY];
   if(all.some(x=>typeof x!=='string'||!/^[a-f0-9]{64}$/.test(x))||new Set(all).size!==5||typeof token!=='string'||!/^[a-f0-9]{64}$/.test(token))return false;
   let d=0;for(let i=0;i<64;i++)d|=token.charCodeAt(i)^key.charCodeAt(i);return d===0;
 }

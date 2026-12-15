@@ -7,7 +7,7 @@ import {verifyHandoff,applyHandoff,snapshot} from './operator_handoff.mjs';
 import {initializeReports,enqueueReport,operateReport,enqueueRoutine,readRoutine} from './report_store.mjs';
 import {operateNotification,recordCompletion} from './notification_store.mjs';
 import {routineOperation,routineIntent,completeRoutine,bunnyStartAdmitted} from './routine_store.mjs';
-const keys=['APEX_ADMISSION_ACTIONS_KEY','APEX_ADMISSION_NORTHFLANK_KEY','APEX_OPERATOR_APPROVAL_KEY','APEX_OPERATOR_VERIFIER_KEY','SHADOW_BROKER_KEY'];
+const keys=['APEX_ADMISSION_ACTIONS_KEY','APEX_ADMISSION_NORTHFLANK_KEY','APEX_OPERATOR_APPROVAL_PUBLIC_KEY','APEX_OPERATOR_VERIFIER_PUBLIC_KEY','SHADOW_BROKER_KEY'];
 const hex=x=>typeof x==='string'&&/^[0-9a-f]{64}$/.test(x);
 const exact=(x,k)=>x!==null&&typeof x==='object'&&!Array.isArray(x)&&Object.keys(x).length===k.length&&k.every(v=>Object.hasOwn(x,v));
 const denied={accepted:false};

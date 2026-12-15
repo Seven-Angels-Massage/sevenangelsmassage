@@ -1,10 +1,12 @@
+import {temporaryOperators} from './operator_test_keys.mjs';
+const operators=await temporaryOperators();
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {createHmac} from 'node:crypto';
+import {operatorSigner} from './operator_signer.mjs';
 import {initialState,transition} from './state.mjs';
-import {applyHandoff,verifyHandoff,snapshot,sha256,signedBytes} from './operator_handoff.mjs';
+import {applyHandoff,verifyHandoff,snapshot,sha256} from './operator_handoff.mjs';
 const h=x=>x.repeat(64);
-const env={APEX_OPERATOR_APPROVAL_KEY:h('a'),APEX_OPERATOR_VERIFIER_KEY:h('b'),APEX_ADMISSION_ACTIONS_KEY:h('c'),APEX_ADMISSION_NORTHFLANK_KEY:h('d')};
+const env={...operators.pins,APEX_ADMISSION_ACTIONS_KEY:h('c'),APEX_ADMISSION_NORTHFLANK_KEY:h('d')};
 const now=1797123200000;
 const blank=()=>({lastNow:0,entries:[]});
 const control=Object.fromEntries(['4','25','32'].map(k=>[k,{mode:'START',revision:'2000-01-01T00:00:00Z'}]));
@@ -23,20 +25,36 @@ async function body(s,op,{nonce='1'.repeat(32),from='actions',to='northflank'}={
     settlement:Object.fromEntries(sinks.map(k=>[k,{stage:s.active?.stages[k]??'not-in-plan',terminal:true,pending:0,disposition:'settled',baseline:s.active?.stages[k]==='verified'?s.active.plan.targets[k]:h('7'),readback:s.active?.stages[k]==='verified'?s.active.plan.targets[k]:h('7'),evidence:evidence()}])),
     control:op==='activate'?control:null,ordinaryCheckpoint:op==='activate'?cp:null};
 }
-async function sign(b,keys=env){
-  const raw=JSON.stringify(b),digest=await sha256(raw);
-  const mac=(key,role)=>createHmac('sha256',Buffer.from(key,'hex')).update(signedBytes(role,digest)).digest('hex');
-  return {body:raw,approval:mac(keys.APEX_OPERATOR_APPROVAL_KEY,'approval'),verification:mac(keys.APEX_OPERATOR_VERIFIER_KEY,'verification')};
-}
+const sign=b=>operators.sign(JSON.stringify(b));
+test('public pins cannot sign, each role covers its own domain and rotations invalidate approvals',async()=>{
+  const state=initial(),ok=await sign(await body(state,'freeze'));
+  const a=env.APEX_OPERATOR_APPROVAL_PUBLIC_KEY,v=env.APEX_OPERATOR_VERIFIER_PUBLIC_KEY;
+  const rotated=(await temporaryOperators()).pins;
+  for(const pins of [{APEX_OPERATOR_APPROVAL_PUBLIC_KEY:rotated.APEX_OPERATOR_APPROVAL_PUBLIC_KEY},
+    {APEX_OPERATOR_VERIFIER_PUBLIC_KEY:rotated.APEX_OPERATOR_VERIFIER_PUBLIC_KEY},
+    {APEX_OPERATOR_APPROVAL_PUBLIC_KEY:v,APEX_OPERATOR_VERIFIER_PUBLIC_KEY:a},
+    {APEX_ADMISSION_ACTIONS_KEY:a},{APEX_OPERATOR_APPROVAL_PUBLIC_KEY:undefined}]){
+    assert.equal(await verifyHandoff(ok,{...env,...pins},state,now),null);
+  }
+  const pair=await crypto.subtle.generateKey('Ed25519',false,['sign','verify']);
+  await assert.rejects(operatorSigner('approval',pair.publicKey,a));
+  await assert.rejects(operatorSigner('admin',pair.privateKey,a));
+  await assert.rejects((await operatorSigner('approval',pair.privateKey,a))(ok.body));
+  const pin=Buffer.from(await crypto.subtle.exportKey('raw',pair.publicKey)).toString('hex');
+  const wrong=await operatorSigner('verification',pair.privateKey,pin);
+  assert.equal(await verifyHandoff({...ok,approval:await wrong(ok.body)},
+    {...env,APEX_OPERATOR_APPROVAL_PUBLIC_KEY:pin},state,now),null);
+});
 async function apply(s,b,l=blank(),t=now){return applyHandoff(s,l,await verifyHandoff(await sign(b),env,s,t),t);}
 test('two independent signatures, fixed scope, exact snapshot, and freshness',async()=>{
   const s=initial(),b=await body(s,'freeze'),ok=await sign(b);
   assert.ok(await verifyHandoff(ok,env,s,now));
   for(const e of [{...ok,body:ok.body+' '},{...ok,approval:h('0')},{...ok,verification:h('0')},
-    await sign(b,{...env,APEX_OPERATOR_APPROVAL_KEY:env.APEX_ADMISSION_ACTIONS_KEY})]){
+    {...ok,approval:ok.verification}, {...ok,approval:ok.verification,verification:ok.approval},
+    await (await temporaryOperators()).sign(ok.body)]){
     assert.equal(await verifyHandoff(e,env,s,now),null);
   }
-  assert.equal(await verifyHandoff(ok,{...env,APEX_OPERATOR_VERIFIER_KEY:env.APEX_OPERATOR_APPROVAL_KEY},s,now),null);
+  assert.equal(await verifyHandoff(ok,{...env,APEX_OPERATOR_VERIFIER_PUBLIC_KEY:env.APEX_OPERATOR_APPROVAL_PUBLIC_KEY},s,now),null);
   assert.equal(await verifyHandoff(ok,env,reserve(),now),null);
   assert.equal(await verifyHandoff(ok,env,s,now+30001),null);
   assert.equal(await verifyHandoff(await sign({...b,scope:'www'}),env,s,now),null);

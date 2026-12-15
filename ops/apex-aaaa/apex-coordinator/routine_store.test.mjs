@@ -32,14 +32,14 @@ function fixture(ctx){
   const reserve=(count,scope='routine',actor=get().owner)=>request({op:'probe-reserve',...context(),scope,count},actor);
   return {storage,request,get,operator,context,seed,cp,advance,reserve,reopen};
 }
-test('conservative bootstrap, 250 shared reservations, restart and ownership transfer',ctx=>{
+test('conservative bootstrap, 220 routine reservations, restart and ownership transfer',ctx=>{
   const f=fixture(ctx);
   assert.equal(f.reserve(1).accepted,false);
   assert.equal(f.seed().accepted,true);assert.equal(f.seed().accepted,false);
   assert.equal(f.reserve(1).result.reserved,false);
   f.advance(64*60000);
-  for(let i=0;i<62;i++)assert.equal(f.reserve(4).result.reserved,true);
-  assert.equal(f.reserve(2).result.used,250);
+  for(let i=0;i<54;i++)assert.equal(f.reserve(4).result.reserved,true);
+  assert.equal(f.reserve(4).result.used,220);
   f.reopen();assert.equal(f.reserve(1).result.reserved,false);
   f.operator({op:'freeze',epoch:f.get().epoch,evidence:h('f')});
   f.operator({op:'activate',owner:'northflank',epoch:f.get().epoch,control,evidence:h('d'),ordinaryCheckpoint});
@@ -48,6 +48,20 @@ test('conservative bootstrap, 250 shared reservations, restart and ownership tra
   assert.equal(f.seed().accepted,false);
   f.advance(64*60000);
   assert.equal(f.reserve(4).result.used,4);
+});
+test('last 30 require a pending Bunny START, survive restart and cannot exceed 250',ctx=>{
+  const f=fixture(ctx);f.seed();f.advance(64*60000);
+  for(let i=0;i<54;i++)assert.ok(f.reserve(4).result.reserved);
+  assert.equal(f.reserve(3).result.used,219);
+  assert.deepEqual(f.reserve(2).result,{used:219,limit:220,reserved:false});
+  assert.equal(f.reserve(1).result.used,220);
+  assert.equal(f.reserve(1,'start').accepted,false);
+  const start={...control,'25':{mode:'START',revision:'2026-12-13T00:02:00Z'}};
+  assert.ok(f.request({op:'observe',control:start}).accepted);
+  assert.equal(f.reserve(1,'routine').accepted,false);
+  for(const n of [...Array(6).fill(1),...Array(6).fill(4)])assert.ok(f.reserve(n,'start').result.reserved);
+  f.reopen();
+  assert.deepEqual(f.reserve(1,'start').result,{used:250,limit:250,reserved:false});
 });
 test('stale control/STOP/standby/replayed reservations never spend again',ctx=>{
   const f=fixture(ctx);f.seed();f.advance(64*60000);

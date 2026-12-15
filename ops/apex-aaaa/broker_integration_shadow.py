@@ -24,7 +24,7 @@ from warm_provider_adapters import digest, require, pair, live_view
 from warm_broker import Capture
 
 KEYS = ("APEX_ADMISSION_ACTIONS_KEY", "APEX_ADMISSION_NORTHFLANK_KEY",
-        "APEX_OPERATOR_APPROVAL_KEY", "APEX_OPERATOR_VERIFIER_KEY", "SHADOW_BROKER_KEY")
+        "APEX_OPERATOR_APPROVAL_PUBLIC_KEY", "APEX_OPERATOR_VERIFIER_PUBLIC_KEY", "SHADOW_BROKER_KEY")
 SCRIPT = Path(__file__).parent / "apex-coordinator/broker_sqlite_fixture.mjs"
 
 def raw(value):

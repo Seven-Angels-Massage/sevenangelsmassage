@@ -2,6 +2,9 @@
 // transaction as authenticated nonce consumption and routine completion.
 const CP='routine-checkpoint-v1', BUDGET='globalping-budget-v1';
 const LIMIT=250, WINDOW=63; // conservative minute buckets + dispatch grace
+// Protect the final 30 units for a pending Bunny START. All producers,
+// owners and imported history share the same rolling total.
+const ROUTINE_LIMIT=LIMIT-30;
 const HEX=/^[a-f0-9]{64}$/;
 const hash=x=>typeof x==='string'&&HEX.test(x);
 // Python and JavaScript may encode the same control vector/object with
@@ -87,11 +90,12 @@ export function routineOperation(kv,cur,c,actor,now){
     if(c.scope==='routine'?!settled(cur):c.scope!=='start'||!pending)return null;
     const b=currentBudget(kv,now);
     if(!b)return null;
-    if(b.used+c.count>LIMIT)return {reserved:false,used:b.used,limit:LIMIT};
+    const limit=c.scope==='start'?LIMIT:ROUTINE_LIMIT;
+    if(b.used+c.count>limit)return {reserved:false,used:b.used,limit};
     b.minutes[b.minute]=(b.minutes[b.minute]??0)+c.count;
     const authorization=c.scope==='start'?{actor,epoch:c.epoch,control:c.control,at:now}:b.authorization;
     kv.put(BUDGET,{lastNow:now,minutes:b.minutes,authorization});
-    return {reserved:true,used:b.used+c.count,limit:LIMIT};
+    return {reserved:true,used:b.used+c.count,limit};
   }
   if(c.op==='checkpoint-save'){
     if(!settled(cur)||c.generation!==prior.generation||!hash(c.source)||!appendOnly(prior,c.payload))return null;

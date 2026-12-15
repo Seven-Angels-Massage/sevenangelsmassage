@@ -10,6 +10,21 @@ import bunny_watch as watcher
 
 class BunnyWatcherTests(unittest.TestCase):
 
+    def test_routine_cannot_spend_switch_headroom(self):
+        now = datetime.now(timezone.utc)
+        bucket = str(int(now.timestamp() // 60))
+        debit = Mock(return_value=True)
+        routine = watcher.ProbeBudget({bucket: 219}, now, reserve_probe=debit)
+        self.assertFalse(routine.reserve(2))
+        self.assertTrue(routine.reserve(1))
+        self.assertFalse(routine.reserve(1))
+        debit.assert_called_once_with(1)
+        start = watcher.ProbeBudget(routine.minutes, now, switching=True)
+        for n in [1]*6 + [4]*6:
+            self.assertTrue(start.reserve(n))
+        self.assertFalse(start.reserve(1))
+        self.assertEqual(start.used, 250)
+
     def test_measurement_fast_poll_reuses_etag_and_handles_304(self):
         http = Mock()
         result = {"status": "finished", "results": [{"result": {"status": "finished"}}]}

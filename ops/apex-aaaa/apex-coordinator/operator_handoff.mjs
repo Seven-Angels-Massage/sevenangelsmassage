@@ -20,8 +20,9 @@ function stable(x) {
 }
 export const snapshot=x=>JSON.stringify(stable(x));
 export const sha256=async s=>hex(await crypto.subtle.digest('SHA-256',enc.encode(s)));
-export const signedBytes=(role,digest)=>'sam-apex-operator-handoff-v1\n'+role+'\n'+digest;
-const evidenceKeyNames=['APEX_OPERATOR_APPROVAL_KEY','APEX_OPERATOR_VERIFIER_KEY'];
+export const signedBytes=(role,digest)=>'sam-apex-operator-ed25519-v2\n'+role+'\n'+digest;
+const signature=s=>typeof s==='string'&&/^[0-9a-f]{128}$/.test(s);
+const evidenceKeyNames=['APEX_OPERATOR_APPROVAL_PUBLIC_KEY','APEX_OPERATOR_VERIFIER_PUBLIC_KEY'];
 function knownFresh(x,now){return exact(x,['at','receipt'])&&stamp(x.at,now)&&hash(x.receipt);}
 function drain(x,from,now) {
   return exact(x,['writer','schedulerDisabled','runningJobs','activeProcesses','clientRequests','evidence'])&&
@@ -75,13 +76,13 @@ async function authenticate(envelope,env){
   envelope=structuredClone(envelope);
   try{
     if(!exact(envelope,['body','approval','verification'])||typeof envelope.body!=='string'||
-       enc.encode(envelope.body).length>MAX_BODY||!hash(envelope.approval)||!hash(envelope.verification))return null;
-    const secrets=[...evidenceKeyNames,'APEX_ADMISSION_ACTIONS_KEY','APEX_ADMISSION_NORTHFLANK_KEY'].map(k=>env[k]);
-    if(secrets.some(s=>!hash(s))||new Set(secrets).size!==secrets.length)return null;
+       enc.encode(envelope.body).length>MAX_BODY||!signature(envelope.approval)||!signature(envelope.verification))return null;
+    const bindings=[...evidenceKeyNames,'APEX_ADMISSION_ACTIONS_KEY','APEX_ADMISSION_NORTHFLANK_KEY'].map(k=>env[k]);
+    if(bindings.some(s=>!hash(s))||new Set(bindings).size!==bindings.length)return null;
     const digest=await sha256(envelope.body);
     for(const [i,role] of ['approval','verification'].entries()){
-      const key=await crypto.subtle.importKey('raw',unhex(secrets[i]),{name:'HMAC',hash:'SHA-256'},false,['verify']);
-      if(!await crypto.subtle.verify('HMAC',key,unhex(envelope[role]),enc.encode(signedBytes(role,digest))))return null;
+      const key=await crypto.subtle.importKey('raw',unhex(bindings[i]),'Ed25519',false,['verify']);
+      if(!await crypto.subtle.verify('Ed25519',key,unhex(envelope[role]),enc.encode(signedBytes(role,digest))))return null;
     }
     return {body:JSON.parse(envelope.body),digest};
   }catch{return null;}
