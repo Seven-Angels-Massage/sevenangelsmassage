@@ -2,7 +2,7 @@
 // Only dispatch is for controllers. recoverAcknowledged must stay broker-local.
 import {createProviderBroker} from './broker_executor.mjs';
 import {finishDispatch} from './broker_dispatch.mjs';
-import {verify,applyVerified} from './writer_admission.mjs';
+import {verify,applyVerified,PRIVATE_PATH} from './writer_admission.mjs';
 import {snapshot,verifyHandoff,applyHandoff} from './operator_handoff.mjs';
 
 const stages=['cloudflare','desec','recovery'];
@@ -18,7 +18,7 @@ function matches(state,c){
     a.plan.targets[c.stage]===c.target;
 }
 
-export function bindCustody(storage,{admission,providers,verifyPlan,clock=Date.now}){
+export function bindCustody(storage,{admission,providers,verifyPlan,clock=Date.now,privateMode=false}){
   // IDs refer to pre-audited grants, never raw provider tokens. Provider access
   // exists only inside the fixed adapter closures, never in a writer command.
   const grants=stages.map(s=>providers[s]?.grantId);
@@ -70,7 +70,7 @@ export function bindCustody(storage,{admission,providers,verifyPlan,clock=Date.n
   }
   const execute=createProviderBroker(storage,{verifyPlan,...adapters});
   async function dispatch(envelope){
-    const a=await verify(structuredClone(envelope),admission,clock(),true);
+    const a=await verify(structuredClone(envelope),admission,clock(),privateMode?PRIVATE_PATH:true);
     if(a?.command.op!=='dispatch')return denied();
     // Consume the signed nonce via a read-only transition. A crash before
     // claim loses a request, not a write. The executor rechecks ownership.
@@ -99,7 +99,7 @@ export function bindCustody(storage,{admission,providers,verifyPlan,clock=Date.n
       return {accepted:true,status:next.status};
     });
   }
-  return {dispatch,recoverAcknowledged};
+  return {dispatch,recoverAcknowledged,enrolled};
 }
 
 

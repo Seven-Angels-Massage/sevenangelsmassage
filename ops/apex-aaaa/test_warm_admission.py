@@ -54,6 +54,26 @@ class WriterAdmissionTests(TestCase):
         self.assertEqual(headers['X-SAM-Signature'],hmac.new(bytes.fromhex(KEY),signed.encode(),hashlib.sha256).hexdigest())
         self.assertFalse(kw['allow_redirects']);self.assertTrue(kw['verify']);self.assertNotIn(KEY,str(headers))
 
+    def test_private_broker_uses_separate_signed_path(self):
+        from warm_admission import PrivateBrokerRPC
+        session = MagicMock()
+        reply = session.post.return_value.__enter__.return_value
+        reply.status_code = 200
+        reply.headers = {"content-type":"application/json"}
+        reply.iter_content.return_value = [b'{"accepted":true,"result":{"status":"verified"}}']
+        client = PrivateBrokerRPC("https://private.example", actor="actions", key=KEY,
+                                  session_factory=lambda:session, clock=lambda:NOW, nonce=lambda:"1"*32)
+        self.assertEqual(client({"op":"dispatch","source":"a"*64,"epoch":2,"stage":"desec"}),
+                         {"status":"verified"})
+        args = session.post.call_args
+        self.assertEqual(args.args[0], "https://private.example/v1/apex-private-broker")
+        digest = hashlib.sha256(args.kwargs["data"]).hexdigest()
+        signed = "\n".join(["sam-apex-writer-v1","POST","/v1/apex-private-broker",
+                             "actions",str(NOW*1000),"1"*32,digest])
+        self.assertEqual(args.kwargs["headers"]["X-SAM-Signature"],
+                         hmac.new(bytes.fromhex(KEY),signed.encode(),hashlib.sha256).hexdigest())
+        self.assertFalse(session.trust_env)
+
     def test_uncertain_or_denied_no_retry_and_bad_enrollment_denied(self):
         for origin in ('http://private.example','https://evil@private.example','https://private.example/other','https://private.example?x=1'):
             with self.assertRaises(dns.ControllerError):WriterRPC(origin,actor='actions',key=KEY)

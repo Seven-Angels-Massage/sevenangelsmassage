@@ -82,10 +82,18 @@ class SwitchOrders(TestCase):
                           reserved=SimpleNamespace(switch=apply), managed_history=lambda n: (),
                           discover_managed=lambda n: {"A":["a"], "AAAA":["b"]})
         with patch.object(warm_reporting, "capture", lambda *args, **kw: object()):
-            for initial, target, order in product(modes, modes, permutations(numbers)):
+            cases = ((initial, order, choices)
+                     for length in range(1, 4)
+                     for initial, order, choices in product(modes, permutations(numbers, length),
+                                                            product(("open", "closed"), repeat=length)))
+            counts = [0, 0, 0]
+            for initial, order, choices in cases:
+                counts[len(order)-1] += 1
                 completed = []
                 applied = validated_vector(vector(initial, 0))
-                current = vector(target, 1)
+                current = vector(initial, 0)
+                for n, mode in zip(order, choices):
+                    current[n] = vector((mode,)*3, 1)[n]
                 deferred = []
                 for n in order:
                     state = current[n]
@@ -98,8 +106,10 @@ class SwitchOrders(TestCase):
                 for event in deferred:
                     result = runtime.tick(scheduled=False, requested=event)
                     self.assertEqual((result.status, result.issue), ("api-verified", event[0]))
-                self.assertCountEqual(completed, numbers)
+                self.assertCountEqual(completed, order)
                 self.assertEqual(applied, validated_vector(current))
+
+            self.assertEqual(counts, [48, 192, 384])
 
             # Reproducible random bursts with stale, reordered deliveries.
             rng = Random(45)

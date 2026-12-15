@@ -7,7 +7,8 @@ import {join} from 'node:path';
 import {randomBytes,createHmac} from 'node:crypto';
 import {bindCustody,transferCustody} from './private_custody.mjs';
 import {initialState,transition} from './state.mjs';
-import {canonical,BROKER_PATH} from './writer_admission.mjs';
+import {createPrivateBroker,privateCoordinatorClass} from './private_broker.mjs';
+import {canonical,BROKER_PATH,PRIVATE_PATH,PATH,privateGateway} from './writer_admission.mjs';
 import {snapshot,sha256,signedBytes} from './operator_handoff.mjs';
 
 const random=()=>randomBytes(32).toString('hex');
@@ -29,7 +30,12 @@ function fixture(t){
     get:k=>{const row=db.prepare('SELECT v FROM kv WHERE k=?').get(k);return row&&JSON.parse(row.v);},
     put:(k,v)=>db.prepare('INSERT OR REPLACE INTO kv VALUES(?,?)').run(k,JSON.stringify(v))
   };
-  const storage={kv,transactionSync(fn){
+  const sql={exec(query,...args){
+    const st=db.prepare(query);
+    if(!query.startsWith('SELECT'))st.run(...args);
+    return {toArray:()=>st.all(...args)};
+  }};
+  const storage={kv,sql,transactionSync(fn){
     db.exec('BEGIN IMMEDIATE');
     try{const r=fn();db.exec('COMMIT');return r;}catch(e){db.exec('ROLLBACK');throw e;}
   }};
@@ -111,7 +117,7 @@ function fixture(t){
     }
     return ok;
   }
-  return {state,reopen,bind,sign,reserve,transfer,calls,reads,fault,values,providers,kv,sink,admission,
+  return {storage,state,reopen,bind,sign,reserve,transfer,calls,reads,fault,values,providers,kv,sink,admission,
     complete:()=>change(state().owner,{op:'complete',epoch:state().epoch,source:trusted.source})};
 }
 
@@ -218,4 +224,111 @@ test('valid signatures never bootstrap an empty or substituted operator ledger',
     assert.equal(f.state().owner,'actions');
     assert.deepEqual(f.kv.get('operator-ledger-v1'),value);
   }
+});
+
+async function privateEnvelope(f,command,path=PRIVATE_PATH,actor='actions'){
+  const stamp=String(now),nonce=random().slice(0,32),body=JSON.stringify(command);
+  const key=f.admission['APEX_ADMISSION_'+actor.toUpperCase()+'_KEY'];
+  const signature=createHmac('sha256',Buffer.from(key,'hex'))
+    .update(canonical(actor,stamp,nonce,await sha256(body),path)).digest('hex');
+  return {actor,body,stamp,nonce,signature};
+}
+
+test('private switch admits an overlapping wake during a send, persists proof and blocks replays',async t=>{
+  const f=fixture(t);
+  const next={...control,'4':{mode:'STOP',revision:'2000-01-01T00:00:01Z'}};
+  const plan={source:random(),targets:{cloudflare:random(),desec:random()},ordinaryCheckpoint:null,
+    journal:{before:{},initial:{A:null,AAAA:null},targets:{cloudflare:{},desec:{}},detail:{}}};
+  const reserve={op:'reserve',epoch:f.state().epoch,kind:'switch',issue:'4',mode:'STOP',
+    control:next,previousOrdinaryCheckpoint:cp.digest,plan};
+  const open=()=>createPrivateBroker(f.storage,{providers:f.providers,admission:f.admission,clock:()=>now,
+    authorize:async a=>a.command.op!=='reserve'||snapshot(a.command)===snapshot(reserve),
+    verifyPlan:async(s,c)=>{
+      assert.equal(snapshot(s.active.plan),snapshot(plan));
+      return {state:s,stage:c.stage,target:plan.targets[c.stage]};
+    }});
+  let broker=open();
+  const send=async c=>broker.request(await privateEnvelope(f,c));
+  f.kv.put('actions-wakes-v1',{last:0,entries:[]});
+  const wake=()=>broker.consume('2','a'.repeat(32),now/1000);
+  for(const path of [PATH,BROKER_PATH])
+    assert.equal((await broker.request(await privateEnvelope(f,{op:'status'},path))).accepted,false);
+  assert.equal((await send({op:'observe',control:next})).accepted,true);
+  assert.equal((await send({...reserve,plan:{...plan,source:random()}})).accepted,false);
+  const {epoch}=(await send(reserve)).result;
+  const original=f.providers.cloudflare.prepare;
+  let admitted=false;
+  f.providers.cloudflare.prepare=async claim=>{
+    const op=await original(claim);
+    return {...op,async sendOnce(){
+      const before=f.state();
+      assert.equal(before.active.stages.cloudflare,'in-flight');
+      admitted=wake();
+      assert.equal(wake(),false);
+      assert.deepEqual(f.state(),before);
+      return op.sendOnce();
+    }};
+  };
+  const source=plan.source;
+  const packet=await privateEnvelope(f,{op:'dispatch',epoch,source,stage:'cloudflare'});
+  assert.equal((await broker.request(packet)).result.status,'verified');
+  assert.equal(admitted,true);
+  f.reopen();broker=open();
+  assert.equal(wake(),false);
+  assert.equal((await broker.request(packet)).accepted,false);
+  assert.equal((await send({op:'complete',epoch,source})).accepted,false);
+  assert.equal((await send({op:'receipt',epoch,stage:'desec',readback:plan.targets.desec})).accepted,false);
+  assert.equal((await send({op:'dispatch',epoch,source,stage:'desec'})).result.status,'verified');
+  assert.equal((await send({op:'complete',epoch,source})).accepted,true);
+  f.reopen();broker=open();
+  assert.deepEqual((await send({op:'report-list',after:0})).result.epochs,[epoch]);
+  assert.deepEqual(f.calls,['cloudflare','desec']);
+  assert.deepEqual(f.state().applied,next);
+});
+
+test('private broker blocks owner or grant drift while independent checks await',async t=>{
+  for(const field of ['owner','grant','handoff','ledger']){
+    const f=fixture(t);
+    const broker=createPrivateBroker(f.storage,{providers:f.providers,admission:f.admission,clock:()=>now,
+      verifyPlan:async()=>null,authorize:async()=>{
+        const ledger=f.kv.get('operator-ledger-v1');
+        if(field==='owner')ledger.enrolled.owner='northflank';
+        if(field==='grant')ledger.enrolled.grants.desec=random();
+        if(field==='handoff')ledger.handoff={};
+        if(field==='ledger')f.kv.put('apex-auth-v1',null);
+        f.kv.put('operator-ledger-v1',ledger);
+        return true;
+      }});
+    const before=f.state();
+    assert.equal((await broker.request(await privateEnvelope(f,{op:'observe',control}))).accepted,false);
+    assert.deepEqual(before,f.state());
+    assert.deepEqual(f.calls,[]);
+  }
+});
+
+test('private ingress verifies the signed audience before reaching the exclusive broker',async t=>{
+  const f=fixture(t);
+  t.mock.method(Date,'now',()=>now);
+  const Bound=privateCoordinatorClass(class {},()=>({providers:f.providers,
+    verifyPlan:async()=>null,authorize:async a=>a.command.op==='status'}));
+  let calls=0;
+  const env={...f.admission,APEX_PRIVATE_BROKER:{idFromName:n=>n,getByName(name){
+    assert.equal(name,'sam-apex-private-v1');
+    calls++;
+    return new Bound({storage:f.storage,id:{equals:n=>n===name}},env);
+  }}};
+  assert.throws(()=>new Bound({storage:f.storage,id:{equals:()=>false}},env),/unexpected/);
+  const send=(e,path=PRIVATE_PATH)=>privateGateway(new Request('https://example.invalid'+path,{
+    method:'POST',body:e.body,headers:{'Content-Type':'application/json','X-SAM-Actor':e.actor,
+    'X-SAM-Stamp':e.stamp,'X-SAM-Signature':e.signature,'X-SAM-Nonce':e.nonce}}),env);
+  const packet=await privateEnvelope(f,{op:'status'});
+  assert.equal((await send(packet,PATH)).status,404);
+  assert.equal((await send(await privateEnvelope(f,{op:'status'},BROKER_PATH))).status,401);
+  assert.equal(calls,0);
+  const response=await send(packet);
+  assert.equal(response.status,200);
+  assert.equal((await response.json()).result.owner,'actions');
+  assert.equal((await send(packet)).status,409);
+  assert.equal(calls,2);
+  assert.deepEqual(f.calls,[]);
 });

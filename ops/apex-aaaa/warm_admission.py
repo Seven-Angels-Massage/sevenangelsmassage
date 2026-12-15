@@ -62,6 +62,8 @@ def control_vector(token, *, read_issue=dns.read_maintenance_state):
 
 
 class WriterRPC:
+    path = PATH
+
     def __init__(self, origin, *, actor, key, session_factory=requests.Session,
                  clock=time, nonce=lambda:secrets.token_hex(16)):
         # Exact HTTPS origin supplied by deployment enrollment, not a response,
@@ -73,7 +75,7 @@ class WriterRPC:
                 or actor not in ("actions", "northflank")
                 or not isinstance(key,str) or not re.fullmatch(r"[a-f0-9]{64}",key)):
             raise dns.ControllerError("Invalid private writer enrollment")
-        self._url = origin.rstrip("/") + PATH
+        self._url = origin.rstrip("/") + self.path
         self._actor, self._key = actor, bytes.fromhex(key)
         self._clock, self._nonce = clock, nonce
         self._session_factory, self._sessions = session_factory, local()
@@ -88,12 +90,13 @@ class WriterRPC:
         if not re.fullmatch(r"\d{13}",stamp) or not re.fullmatch(r"[a-f0-9]{32}",nonce):
             raise dns.ControllerError("Invalid writer request freshness")
         digest=hashlib.sha256(body).hexdigest()
-        signed=f"sam-apex-writer-v1\nPOST\n{PATH}\n{self._actor}\n{stamp}\n{nonce}\n{digest}".encode()
+        signed=f"sam-apex-writer-v1\nPOST\n{self.path}\n{self._actor}\n{stamp}\n{nonce}\n{digest}".encode()
         signature=hmac.new(self._key,signed,hashlib.sha256).hexdigest()
         headers={"Content-Type":"application/json","Accept":"application/json","Cache-Control":"no-store",
                  "X-SAM-Actor":self._actor,"X-SAM-Stamp":stamp,"X-SAM-Nonce":nonce,"X-SAM-Signature":signature}
         if not hasattr(self._sessions,"session"):
             self._sessions.session=self._session_factory()
+            self._sessions.session.trust_env=False
         try:
             with self._sessions.session.post(self._url,data=body,headers=headers,allow_redirects=False,
                                              verify=True,timeout=(3,5),stream=True) as reply:
@@ -109,3 +112,8 @@ class WriterRPC:
                 return data["result"]
         except (requests.RequestException, ValueError, TypeError):
             raise dns.ControllerError("Private coordinator response unconfirmed") from None
+
+
+class PrivateBrokerRPC(WriterRPC):
+    """Distinct signed audience. No fallback to shadow or direct writer."""
+    path = "/v1/apex-private-broker"

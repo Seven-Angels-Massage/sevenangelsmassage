@@ -13,7 +13,10 @@ export function consumeWake(storage,run,nonce,stamp,now=Math.floor(Date.now()/10
   return storage.transactionSync(()=>{
     const kv=storage.kv,state=kv.get('apex-v1'),operator=kv.get('operator-ledger-v1');
     const ledger=kv.get('actions-wakes-v1');
-    if(state?.owner!=='actions'||state.active!==null||operator?.handoff!==null||
+    // An authenticated wake records replay metadata only. It never grants
+    // permission to reserve a second operation or settle a pending write.
+    if(state?.owner!=='actions'||(state.active!==null&&state.active?.actor!=='actions')||
+       operator?.handoff!==null||
        operator.enrolled?.owner!=='actions'||!ledger||!Array.isArray(ledger.entries)||
        !Number.isSafeInteger(now)||!Number.isSafeInteger(ledger.last)||now<ledger.last||
        !Number.isSafeInteger(stamp)||stamp<now-30||stamp>now+5||

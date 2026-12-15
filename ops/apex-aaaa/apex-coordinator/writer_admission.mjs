@@ -4,6 +4,7 @@
 import { initialState, transition } from './state.mjs';
 
 export const PATH = '/v1/apex-writer';
+export const PRIVATE_PATH = '/v1/apex-private-broker';
 export const BROKER_PATH = '/v1/apex-broker-shadow';
 export const MAX_BODY = 64 * 1024;
 const MAX_AGE = 30000, FUTURE = 5000, MAX_NONCES = 512;
@@ -39,6 +40,8 @@ const unhex = s => Uint8Array.from(s.match(/../g),x=>parseInt(x,16));
 export const canonical = (actor,stamp,nonce,bodyHash,path=PATH)=>`sam-apex-writer-v1\nPOST\n${path}\n${actor}\n${stamp}\n${nonce}\n${bodyHash}`;
 
 export async function verify(envelope, env, now=Date.now(), brokerMode=false) {
+  if(![false,true,PRIVATE_PATH].includes(brokerMode))return null;
+  const path=brokerMode===PRIVATE_PATH?PRIVATE_PATH:brokerMode?BROKER_PATH:PATH;
   // Secret configuration supplies actor identity; neither request body nor an
   // externally provided operator role can select the privileged transition.
   if(!envelope || typeof envelope!=='object')return null;
@@ -52,7 +55,7 @@ export async function verify(envelope, env, now=Date.now(), brokerMode=false) {
   if(bytes.byteLength>MAX_BODY)return null;
   const key=await crypto.subtle.importKey('raw',unhex(env[ROLES[actor]]),{name:'HMAC',hash:'SHA-256'},false,['verify']);
   const digest=hex(await crypto.subtle.digest('SHA-256',bytes));
-  if(!await crypto.subtle.verify('HMAC',key,unhex(signature),encoder.encode(canonical(actor,stamp,nonce,digest,brokerMode?BROKER_PATH:PATH))))return null;
+  if(!await crypto.subtle.verify('HMAC',key,unhex(signature),encoder.encode(canonical(actor,stamp,nonce,digest,path))))return null;
   let command;
   try{command=JSON.parse(body);}catch{return null;}
   if(!command||typeof command!=='object'||Array.isArray(command)||typeof command.op!=='string')return null;
@@ -97,9 +100,18 @@ export function applyVerified(current, priorNonces, admitted, now=Date.now(), re
 }
 
 const response=(status,body)=>new Response(JSON.stringify(body),{status,headers:{'Content-Type':'application/json','Cache-Control':'no-store'}});
-export async function writerGateway(request, env) {
+export function writerGateway(request,env){
+  return gateway(request,env,PATH,e=>env.APEX_WRITER_LOCK.getByName('sam-apex-exclusive-writer-v1').writerRequest(e));
+}
+
+// Only bind on private ingress. No route selection from caller data.
+export function privateGateway(request,env){
+  return gateway(request,env,PRIVATE_PATH,e=>env.APEX_PRIVATE_BROKER.getByName('sam-apex-private-v1').brokerRequest(e));
+}
+
+async function gateway(request,env,path,deliver){
   const url=new URL(request.url);
-  if(request.method!=='POST'||url.pathname!==PATH||url.search)return response(404,{error:'not_found'});
+  if(request.method!=='POST'||url.pathname!==path||url.search)return response(404,{error:'not_found'});
   if(request.headers.get('content-type')!=='application/json'||!request.body)return response(400,{error:'invalid_body'});
   const reader=request.body.getReader();
   const decoder=new TextDecoder('utf-8',{fatal:true,ignoreBOM:true});
@@ -117,9 +129,9 @@ export async function writerGateway(request, env) {
   const envelope={body,actor:request.headers.get('x-sam-actor'),stamp:request.headers.get('x-sam-stamp'),nonce:request.headers.get('x-sam-nonce'),signature:request.headers.get('x-sam-signature')};
   // Authenticate before touching the object to avoid unauthenticated calls
   // to the namespace. The object independently re-verifies this envelope.
-  if(!await verify(envelope,env))return response(401,{error:'unauthorized'});
+  if(!await verify(envelope,env,Date.now(),path===PRIVATE_PATH?PRIVATE_PATH:false))return response(401,{error:'unauthorized'});
   try{
-    const result=await env.APEX_WRITER_LOCK.getByName('sam-apex-exclusive-writer-v1').writerRequest(envelope);
+    const result=await deliver(envelope);
     return result?.accepted===true ? response(200,{accepted:true,result:result.result}):response(409,{error:'rejected'});
   }catch{return response(503,{error:'unconfirmed'});}
 }
