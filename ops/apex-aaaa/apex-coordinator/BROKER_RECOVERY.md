@@ -1,4 +1,4 @@
-# Apex cutover and recovery — offline candidate only
+# Apex cutover and recovery — private Cloudflare broker candidate
 
 No production adapter, route, grant or change of owner is provisioned here.
 Run from this directory: `node --test custody_rehearsal.test.mjs`. This uses
@@ -100,7 +100,7 @@ receiver is a failure, never permission to fall back to direct writes.
 | Actions wake client | APEX_ACTIONS_WAKE_KEY (dedicated random 32 bytes as lowercase hex), APEX_BROKER_ORIGIN (reviewed HTTPS origin), APEX_BROKER_ACTIONS_ENABLED opt-in, existing mode/owner gates | no provider grants, repository writes, operator keys or target payload |
 | Actions publication and preview | existing Cloudflare and deSEC observers, existing alert settings | no admission or DNS writer grants |
 | Private receiver | exact enrolled main SHA, independent protected admission material, durable one-time run and nonce consumption, fresh independent policy/control checks | no provider credentials in request or response |
-| Private provider process | cloudflare, desec, recovery credentials injected by protected bootstrap, separate identity/scope attestation for each | no controller environment fallback, no shared session or user-selected URL |
+| Private Cloudflare broker | cloudflare, desec, recovery credentials injected by protected bootstrap, separate identity/scope attestation for each | no controller environment fallback, no shared session or user-selected URL |
 
 The three private provider credentials must remain outside both controller
 deployments. Use a dedicated zone DNS grant constrained further by exact apex
@@ -109,14 +109,13 @@ independent protected inventory writer limited to the state repository and
 branch by external controls. A repository contents grant alone is not a
 branch boundary. Never substitute an operator, monitor, or WWW credential.
 
-Bind broker_providers.bind only inside the private planner. attest must
-verify the actual credential against independent enrollment, not just return
-a supplied label. enrolled must reread the whole authorized grant map;
-acknowledge must durably compare the exact current in-flight claim and grant
-and persist positive terminal evidence before readback. A missing receipt,
-timeout, or mismatched target stays held. The Python callback and JS custody
-rehearsals are separate; an authenticated production bridge is still required.
-No live integration is implied by the tests.
+Use native_worker.mjs with private ingress and a single SQLite Durable
+Object. Its native_providers.mjs adapters run within Cloudflare. The earlier
+Python provider process and provider_authority.mjs are comparison fixtures.
+Never deploy them as an additional service or failover path. Neither
+controller needs Northflank to reach the broker. No controller or client
+can select a provider URL. The broker still depends on GitHub issue and
+inventory availability, Cloudflare and deSEC.
 
 Use actions_bridge.receive on its fixed POST path only, with bounded bodies,
 server-side policy checks, and authenticated responses. Reject redirect,
@@ -144,7 +143,7 @@ It is not long-term job deduplication: require one authorized initial run,
 current control and durable claim checks even after expiry. Never install
 signed_fixture.mjs in production: it is an isolated legacy protocol emulator.
 
-## Initial enrollment and the provider process
+## Initial enrollment and Cloudflare execution
 
 Keep the installer outside the controller RPC surface. An independent operator
 must first establish that the namespace is new and the designated object has
@@ -165,23 +164,29 @@ unknown, inspect storage first. Never retry initialization on a used object.
 For all subsequent changes use transferCustody, which retains retired grant
 IDs across epochs. A reverse handoff needs a new bundle.
 
-broker_provider_host.assemble is a private process component. It pins the
-bundle and rebuilds the controller proposal before reserve. Keep the returned
-execution closure inside the provider process. Pass it only a coordinator
-claim after begin-stage has committed. provider_authority.providerAuthority
-runs on that same coordinator storage. Its snapshot, consume and acknowledge
-operations require a private authenticated channel exclusive to the provider
-process. Bind each connection to its reviewed deployment. Never expose these
-operations to either controller. Choose one executor for a claim. Never also
-dispatch the same claim via a native Worker provider adapter.
+## Native deployment checks
 
-A consumed permit is single use even after process failure. An acknowledgment
-means a terminal API response was received. It does not certify readback.
-Return the exact digest to the coordinator only after successful verification.
-On missing evidence hold the operation and investigate before any recovery.
-After grant rotation discard old plans and rebuild the private process.
-
-The local cross-language test uses a pipe and mock provider HTTP. The hosted
-enrollment rehearsal uses a separate named object and synthetic identities.
-Neither supplies the authenticated production channel, actual provider grants,
-independent live observations, or a deployable controller entrypoint.
+- Only bind the private gateway to reviewed authenticated ingress. Keep
+  previews, workers.dev, public routes and automatic deployments disabled.
+  The default admission flag is off. Never enable a legacy writer gateway
+  on the same object. Keep the installer separate from normal request code.
+- Require four distinct private bindings for Cloudflare DNS, deSEC apex
+  A/AAAA, GitHub recovery and issue reads. After external scope verification
+  pin their SHA-256 fingerprints in native-pins-v1 under cloudflare, desec,
+  recovery and issues. The three writer fingerprints must match the signed
+  enrollment. Keep tokens out of durable records, logs and command payloads.
+- Use native_policy.mjs with independently verified local evidence. Never
+  copy a controller proposal into the eligibility store. Managed START and
+  routine changes require the exact revision vector, epoch, checkpoint
+  generation and provider snapshots. Test stale observations, active STOP
+  supersession and control drift. Reject a missing or unverified checkpoint.
+  Do not activate before the independent evidence producer is connected.
+- Only ordinary sibling stages may overlap. When in flight together they
+  can share a source read and issue checks for the same actor and epoch.
+  Each stage still obtains its own terminal response and fresh readback.
+  Never retry a failed send. After a switch compare both providers and the
+  recovery blob to the signed baseline before moving on.
+- Run python -m unittest test_native_broker from ops/apex-aaaa to generate
+  real Python controller reservations against mock inventories. The native
+  fixture is test-only. Never include its keys, mocks or initialization in
+  the production bundle. Check quota and latency with real traffic separately.
