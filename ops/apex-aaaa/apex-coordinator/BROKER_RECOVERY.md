@@ -234,9 +234,9 @@ The full routine currently reads both providers even on a no-change cycle.
 Measure the request cost before enabling schedules. Verify signed responses
 using python -m unittest test_native_broker and run the Node tests.
 
-## Proposed total Cloudflare outage procedure — inactive
+## Total Cloudflare outage procedure — offline qualification only
 
-GitHub Actions is the candidate single emergency controller. This proposal
+The owner selected GitHub Actions alone for emergency control. This draft
 creates no workflow, standing emergency token, permission or trigger.
 A broker timeout alone cannot prove that the broker has stopped writing.
 
@@ -259,3 +259,22 @@ A broker timeout alone cannot prove that the broker has stopped writing.
 
 The bypass covers only deSEC apex records. A Cloudflare outage can still
 affect www, other hosting, or cached DNS answers. GitHub must be available.
+
+## Emergency rehearsal boundaries
+
+Run python -m unittest test_emergency_desec from ops/apex-aaaa.
+emergency_desec.py has no production entry point. The test double supplies
+all identity and authorization evidence. The candidate design uses two
+distinct pinned signing keys, a manual main-branch dispatch, one signed
+command per run, a fresh independent deSEC audit and an approved external
+inventory. Managed START requires separate current eligibility for the exact
+group. The test limits of 120 seconds for a ticket, 15 seconds for the audit
+and 15 minutes for the grant are proposals for operator review.
+
+A real deployment needs independently verified runner identity, a durable
+atomic ledger shared across jobs outside the Cloudflare failure domain,
+an approved offline inventory of all three address groups, independent
+provider evidence and restricted transport. A local SQLite file is only
+a rehearsal. No new service is selected. Never map manual workflow inputs
+to trusted audit flags. A lost response leaves an unresolved claim. Review
+provider state before resolving it. Handback never restores permissions.
