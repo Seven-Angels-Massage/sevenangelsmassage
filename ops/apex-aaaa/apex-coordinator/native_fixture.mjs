@@ -24,7 +24,7 @@ export async function exercise(storage,v,actor,fault='',latency=0){
   kv.put('apex-auth-v1',{lastNow:0,entries:[]});
   kv.put('routine-checkpoint-v1',{generation:1,payload:{alerts:[],
     A:{desec_managed:v.desired['4'].A},AAAA:{desec_managed:v.desired['4'].AAAA},
-    bunny:{published:Object.values(v.desired['25']).flat(),reported_publication:{}}}});
+    bunny:{published:Object.fromEntries(Object.values(v.desired['25']).flat().map(ip=>[ip,{failures:0,incident:false}])),reported_publication:{}}}});
   kv.put('globalping-budget-v1',{lastNow:Date.now(),minutes:{}});
   const wake=fault==='wake',receipts=[];
   if(wake){
@@ -194,7 +194,7 @@ export async function exercise(storage,v,actor,fault='',latency=0){
       const input={kind:'routine',scope:kind,epoch:state().epoch,control,before:rows,initial:sets};
       const next=kv.get('routine-checkpoint-v1');
       const bunny=kind==='bunny';
-      if(bunny)next.payload.bunny.published.push(ip);
+      if(bunny)next.payload.bunny.published[ip]={failures:0,incident:false};
       const routine={add:bunny?[row]:[],retire:[],mirror:bunny?[ip]:[],
         checkpoint:{generation:next.generation,payload:next.payload}};
       const observe=async(ctx,cp,reserve)=>{

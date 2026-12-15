@@ -2,10 +2,19 @@ import {routineOperation} from './routine_store.mjs';
 // Only private, independently validated observations may populate these
 // records. No controller method can supply, write or refresh them.
 import {labels,address,check,digest,family,same,types} from './native_inventory.mjs';
+function published(bunny){
+  const entries=bunny.published;
+  check(entries&&typeof entries==='object'&&!Array.isArray(entries));
+  return Object.entries(entries).map(([ip,status])=>{
+    check(Number.isInteger(status.failures)&&status.failures>=0&&status.failures<=2&&
+      typeof status.incident==='boolean');
+    return address(ip,family(ip));
+  });
+}
 function history(cp,issue){
   const p=cp.payload;
   const values=issue==='4'?types.flatMap(k=>p[k].desec_managed??[]):
-    [...p.bunny.published,...Object.values(p.bunny.reported_publication).flat()];
+    [...published(p.bunny),...Object.values(p.bunny.reported_publication).flat()];
   return [...new Set(values.map(ip=>address(ip,family(ip))))];
 }
 export async function localEvidence(storage,input,now=Date.now()){
@@ -25,19 +34,19 @@ export async function localEvidence(storage,input,now=Date.now()){
   if(input.kind==='switch'&&input.mode==='STOP')return {history:history(cp,input.issue)};
   const id=input.kind==='routine'?(input.scope==='bunny'?'bunny':'routine'):input.issue;
   const proof=kv.get('native-eligibility-v1:'+id);
-  check(proof&&proof.epoch===input.epoch&&proof.generation===cp.generation&&
+  check(proof&&proof.owner===kv.get('apex-v1').owner&&proof.epoch===input.epoch&&proof.generation===cp.generation&&
     Number.isSafeInteger(proof.at)&&proof.at<=now&&now-proof.at<=30000&&
     same(proof.control,input.control)&&proof.source===await digest(input.before)&&
     proof.initial===await digest(input.initial));
   if(input.kind==='routine'){
-    check(proof.owner===kv.get('apex-v1').owner&&proof.scope===id&&proof.routine.checkpoint.generation===cp.generation);
+    check(proof.scope===id&&proof.routine.checkpoint.generation===cp.generation);
     if(id==='bunny'){
       const {retire,add,mirror,checkpoint}=proof.routine;
       const bunny=r=>r&&r.comment===labels['25'][r.type];
       const owned=Object.values(input.before).map(([,r])=>r).filter(bunny).map(r=>r.content);
       const next=owned.filter(ip=>!retire.includes(ip)).concat(add.map(r=>r.content));
-      check(same(owned.sort(),cp.payload.bunny.published.slice().sort())&&
-        same(next.sort(),checkpoint.payload.bunny.published.slice().sort())&&
+      check(same(owned.sort(),published(cp.payload.bunny).sort())&&
+        same(next.sort(),published(checkpoint.payload.bunny).sort())&&
         types.every(k=>input.initial[k]?.ttl===900&&same(input.initial[k].records,
           Object.keys(input.before).filter(ip=>input.before[ip][1].type===k).sort())));
       check(input.control['25'].mode==='START'&&types.every(k=>same(checkpoint.payload[k],cp.payload[k]))&&
@@ -65,10 +74,12 @@ export async function recordObservation(storage,input,observe,clock=Date.now){
   };
   const owner=current();
   // A failed refresh must not leave a previous approval usable.
-  kv.put('native-eligibility-v1:'+id,null);
+  const key='native-eligibility-v1:'+id;
+  const marker=crypto.randomUUID();
+  kv.put(key,{pending:marker});
   let spent=0;
   const reserve=count=>storage.transactionSync(()=>{
-    check(current()===owner);
+    check(current()===owner&&kv.get(key)?.pending===marker&&clock()-start<=30000);
     const result=routineOperation(kv,kv.get('apex-v1'),{op:'probe-reserve',epoch,control,
       scope:kind==='routine'?'routine':'start',count},owner,clock());
     check(result?.reserved===true);
@@ -112,7 +123,7 @@ export async function recordObservation(storage,input,observe,clock=Date.now){
   }
   storage.transactionSync(()=>{
     const now=clock();
-    check(current()===owner&&now>=start&&now-start<=30000);
-    kv.put('native-eligibility-v1:'+id,proof);
+    check(kv.get(key)?.pending===marker&&current()===owner&&now>=start&&now-start<=30000);
+    kv.put(key,proof);
   });
 }

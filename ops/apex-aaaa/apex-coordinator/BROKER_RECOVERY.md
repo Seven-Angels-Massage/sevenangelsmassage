@@ -278,3 +278,46 @@ provider evidence and restricted transport. A local SQLite file is only
 a rehearsal. No new service is selected. Never map manual workflow inputs
 to trusted audit flags. A lost response leaves an unresolved claim. Review
 provider state before resolving it. Handback never restores permissions.
+
+## Independent evidence and Git history — qualification only
+
+The private signed_observer adapter challenges an independent read-only
+observer with a fresh nonce and hashes of the issue vector, checkpoint,
+source inventory and both deSEC revisions. independent_observer.py rereads
+these inputs, runs the existing managed discovery or routine planner and
+signs that specific response. Its key must be inaccessible to the controllers.
+The trusted planner factory must bind its budget to the same broker reservation
+callback as the probe supervisor. Do not pass arbitrary workflow data as
+observations or accept a supplied signing key. The challenge lifetime is
+30 seconds including discovery. Never dispatch a cold CI workflow for each
+switch without first qualifying that deadline. STOP and ordinary operations
+do not wait for discovery. The private transport and production key are
+intentionally unbound. No new service, public route or provider host.
+
+The Python Bunny checkpoint maps each published IP to its failure count
+and incident state. Preserve the map. Match addresses by key and retain
+reported publication history during STOP. Bunny-only observation uses
+its own DNS and endpoint probes independently of the www target.
+
+emergency_git.py proposes a dedicated orphan branch dns/apex-emergency-ledger
+in the existing public repository. Protect it separately from the ordinary
+recovery branch. Initialize with exactly one decision.json containing the
+canonical GENESIS value. Pin its SHA outside the branch. Block deletion,
+non-fast-forward changes and merges with no bypass. Separately restrict
+updates to the single approved integration. Verify complete ruleset details,
+including bypass actors, before use. A compatible scoped identity has not
+been selected or provisioned. No shared or administrative token for jobs.
+The public history shows timing, phase, status, serial and opaque digests.
+A hash does not conceal a guessable identifier. Never commit tickets,
+provider responses, grant IDs, credentials, control vectors or signatures.
+
+Each claim and completion is a distinct single-parent Git commit. A conflict
+or lost push acknowledgement holds the incident. Never rebase or force a
+claim. A new runner cannot complete an abandoned claim. Independently audit
+the provider and reconcile by a reviewed procedure before any further action.
+The rehearsal reads full history and stops at 4096 existing commits. Qualify
+latency and plan reviewed archival well before that limit. Never use a CI
+cache or ephemeral filesystem as the authoritative record.
+
+Run python -m unittest test_independent_observer test_emergency_git from
+ops/apex-aaaa. All Git test remotes are disposable local bare repositories.

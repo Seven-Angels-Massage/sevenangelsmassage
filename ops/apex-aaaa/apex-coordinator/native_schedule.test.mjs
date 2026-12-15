@@ -52,7 +52,7 @@ test('ownership change suppresses delivery after claim',async()=>{
 });
 function sample(){
   const control={'4':{mode:'START'},'25':{mode:'START'},'32':{mode:'START'}};
-  const cp={generation:1,payload:{A:{},AAAA:{},bunny:{published:[]},alerts:[]}};
+  const cp={generation:1,payload:{A:{},AAAA:{},bunny:{published:{}},alerts:[]}};
   const map=new Map([['apex-v1',{owner:'actions',epoch:1,active:null,observed:control,applied:control}],
     ['routine-checkpoint-v1',cp],['globalping-budget-v1',{lastNow:0,minutes:{}}]]);
   const storage={kv:{get:k=>structuredClone(map.get(k)),put:(k,v)=>map.set(k,structuredClone(v))},transactionSync:f=>f()};

@@ -1,3 +1,4 @@
+import {refresh} from './signed_observer.mjs';
 import {scheduledReceiver} from './native_schedule.mjs';
 import {switchReceiver} from './native_actions.mjs';
 // In-process Cloudflare Worker adapters. No executor URL, RPC to another
@@ -13,7 +14,7 @@ const file=repo+'/contents/ordinary-apex-state.json',branch='dns/ordinary-apex-s
 const ids={'4':6669544465,'25':6850530419,'32':6871017840};
 const sinks=['cloudflare','desec','recovery'];
 
-export async function nativeBroker(storage,{admission,credentials,grants,evidence,wakeKey,delivery,clock=Date.now,transport=fetch}){
+export async function nativeBroker(storage,{admission,credentials,grants,evidence:local,observer,wakeKey,delivery,clock=Date.now,transport=fetch}){
   // Grant fingerprints must be independently pinned and scope-audited at
   // enrollment. A credential hash alone cannot attest external permissions.
   const tokens={...credentials},pins={...grants};
@@ -22,6 +23,16 @@ export async function nativeBroker(storage,{admission,credentials,grants,evidenc
     !Object.values(admission).includes(v))&&new Set(keys).size===4);
   for(const stage of [...sinks,'issues'])check(await sha256(tokens[stage])===pins[stage]);
   const read=()=>storage.kv.get('apex-v1');
+  // Private enrollment only. Never collect for ordinary work or STOP.
+  const evidence=async input=>{
+    if(!observer||input.kind==='auxiliary'||input.mode==='STOP')return local(input);
+    try{return await local(input);}
+    catch{
+      const current=read();
+      check(!current.active&&current.epoch===input.epoch&&same(current.observed,input.control));
+      return refresh(storage,input,observer,clock);
+    }
+  };
   async function api(stage,url,method='GET',body){
     const headers={Authorization:(stage==='desec'?'Token ':'Bearer ')+tokens[stage],
       Accept:'application/json','User-Agent':'SAM-Apex-Private-Broker','Cache-Control':'no-cache'};
@@ -173,7 +184,7 @@ export async function nativeBroker(storage,{admission,credentials,grants,evidenc
 
 // Only a broker-local verifier can supply history and managed eligibility.
 // Disable all methods on an unprovisioned object or wrong namespace binding.
-export function nativeCoordinatorClass(DurableObject,localEvidence){
+export function nativeCoordinatorClass(DurableObject,localEvidence,observer){
   return class ApexPrivateBroker extends DurableObject {
     #broker;
     constructor(ctx,env){
@@ -186,7 +197,7 @@ export function nativeCoordinatorClass(DurableObject,localEvidence){
            typeof localEvidence!=='function')return;
         const admission={APEX_ADMISSION_ACTIONS_KEY:env.APEX_ADMISSION_ACTIONS_KEY,
           APEX_ADMISSION_NORTHFLANK_KEY:env.APEX_ADMISSION_NORTHFLANK_KEY};
-        this.#broker=await nativeBroker(ctx.storage,{admission,grants:pins,wakeKey:env.APEX_ACTIONS_WAKE_KEY,
+        this.#broker=await nativeBroker(ctx.storage,{admission,observer,grants:pins,wakeKey:env.APEX_ACTIONS_WAKE_KEY,
           delivery:{chat:env.APEX_PRIVATE_CHAT,heartbeat:env.APEX_PRIVATE_HEARTBEAT},
           credentials:{cloudflare:env.APEX_PRIVATE_CLOUDFLARE,desec:env.APEX_PRIVATE_DESEC,
             recovery:env.APEX_PRIVATE_RECOVERY,issues:env.APEX_PRIVATE_ISSUE_READER},
