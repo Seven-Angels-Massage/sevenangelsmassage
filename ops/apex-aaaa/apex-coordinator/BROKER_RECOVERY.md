@@ -157,6 +157,18 @@ the source. An ID may represent a verified bundle of incumbent permissions.
 Use stable identities for the actual credentials across handoffs. A new alias
 for the same secret is not a new grant.
 
+Before signing, run baseline_preflight.prepare on a private copy of the
+complete apex-only Cloudflare and deSEC A/AAAA snapshots, saved recovery,
+control and independently validated managed payload. Use keys cloudflare,
+desec, saved, control and payload. Reuse the existing settlement observations.
+Never use reconstructed provider rows as production evidence. Stop on missing,
+stale, partial or inconsistent data. The offline tool checks consistency only.
+Merge the returned manifest fields including seedDigest into the pinned
+manifest. Supply the same snapshot as the sixth argument of enrollActions.
+The transaction installs the mirror and checkpoint with ownership and charges
+the full initial probe allowance. Checkpoint verification awaits an independent
+observation. No switch is inferred. Missing evidence holds after transfer.
+
 Both operator roles sign the same enroll-actions evidence including the
 SHA-256 of the canonical manifest. Check the resulting owner, epoch 1, control
 vector, checkpoint and grant bundle before admitting wakes. If the result is
@@ -299,14 +311,20 @@ and incident state. Preserve the map. Match addresses by key and retain
 reported publication history during STOP. Bunny-only observation uses
 its own DNS and endpoint probes independently of the www target.
 
-emergency_git.py proposes a dedicated orphan branch dns/apex-emergency-ledger
-in the existing public repository. Protect it separately from the ordinary
-recovery branch. Initialize with exactly one decision.json containing the
-canonical GENESIS value. Pin its SHA outside the branch. Block deletion,
-non-fast-forward changes and merges with no bypass. Separately restrict
-updates to the single approved integration. Verify complete ruleset details,
-including bypass actors, before use. A compatible scoped identity has not
-been selected or provisioned. No shared or administrative token for jobs.
+Use main of Seven-Angels-Massage/sam-apex-emergency-ledger only.
+Leave the original website ledger branch locked. Pin the exact genesis and
+two rule IDs in emergency_git.py. Both rules currently deny bypass. The
+read-only emergency_audit.locked check must never authorize an operation.
+
+Before enabling any writer, independently verify the installation selection
+with an administrator reader and the effective token scope with its own
+installation reader. Do not derive both from one narrowed token. Provide
+fresh complete responses to emergency_audit.Auditor via trusted adapters.
+Keep the signing key outside both controllers and the repository. The auditor
+signs a fresh challenge for each check, including the decision and status.
+No production signer, installation or grant is provisioned in this draft.
+Any future exception requires review and must apply to the update rule only.
+Never bypass deletion, linear history or force-push restrictions.
 The public history shows timing, phase, status, serial and opaque digests.
 A hash does not conceal a guessable identifier. Never commit tickets,
 provider responses, grant IDs, credentials, control vectors or signatures.
@@ -319,5 +337,6 @@ The rehearsal reads full history and stops at 4096 existing commits. Qualify
 latency and plan reviewed archival well before that limit. Never use a CI
 cache or ephemeral filesystem as the authoritative record.
 
-Run python -m unittest test_independent_observer test_emergency_git from
+Run python -m unittest test_independent_observer test_emergency_git
+test_emergency_audit test_baseline_preflight as one command from
 ops/apex-aaaa. All Git test remotes are disposable local bare repositories.

@@ -136,7 +136,8 @@ export async function verifyFirstEnrollment(envelope,env,manifest){
   const verified=await authenticate(envelope,env);
   if(!verified)return null;
   const {body:b,digest}=verified;
-  if(!exact(manifest,['objectId','oldGrants','grants','baselines','control','ordinaryCheckpoint'])||
+  if(!hash(manifest?.seedDigest))return null;
+  if(!exact(manifest,['objectId','oldGrants','grants','baselines','control','ordinaryCheckpoint','seedDigest'])||
      !hash(manifest.objectId)||!['oldGrants','grants','baselines'].every(k=>exact(manifest[k],SINKS))||
      !exact(b,['version','scope','op','manifestDigest','from','to','stamp','nonce','drain','fences','settlement'])||
      b.version!==1||b.op!=='enroll-actions'||!scope(b.scope)||b.from!=='actions'||b.to!=='actions'||

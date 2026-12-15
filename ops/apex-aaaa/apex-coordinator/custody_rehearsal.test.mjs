@@ -335,12 +335,15 @@ test('private ingress verifies the signed audience before reaching the exclusive
 });
 
 import {enrollActions} from './first_enrollment.mjs';
-function installation(t){
+async function installation(t){
   const f=fixture(t,true),objectId=random();
   const id={equals:x=>x===objectId,toString:()=>objectId};
   const env={...f.env,APEX_PRIVATE_BROKER:{idFromName:k=>k==='sam-apex-private-v1'?objectId:null}};
   const manifest={objectId,control,ordinaryCheckpoint:cp,oldGrants:map(random),
     grants:map(s=>f.providers[s].grantId),baselines:{...f.values}};
+  const sample=baselineSample(),seed=await prepareBaseline(sample);
+  Object.assign(manifest,seed.manifest);
+  Object.assign(f.values,seed.manifest.baselines);
   const evidence=()=>({at:now,receipt:random()});
   async function signFirst(edit=()=>{}){
     const b={version:1,scope:'apex-a-aaaa-only',op:'enroll-actions',from:'actions',to:'actions',
@@ -356,11 +359,11 @@ function installation(t){
     return {body,approval:mac(env.APEX_OPERATOR_APPROVAL_KEY,'approval'),
       verification:mac(env.APEX_OPERATOR_VERIFIER_KEY,'verification')};
   }
-  const install=(e,clock=()=>now)=>enrollActions({id,storage:f.storage},env,manifest,e,clock);
+  const install=(e,clock=()=>now,input=sample)=>enrollActions({id,storage:f.storage},env,manifest,e,clock,input);
   return {...f,manifest,signFirst,install};
 }
 test('empty store to Actions once, reopen and reverse a full handoff',async t=>{
-  const f=installation(t),e=await f.signFirst();
+  const f=await installation(t),e=await f.signFirst();
   assert.deepEqual((await Promise.all([f.install(e),f.install(e)])).sort(),[false,true]);
   f.reopen();
   assert.equal(f.bind().enrolled('actions'),true);
@@ -383,9 +386,9 @@ test('empty store to Actions once, reopen and reverse a full handoff',async t=>{
   }
   assert.equal(await f.install(await f.signFirst()),false);
 });
-test('any interrupted setup rolls back all seven records, even after reopen',async t=>{
-  for(let i=1;i<=7;i++){
-    const f=installation(t),put=f.kv.put,e=await f.signFirst();
+test('any interrupted setup rolls back all ten records, even after reopen',async t=>{
+  for(let i=1;i<=10;i++){
+    const f=await installation(t),put=f.kv.put,e=await f.signFirst();
     let n=0;
     f.kv.put=(k,v)=>{put(k,v);if(++n===i)throw Error('disk');};
     await assert.rejects(f.install(e),/disk/);
@@ -395,7 +398,7 @@ test('any interrupted setup rolls back all seven records, even after reopen',asy
 });
 test('prior unrelated KV or SQL state cannot be silently adopted',async t=>{
   for(const sql of [false,true]){
-    const f=installation(t);
+    const f=await installation(t);
     if(sql)f.storage.sql.exec('CREATE TABLE prior(x INTEGER)');
     else f.kv.put('unrelated',false);
     assert.equal(await f.install(await f.signFirst()),false);
@@ -403,7 +406,7 @@ test('prior unrelated KV or SQL state cannot be silently adopted',async t=>{
   }
 });
 test('first enrollment requires exact evidence, object, fresh clock and signatures',async t=>{
-  const f=installation(t),e=await f.signFirst();
+  const f=await installation(t),e=await f.signFirst();
   for(const edit of [b=>b.to='northflank',b=>b.drain.runningJobs++,b=>b.fences.cloudflare.oldGrantDenied=false,
       b=>b.fences.recovery.newGrant=random(),b=>b.settlement.desec.pending++,
       b=>b.settlement.cloudflare.evidence.at--,b=>b.settlement.recovery.readback=random(),
@@ -421,7 +424,7 @@ test('first enrollment requires exact evidence, object, fresh clock and signatur
   assert.equal(f.state(),undefined);
 });
 test('rollback cannot recycle the direct or a prior broker grant across sinks',async t=>{
-  const f=installation(t);
+  const f=await installation(t);
   assert.equal(await f.install(await f.signFirst()),true);
   assert.equal(await f.transfer('freeze','actions','northflank'),true);
   assert.equal(await f.transfer('activate','actions','northflank'),true);
@@ -433,4 +436,116 @@ test('rollback cannot recycle the direct or a prior broker grant across sinks',a
     assert.equal(f.state().owner,null);
   }
   assert.equal(await f.transfer('activate','northflank','actions'),true);
+});
+
+import {prepareBaseline} from './initial_baseline.mjs';
+import {domain,protectedA,labels,inventory} from './native_inventory.mjs';
+import {settledMirror,scheduledReceiver} from './native_schedule.mjs';
+
+function baselineSample(){
+  const record=(content,type)=>({name:domain,type,content,ttl:900,proxied:false});
+  const saved={version:3,phase:'active',closed_at:null,retired:[],
+    records:[record('2606:4700:4700::1111','AAAA'),record('8.8.8.8','A')]};
+  const cloudflare=[record(protectedA,'A'),...saved.records,
+    {...record('1.1.1.1','A'),comment:labels['4'].A},
+    {...record('9.9.9.9','A'),comment:labels['25'].A}]
+    .map((v,i)=>({...v,id:i.toString(16).padStart(32,'0')}));
+  const desec=['A','AAAA'].map(type=>({type,ttl:900,domain,subname:'',touched:'2026-12-15T00:00:00Z',
+    records:cloudflare.filter(r=>r.type===type).map(r=>r.content)}));
+  const payload={A:{desec_managed:['1.1.1.1']},AAAA:{desec_managed:null},alerts:[],
+    bunny:{eligibility_version:3,published:{'9.9.9.9':{failures:0,incident:false}},
+      reported_publication:{A:['9.9.9.9']}}};
+  return {control:structuredClone(control),cloudflare,desec,saved,payload};
+}
+
+async function seededFixture(t){
+  const f=await installation(t),input=baselineSample(),seed=await prepareBaseline(input);
+  Object.assign(f.manifest,seed.manifest);
+  Object.assign(f.values,seed.manifest.baselines);
+  return {...f,input,seed,signature:await f.signFirst()};
+}
+
+test('signed baseline survives reopen and first idle wake without deSEC or a synthetic switch',async t=>{
+  const f=await seededFixture(t);
+  f.input.cloudflare.reverse();f.input.desec.reverse();f.input.desec[1].records.reverse();
+  assert.equal(await f.install(f.signature,undefined,f.input),true);
+  f.reopen();
+  assert.equal(f.state().last,null);
+  assert.equal(f.kv.get('routine-checkpoint-v1').verified,false);
+  assert.deepEqual(Object.values(f.kv.get('globalping-budget-v1').minutes),[250]);
+  assert.deepEqual(await settledMirror(f.storage,f.state()),f.seed.sets);
+  let samples=0;
+  const issueSet={control};
+  const wake=scheduledReceiver({storage:f.storage,read:f.state,clock:()=>now,
+    cloud:()=>{samples++;return inventory(f.input.cloudflare);},controls:()=>issueSet,
+    evidence:()=>({retire:[],add:[],mirror:[],checkpoint:f.kv.get('routine-checkpoint-v1')})});
+  assert.equal(await wake({issueSet,kind:'bunny',permitted:()=>true,call:()=>assert.fail('unexpected dispatch')}),true);
+  assert.equal(samples,1);
+  assert.equal(f.kv.get('routine-checkpoint-v1').verified,true);
+  assert.equal(f.state().last,null);
+  assert.equal(await f.install(f.signature,undefined,f.input),false);
+  const s=f.state();
+  for(const patch of [{epoch:2},{owner:'northflank'},{active:{}},{handoff:null},{last:{}}])
+    await assert.rejects(settledMirror(f.storage,{...s,...patch}));
+  const row=f.kv.get('native-mirror-v1');
+  row.sets.A.records.pop();f.kv.put('native-mirror-v1',row);
+  await assert.rejects(settledMirror(f.storage,s));
+});
+
+test('missing, stale or substituted signed seed leaves object blank',async t=>{
+  const f=await seededFixture(t);
+  assert.equal(await f.install(f.signature,undefined,null),false);
+  assert.equal(await f.install(f.signature,()=>now+31000,f.input),false);
+  for(const mutate of [v=>v.payload.alerts.push({}),v=>v.desec[0].touched='different',
+    v=>v.cloudflare[0].tags=['changed'],v=>v.control['4'].revision='2020-01-01T00:00:00Z']){
+    const changed=structuredClone(f.input);mutate(changed);
+    assert.equal(await f.install(f.signature,undefined,changed),false);
+  }
+  assert.deepEqual(f.kv.list({limit:1}),[]);
+});
+
+test('baseline rejects provider, ordinary, managed ownership and TTL drift',async()=>{
+  for(const mutate of [v=>v.desec[0].records.pop(),v=>v.desec[1].ttl=300,
+    v=>v.desec[0].records.push('8.8.8.8'),v=>v.cloudflare[1].proxied=true,
+    v=>v.saved.records.pop(),v=>v.control['32'].mode='STOP',v=>v.control['25'].mode='STOP',
+    v=>v.payload.A.desec_managed=['8.8.8.8'],v=>v.payload.bunny.published={},
+    v=>v.payload.bunny.reported_publication.A.push('1.1.1.1'),v=>v.cloudflare[0].name='www.'+domain]){
+    const input=baselineSample();mutate(input);await assert.rejects(prepareBaseline(input));
+  }
+});
+
+test('interrupted install rolls back budget, mirror, checkpoint and custody together',async t=>{
+  const f=await seededFixture(t),put=f.kv.put;
+  f.kv.put=(k,v)=>{if(k==='apex-v1')throw Error('interrupted');put(k,v);};
+  await assert.rejects(f.install(f.signature,undefined,f.input),/interrupted/);
+  f.reopen();
+  assert.deepEqual(f.kv.list({limit:1}),[]);
+});
+
+test('all eight initial switch combinations survive reversed provider order',async()=>{
+  for(let mask=0;mask<8;mask++){
+    const x=baselineSample();
+    if(!(mask&1)){
+      x.control['4'].mode='STOP';
+      x.cloudflare=x.cloudflare.filter(r=>r.comment!==labels['4'].A);
+      x.payload.A.desec_managed=null;
+    }
+    if(!(mask&2)){
+      x.control['25'].mode='STOP';
+      x.cloudflare=x.cloudflare.filter(r=>r.comment!==labels['25'].A);
+      x.payload.bunny.published={};x.payload.bunny.reported_publication={};
+    }
+    if(!(mask&4)){
+      x.control['32'].mode='STOP';
+      x.saved.phase='paused';x.saved.closed_at=x.control['32'].revision;
+      x.cloudflare=x.cloudflare.filter(r=>r.content===protectedA||r.comment);
+    }
+    for(const r of x.desec)r.records=x.cloudflare.filter(v=>v.type===r.type).map(v=>v.content);
+    x.desec=x.desec.filter(r=>r.records.length);
+    const expected=await prepareBaseline(x);
+    x.cloudflare.reverse();x.desec.reverse();
+    for(const r of x.desec)r.records.reverse();
+    assert.deepEqual(await prepareBaseline(x),expected);
+    assert.equal(expected.manifest.ordinaryCheckpoint.records.length,2);
+  }
 });

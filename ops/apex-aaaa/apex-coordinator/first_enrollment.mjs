@@ -4,13 +4,22 @@
 import {initialState,transition} from './state.mjs';
 import {verifyFirstEnrollment} from './operator_handoff.mjs';
 
-export async function enrollActions(ctx,env,expected,envelope,clock=Date.now){
+import {prepareBaseline} from './initial_baseline.mjs';
+import {same} from './native_inventory.mjs';
+import {routineOperation} from './routine_store.mjs';
+
+export async function enrollActions(ctx,env,expected,envelope,clock=Date.now,input=undefined){
   const manifest=structuredClone(expected);
   if(!ctx.id.equals(env.APEX_PRIVATE_BROKER.idFromName('sam-apex-private-v1'))||
      ctx.id.toString()!==manifest?.objectId)return false;
   const start=clock();
   const check=await verifyFirstEnrollment(envelope,env,manifest);
   if(!check||!check(start))return false;
+  let seed;
+  try{
+    seed=await prepareBaseline(input);
+    if(!Object.entries(seed.manifest).every(([k,v])=>same(manifest[k],v)))return false;
+  }catch{return false;}
   const {storage}=ctx,{kv,sql}=storage;
   return storage.transactionSync(()=>{
     const now=clock(),proof=check(now);
@@ -24,6 +33,11 @@ export async function enrollActions(ctx,env,expected,envelope,clock=Date.now){
         control,ordinaryCheckpoint,evidence:proof.digest}).state;
     }catch{return false;}
     // Let storage exceptions escape so a partial install can never commit.
+    const seeded=routineOperation(kv,state,{op:'checkpoint-seed',epoch:state.epoch,
+      control,source:manifest.baselines.cloudflare,payload:seed.payload},'actions',now);
+    if(seeded?.generation!==1)throw Error('invalid initial checkpoint');
+    kv.put('native-mirror-v1',{actor:'actions',epoch:state.epoch,sets:seed.sets,
+      enrollment:proof.digest,baseline:manifest.baselines.desec});
     for(const id of Object.values(manifest.oldGrants))kv.put('retired-grant-v1:'+id,proof.digest);
     kv.put('operator-ledger-v1',{lastNow:now,handoff:null,enrolled:{owner:'actions',grants},
       entries:[{nonce:proof.nonce,until:proof.until}]});

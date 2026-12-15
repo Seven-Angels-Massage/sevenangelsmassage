@@ -47,6 +47,14 @@ export async function deliver({call,transport,delivery,guard,clock,start,cp,cont
 // completes. Unknown, cancelled or transferred state never triggers a GET.
 export async function settledMirror(storage,s){
   const last=s.last, row=storage.kv.get('native-mirror-v1');
+  // Initial signed settlement is distinct from a completed switch. Only
+  // usable in the original epoch, before any reservation has completed.
+  if(last===null&&s.epoch===1&&row?.enrollment){
+    check(s.active===null&&s.owner==='actions'&&row.actor===s.owner&&row.epoch===1&&
+      s.handoff?.to==='actions'&&s.handoff.evidence===row.enrollment&&
+      same(s.observed,s.applied)&&await digest(pair(row.sets))===row.baseline);
+    return row.sets;
+  }
   check(s.active===null&&last?.outcome==='verified'&&last.actor===s.owner&&
     last.epoch+1===s.epoch&&last.stages.desec==='verified'&&row?.epoch===last.epoch&&
     row.actor===s.owner&&await digest(pair(row.sets))===last.plan.targets.desec);
