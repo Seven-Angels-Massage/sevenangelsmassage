@@ -119,8 +119,10 @@ class Durable:
         return {"generation":loaded["generation"],"payload":validated(payload)}
 
     def save_nochange(self, prepared, control):
-        require(prepared.plan is None and prepared.control==control and self.read_controls()==control and
-                self.providers.source()==prepared.before, "No-change proof superseded")
+        # Save the observation itself. The coordinator checks epoch, generation
+        # and controls. This checkpoint never authorizes a provider write.
+        require(prepared.plan is None and prepared.control==control and self.read_controls()==control,
+                "No-change proof superseded")
         if prepared.initial is not None:
             require(self.providers.bulk.snapshot_pair()==prepared.initial,"No-change deSEC snapshot changed")
         self.rpc({"op":"observe","control":control})

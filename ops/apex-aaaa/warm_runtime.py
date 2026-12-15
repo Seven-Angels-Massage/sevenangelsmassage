@@ -99,8 +99,14 @@ class Runtime:
                 if not scheduled:
                     return result("idle")
                 ordinary_complete = False
+                # Only this tick may reuse an unchanged apex inventory. A
+                # switch, changed ordinary records or failure never publishes one.
+                samples = []
                 if control["32"]["mode"] == "START":
-                    _, complete = self.reserved.ordinary_normal()
+                    opts = ({"on_unchanged": samples.append}
+                            if isinstance(self.managed_plan, warm_routine.ManagedPlanner)
+                            and self.managed_plan.providers is self.reserved.providers else {})
+                    _, complete = self.reserved.ordinary_normal(**opts)
                     if not complete:
                         return result("held-unsettled", 32)
                     ordinary_complete = True
@@ -111,7 +117,8 @@ class Runtime:
                     self.rpc({"op":"observe","control":current})
                     if current != control:
                         return result("superseded")
-                    proposal = self.managed_plan(control)
+                    proposal = (self.managed_plan(control, inventory_sample=samples[0])
+                                if samples else self.managed_plan(control))
                     if proposal is not None:
                         before, initial, plan = proposal
                         opts={}

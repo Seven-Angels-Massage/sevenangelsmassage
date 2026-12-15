@@ -147,7 +147,7 @@ class ManagedPlanner:
         return self.durable.start_bunny(control=control,token=self.start_token,
                   **({"probe_runner":self.probes.run} if self.probes is not None else {}))
 
-    def __call__(self, control):
+    def __call__(self, control, *, inventory_sample=None):
         # Single scheduler. Consume evidence even on exceptions/restarts:
         # a prior observation cannot authorize a write by itself.
         previous, self.pending_pair = self.pending_pair, None
@@ -166,7 +166,7 @@ class ManagedPlanner:
         # rather than multiplying GitHub reads in the planning sandbox.
         def states():
             return captured
-        before = self.providers.source()
+        before = self.providers.source() if inventory_sample is None else inventory_sample
         inventory = Inventory(before, self.providers.bulk.snapshot_pair)
         ready = None
         ready_lock = Lock()
@@ -174,6 +174,8 @@ class ManagedPlanner:
             nonlocal ready
             with ready_lock:
                 if ready is None:
+                    # A failed first attempt must not let the sibling family retry.
+                    ready = False
                     ready = self.source_ready() is True
                 return ready
         a, aaaa = CFA(inventory, source_ready), CFAAAA(inventory, source_ready)
@@ -216,8 +218,6 @@ class ManagedPlanner:
                 and coordinator.result.done() and coordinator.result.exception() is None
                 and set(coordinator.plans)=={"A","AAAA"}, "Managed routine pair held")
         fresh_states()
-        if ready is True:
-            require(self.source_ready() is True, "Managed source changed during planning")
         after = ordinary_apex.inventory_rows(inventory.list_name(dns.DOMAIN))
         live, target = live_view(before), live_view(after)
         targets = {kind: coordinator.plans[kind].target for kind in ("A","AAAA")}
@@ -255,6 +255,9 @@ class ManagedPlanner:
         initial = inventory.initial
         if target == live and current == initial:
             return unchanged()
+        # Reconfirm managed-source eligibility only when a write is proposed.
+        if ready is True:
+            require(self.source_ready() is True, "Managed source changed during planning")
         batch = {"deletes":[{"id":before[ip][0]} for ip in sorted(live.keys()-target.keys())],
                  "posts":[target[ip] for ip in sorted(target.keys()-live.keys())]}
         return Prepared(before, initial, apex_switch.Plan(batch,target,targets),

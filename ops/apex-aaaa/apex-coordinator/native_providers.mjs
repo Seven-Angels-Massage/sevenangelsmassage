@@ -69,16 +69,12 @@ export async function nativeBroker(storage,{admission,credentials,grants,evidenc
     return data;
   }
   async function cloud(){
-    const rows=[];let total;
-    for(let page=1;page<=5;page++){
-      const {result,result_info:i}=await api('cloudflare',cf+'?name='+domain+'&per_page=100&page='+page);
-      check(Array.isArray(result)&&i.page===page&&i.count===result.length&&result.length<=100&&
-        Number.isSafeInteger(i.total_count)&&i.total_count>0&&i.total_count<=500&&
-        i.total_pages===Math.ceil(i.total_count/100)&&(page===1||total===i.total_count));
-      total=i.total_count;rows.push(...result);
-      if(page===i.total_pages){check(rows.length===total);return inventory(rows);}
-    }
-    throw Error('incomplete inventory');
+    // One response for the entire supported inventory. Never act on a
+    // partial page, retry a failed GET or silently truncate the zone.
+    const {result,result_info:i}=await api('cloudflare',cf+'?name='+domain+'&per_page=500&page=1');
+    check(Array.isArray(result)&&result.length>0&&result.length<=500&&
+      i.page===1&&i.total_pages===1&&i.count===result.length&&i.total_count===result.length);
+    return inventory(result);
   }
   async function mirror(){return rrsets(await api('desec',ds+'?subname='));}
   async function saved(){

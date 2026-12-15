@@ -53,6 +53,25 @@ export async function settledMirror(storage,s){
   return row.sets;
 }
 export function scheduledReceiver({storage,read,cloud,controls,evidence,clock,delivery,transport}){
+  // Persist only the attempted minute. A cold start, failed GET or stale
+  // epoch must hold until the next minute, never replay the request.
+  let sample;
+  function inventory(minute,s,control){
+    const key='native-cf-poll-minute-v1';
+    if(sample?.minute===minute){
+      check(sample.epoch===s.epoch&&same(sample.control,control));
+      return sample.pending;
+    }
+    storage.transactionSync(()=>{
+      const prior=storage.kv.get(key);
+      check(Number.isSafeInteger(minute)&&minute>=0&&
+        (prior===undefined||Number.isSafeInteger(prior)&&prior<minute));
+      storage.kv.put(key,minute);
+    });
+    // Overlapping routine and Bunny wakes share even an unsuccessful attempt.
+    sample={minute,epoch:s.epoch,control:structuredClone(control),pending:Promise.resolve().then(cloud)};
+    return sample.pending;
+  }
   return async({kind,issueSet,call,permitted})=>{
     const start=clock(),s=read(),{control}=issueSet;
     const guard=()=>{
@@ -62,7 +81,11 @@ export function scheduledReceiver({storage,read,cloud,controls,evidence,clock,de
     guard();
     if(kind==='routine')endpoints(delivery);
     else check(kind==='bunny'&&control['25'].mode==='START');
-    const [before,initial]=await Promise.all([cloud(),settledMirror(storage,s)]);
+    const initial=await settledMirror(storage,s);
+    const minute=Math.floor(clock()/60000);
+    guard();check(read().epoch===s.epoch);
+    const before=structuredClone(await inventory(minute,s,control));
+    guard();check(read().epoch===s.epoch&&Math.floor(clock()/60000)===minute);
     const input={kind:'routine',scope:kind,control,epoch:s.epoch,before,initial};
     const proof=await evidence(structuredClone(input));
     const detail={scope:kind,routineCheckpoint:proof.checkpoint};
@@ -72,14 +95,13 @@ export function scheduledReceiver({storage,read,cloud,controls,evidence,clock,de
     const targets=c.plan.journal.targets;
     let epoch=s.epoch;
     if(same(view(before),targets.cloudflare)&&same(pair(initial),targets.desec)){
-      // No dispatch or journal growth on unchanged cycles. Recheck the
-      // snapshot and evidence before committing just the checkpoint.
-      const [rows,sets,issues]=await Promise.all([cloud(),settledMirror(storage,read()),controls()]);
-      check(same(rows,before)&&same(sets,initial)&&same(issues.control,control));
-      const source=await digest(view(rows));
+      // No mutation. Bind the checkpoint to the original minute sample.
+      const [sets,issues]=await Promise.all([settledMirror(storage,read()),controls()]);
+      check(same(sets,initial)&&same(issues.control,control));
+      const source=await digest(view(before));
       check(same(proof,await evidence(input)));
       storage.transactionSync(()=>{
-        guard();check(read().epoch===epoch);
+        guard();check(read().epoch===epoch&&Math.floor(clock()/60000)===minute);
         check(routineOperation(storage.kv,read(),{op:'checkpoint-save',control,epoch,source,
           generation:proof.checkpoint.generation,payload:proof.checkpoint.payload},'actions',clock()));
       });

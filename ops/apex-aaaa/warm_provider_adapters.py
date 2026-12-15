@@ -208,7 +208,7 @@ class Reserved:
         except Exception:
             return outcomes, False
 
-    def ordinary_normal(self):
+    def ordinary_normal(self, *, on_unchanged=None):
         status = self.rpc({"op": "status"})
         control = self.read_controls()
         require(status["applied"] == control and control["32"]["mode"] == "START",
@@ -223,6 +223,8 @@ class Reserved:
             # fresh provider verification on an inventory-only tick.
             require(checkpoint(ordinary_state.initial([row for _, row in ordinary.ordinary(before).values()])) == prior,
                     "Ordinary recovery metadata needs review")
+            if on_unchanged is not None:
+                on_unchanged(before)
             return {"desec": "standby"}, True
         require(self.read_controls() == control and self.providers.source() == before and
                 self.rpc({"op":"status"}) == status, "Ordinary change superseded")

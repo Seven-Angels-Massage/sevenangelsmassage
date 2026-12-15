@@ -174,14 +174,28 @@ class DurablePlannerTests(TestCase):
             state["surveyed_at"]=bunny.chat.stamp(now)
             return {},[bunny.Alert("A","https_failure",("84.17.46.51",))],self.t.bunny
         self.t.test.runtime.managed_plan=self.t.planner
+        self.fixture.provider.source=Mock(wraps=self.fixture.provider.source)
+        self.t.planner.source_ready=Mock(return_value=True)
         with patch.object(bunny,"observe",side_effect=observe), \
              patch.object(dual_controller,"observe_managed_source",return_value=("sync",self.t.desired["AAAA"],"DUAL_SYNC")), \
              patch("managed_discovery.enabled",return_value=False):
             result=Scheduler(self.t.test.runtime).poll()
+        self.fixture.provider.source.assert_called_once_with()
+        self.assertLessEqual(self.t.planner.source_ready.call_count,1)
+        self.t.read_pair.assert_not_called()
         self.assertEqual(result.status,"routine-checkpoint-verified")
         self.assertEqual(self.cp["generation"],2)
         self.assertEqual(self.fixture.wire.calls,[])
         self.assertEqual(self.cp["payload"]["alerts"][0]["kind"],"https_failure")
+
+    def test_failed_inventory_never_retries_or_reports_success(self):
+        self.t.test.runtime.managed_plan=self.t.planner
+        self.fixture.provider.source=Mock(side_effect=dns.ControllerError("read failed"))
+        result=Scheduler(self.t.test.runtime).poll()
+        self.fixture.provider.source.assert_called_once_with()
+        self.assertIsNone(result.cycle)
+        self.assertEqual(self.cp["generation"],1)
+        self.t.read_pair.assert_not_called()
 
     def test_seed_requires_actual_matching_provider_and_bunny_ownership(self):
         payload=deepcopy(self.cp["payload"])

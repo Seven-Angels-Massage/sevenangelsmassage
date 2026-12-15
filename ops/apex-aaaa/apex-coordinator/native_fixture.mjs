@@ -55,7 +55,7 @@ export async function exercise(storage,v,actor,fault='',latency=0){
     if(u.hostname==='api.cloudflare.com'){
       auth('cloudflare');
       if(m==='GET'){
-        ok(u.searchParams.get('name')===domain,'scope');
+        ok(u.searchParams.get('name')===domain&&u.searchParams.get('page')==='1'&&u.searchParams.get('per_page')==='500','scope');
         const result=Object.values(rows).reverse().map(([id,r])=>({id,...r}));
         return reply({success:true,result,result_info:{total_count:result.length,total_pages:1,page:1,count:result.length}});
       }
@@ -94,8 +94,10 @@ export async function exercise(storage,v,actor,fault='',latency=0){
     if(fault==='mismatch')return reply({content:{sha}});
     return reply({content:{sha:await blobSha(bytes.encode(encode(saved)))}});
   }
-  const options={admission,credentials:tokens,grants,transport,
-    evidence:input=>localEvidence(storage,input)};
+  let offset=0;
+  const clock=()=>Date.now()+offset;
+  const options={admission,credentials:tokens,grants,transport,clock,
+    evidence:input=>localEvidence(storage,input,clock())};
   if(wake){
     options.wakeKey=v.wakeKey;
     options.delivery={chat:'https://chat.googleapis.com/v1/spaces/test/messages?key=mock&token=mock',
@@ -195,6 +197,7 @@ export async function exercise(storage,v,actor,fault='',latency=0){
       const input={kind:'routine',scope:kind,epoch:state().epoch,control,before:rows,initial:sets};
       const next=kv.get('routine-checkpoint-v1');
       const bunny=kind==='bunny';
+      if(!bunny)offset=60000; // routine wake follows the Bunny change by one minute
       if(bunny)next.payload.bunny.published[ip]={failures:0,incident:false};
       const routine={add:bunny?[row]:[],retire:[],mirror:bunny?[ip]:[],
         checkpoint:{generation:next.generation,payload:next.payload}};
@@ -214,7 +217,7 @@ export async function exercise(storage,v,actor,fault='',latency=0){
         ok(rejected,'unverified address');
 
       }
-      await recordObservation(storage,input,observe);
+      await recordObservation(storage,input,observe,clock);
       const priorCalls=dsCalls;
       const reply=await dispatch();
       ok(bunny?dsCalls>priorCalls:dsCalls===priorCalls,'only confirmed change opens deSEC');

@@ -51,7 +51,7 @@ class NativeBroker(TestCase):
             v['wakes'].append(dict(raw=raw.decode(),signature=bridge.mac(key,b'wake',raw)))
         v['schedules']=[]
         for i,kind in enumerate(('bunny','routine'),start=7):
-            raw=bridge.encode(dict(run=str(i),nonce=secrets.token_hex(16),stamp=int(time.time()),
+            raw=bridge.encode(dict(run=str(i),nonce=secrets.token_hex(16),stamp=int(time.time())+(i-7)*60,
                                     kind=kind,event=None,revision=v['revision']))
             v['schedules'].append(dict(raw=raw.decode(),signature=bridge.mac(key,b'wake',raw)))
         p=subprocess.run(['node',script],input=json.dumps(v),capture_output=True,text=True,timeout=40)

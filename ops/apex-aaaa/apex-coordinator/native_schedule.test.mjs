@@ -135,9 +135,13 @@ test('an hour of 1-minute and 5-minute idle wakes never consults a live mirror',
     plan:{targets:{desec:await digest(pair(sets))}}};
   map.set('native-mirror-v1',{actor:s.owner,epoch:2,sets});
   Object.assign(map.get('routine-checkpoint-v1'),{source,epoch:s.epoch,control:input.control,verified:true});
-  let now=1,reads=0,heartbeats=0,proposals=0;
+  let now=1,reads=0,heartbeats=0,proposals=0,cf=0,fail=false;
   const issueSet={control:input.control};
-  const receive=scheduledReceiver({storage,read:()=>s,cloud:async()=>before,controls:async()=>issueSet,
+  const create=()=>scheduledReceiver({storage,read:()=>s,cloud:async()=>{
+    cf++;
+    if(fail)throw Error('failed Cloudflare read');
+    return before;
+  },controls:async()=>issueSet,
     mirror:()=>{reads++;throw Error('unexpected deSEC API');},
     evidence:async i=>{
       assert.deepEqual(i.initial,sets);
@@ -153,13 +157,30 @@ test('an hour of 1-minute and 5-minute idle wakes never consults a live mirror',
     if(c.op==='cycle-ack')return {acknowledged:true};
     proposals++;throw Error('unexpected admission');
   };
+  let receive=create();
   const tick=kind=>receive({kind,issueSet,call,permitted:()=>true});
   for(let minute=1;minute<=60;minute++){
     now=minute*60000;
     assert.equal(await tick('routine'),true);
     if(minute%5===0)assert.equal(await tick('bunny'),true);
   }
+  assert.equal(cf,60);
+  now+=60000;fail=true;
+  const failures=await Promise.allSettled([tick('routine'),tick('bunny')]);
+  assert.ok(failures.every(r=>r.status==='rejected'));
+  assert.equal(cf,61);
+  fail=false;
+  await assert.rejects(tick('routine'));
+  receive=create();
+  await assert.rejects(tick('routine'));
+  assert.equal(cf,61);
+  now+=60000;
+  assert.equal(await tick('bunny'),true);
+  assert.equal(cf,62);
+  now-=60000;
+  await assert.rejects(tick('routine'));
   map.delete('native-mirror-v1');
   await assert.rejects(tick('routine'));
+  assert.equal(cf,62);
   assert.deepEqual({reads,proposals,heartbeats},{reads:0,proposals:0,heartbeats:60});
 });
