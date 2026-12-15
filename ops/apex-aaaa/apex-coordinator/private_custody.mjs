@@ -117,6 +117,14 @@ export async function transferCustody(storage,envelope,env,clock=Date.now){
     }else if(ledger.handoff!==null||!ledger.enrolled)return false;
     const result=applyHandoff(current,ledger,admitted,clock());
     if(!result.accepted)return false;
+    // A reverse transfer must never resurrect a retired credential, even
+    // across providers, restarts or after operator nonce entries expire.
+    const fences=admitted.body.fences;
+    if(admitted.body.op==='activate'){
+      if(stages.some(s=>kv.get('retired-grant-v1:'+fences[s].newGrant)!==undefined))return false;
+    }else{
+      for(const s of stages)kv.put('retired-grant-v1:'+fences[s].oldGrant,admitted.digest);
+    }
     kv.put('operator-ledger-v1',result.ledger);
     kv.put('apex-v1',result.state);
     return true;

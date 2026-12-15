@@ -69,7 +69,8 @@ function valid(body,state,now){
     !Array.isArray(body.ordinaryCheckpoint.records)))return false;
   return true;
 }
-export async function verifyHandoff(envelope,env,state,now=Date.now()){
+async function authenticate(envelope,env){
+  envelope=structuredClone(envelope);
   try{
     if(!exact(envelope,['body','approval','verification'])||typeof envelope.body!=='string'||
        enc.encode(envelope.body).length>MAX_BODY||!hash(envelope.approval)||!hash(envelope.verification))return null;
@@ -80,7 +81,12 @@ export async function verifyHandoff(envelope,env,state,now=Date.now()){
       const key=await crypto.subtle.importKey('raw',unhex(secrets[i]),{name:'HMAC',hash:'SHA-256'},false,['verify']);
       if(!await crypto.subtle.verify('HMAC',key,unhex(envelope[role]),enc.encode(signedBytes(role,digest))))return null;
     }
-    const body=JSON.parse(envelope.body),before=snapshot(state);
+    return {body:JSON.parse(envelope.body),digest};
+  }catch{return null;}
+}
+export async function verifyHandoff(envelope,env,state,now=Date.now()){
+  try{
+    const {body,digest}=await authenticate(envelope,env),before=snapshot(state);
     if(!valid(body,state,now)||body.stateDigest!==await sha256(before))return null;
     // Returned only to trusted internal caller; never accept admitted objects
     // from an RPC. Recheck snapshot and freshness inside durable transaction.
@@ -121,4 +127,32 @@ export function applyHandoff(current,ledger,admitted,now=Date.now()){
       oldGrants:Object.fromEntries(SINKS.map(s=>[s,b.fences[s].oldGrant]))};
     return {state,ledger:updated,accepted:true};
   }catch{return {...deny,ledger:updated};}
+}
+
+// This distinct operation cannot pass verifyHandoff. The manifest is pinned
+// by the private installer independently of the two signatures. No caller
+// selects the first controller, the object, grant bundle or readback.
+export async function verifyFirstEnrollment(envelope,env,manifest){
+  const verified=await authenticate(envelope,env);
+  if(!verified)return null;
+  const {body:b,digest}=verified;
+  if(!exact(manifest,['objectId','oldGrants','grants','baselines','control','ordinaryCheckpoint'])||
+     !hash(manifest.objectId)||!['oldGrants','grants','baselines'].every(k=>exact(manifest[k],SINKS))||
+     !exact(b,['version','scope','op','manifestDigest','from','to','stamp','nonce','drain','fences','settlement'])||
+     b.version!==1||b.op!=='enroll-actions'||!scope(b.scope)||b.from!=='actions'||b.to!=='actions'||
+     typeof b.nonce!=='string'||!NONCE.test(b.nonce)||!exact(b.fences,SINKS)||!exact(b.settlement,SINKS)||
+     b.manifestDigest!==await sha256(snapshot(manifest)))return null;
+  const ids=SINKS.flatMap(k=>[manifest.oldGrants[k],manifest.grants[k]]);
+  if(new Set(ids).size!==ids.length)return null;
+  // Revalidate timestamps at the synchronous storage boundary.
+  return now=>{
+    if(!Number.isSafeInteger(now)||now<=0||!stamp(b.stamp,now)||!drain(b.drain,'actions',now))return null;
+    for(const s of SINKS){
+      const f=b.fences[s],v=b.settlement[s];
+      if(!fence(f,'activate',now)||f.oldGrant!==manifest.oldGrants[s]||f.newGrant!==manifest.grants[s]||
+         !settled(v,'not-in-plan',now)||v.disposition!=='settled'||v.readback!==manifest.baselines[s]||
+         v.evidence.at<Math.max(f.evidence.at,b.drain.evidence.at))return null;
+    }
+    return {digest,nonce:b.nonce,until:b.stamp+MAX_AGE};
+  };
 }

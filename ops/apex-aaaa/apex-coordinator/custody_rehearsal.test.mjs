@@ -18,17 +18,18 @@ const now=1797123200000;
 const control=Object.fromEntries(['4','25','32'].map(k=>[k,{mode:'START',revision:'2000-01-01T00:00:00Z'}]));
 const cp={digest:random(),records:['192.0.2.1']};
 const ledger=()=>({lastNow:0,entries:[]});
-function fixture(t){
+function fixture(t,empty=false){
   const dir=mkdtempSync(join(tmpdir(),'apex-rehearse-'));
   let db;
   const reopen=()=>{
     db?.close();db=new DatabaseSync(join(dir,'state.db'));
-    db.exec('PRAGMA synchronous=FULL; CREATE TABLE IF NOT EXISTS kv(k TEXT PRIMARY KEY,v TEXT)');
+    db.exec('PRAGMA synchronous=FULL; CREATE TABLE IF NOT EXISTS _cf_KV(k TEXT PRIMARY KEY,v TEXT) WITHOUT ROWID');
   };
   reopen();t.after(()=>{db.close();rmSync(dir,{recursive:true,force:true});});
   const kv={
-    get:k=>{const row=db.prepare('SELECT v FROM kv WHERE k=?').get(k);return row&&JSON.parse(row.v);},
-    put:(k,v)=>db.prepare('INSERT OR REPLACE INTO kv VALUES(?,?)').run(k,JSON.stringify(v))
+    list:({limit})=>db.prepare('SELECT k,v FROM _cf_KV LIMIT ?').all(limit),
+    get:k=>{const row=db.prepare('SELECT v FROM _cf_KV WHERE k=?').get(k);return row&&JSON.parse(row.v);},
+    put:(k,v)=>db.prepare('INSERT OR REPLACE INTO _cf_KV VALUES(?,?)').run(k,JSON.stringify(v))
   };
   const sql={exec(query,...args){
     const st=db.prepare(query);
@@ -42,9 +43,9 @@ function fixture(t){
   const state=()=>kv.get('apex-v1');
   const put=s=>kv.put('apex-v1',s);
   const change=(actor,c)=>put(transition(state(),actor,c).state);
-  put(transition(initialState(),'operator',{op:'activate',owner:'actions',control,epoch:0,
+  if(!empty)put(transition(initialState(),'operator',{op:'activate',owner:'actions',control,epoch:0,
     ordinaryCheckpoint:cp,evidence:random()}).state);
-  kv.put('apex-auth-v1',ledger());
+  if(!empty)kv.put('apex-auth-v1',ledger());
 
   const admission={APEX_ADMISSION_ACTIONS_KEY:random(),APEX_ADMISSION_NORTHFLANK_KEY:random()};
   const env={...admission,APEX_OPERATOR_APPROVAL_KEY:random(),APEX_OPERATOR_VERIFIER_KEY:random()};
@@ -95,9 +96,9 @@ function fixture(t){
   }
   // Seed only the SQLite fixture. No production grant is installed here.
   let old=map(s=>providers[s].grantId);
-  kv.put('operator-ledger-v1',{...ledger(),handoff:null,enrolled:{owner:'actions',grants:old}});
-  async function transfer(op,from,to){
-    const s=state(),fresh=map(random),activate=op==='activate';
+  if(!empty)kv.put('operator-ledger-v1',{...ledger(),handoff:null,enrolled:{owner:'actions',grants:old}});
+  async function transfer(op,from,to,fresh=map(random)){
+    const s=state(),activate=op==='activate';
     const evidence=()=>({at:now,receipt:random()});
     const body=JSON.stringify({version:1,scope:'apex-a-aaaa-only',op,from,to,epoch:s.epoch,
       stateDigest:await sha256(snapshot(s)),stamp:now,nonce:random().slice(0,32),
@@ -117,7 +118,7 @@ function fixture(t){
     }
     return ok;
   }
-  return {storage,state,reopen,bind,sign,reserve,transfer,calls,reads,fault,values,providers,kv,sink,admission,
+  return {env,storage,state,reopen,bind,sign,reserve,transfer,calls,reads,fault,values,providers,kv,sink,admission,
     complete:()=>change(state().owner,{op:'complete',epoch:state().epoch,source:trusted.source})};
 }
 
@@ -331,4 +332,105 @@ test('private ingress verifies the signed audience before reaching the exclusive
   assert.equal((await send(packet)).status,409);
   assert.equal(calls,2);
   assert.deepEqual(f.calls,[]);
+});
+
+import {enrollActions} from './first_enrollment.mjs';
+function installation(t){
+  const f=fixture(t,true),objectId=random();
+  const id={equals:x=>x===objectId,toString:()=>objectId};
+  const env={...f.env,APEX_PRIVATE_BROKER:{idFromName:k=>k==='sam-apex-private-v1'?objectId:null}};
+  const manifest={objectId,control,ordinaryCheckpoint:cp,oldGrants:map(random),
+    grants:map(s=>f.providers[s].grantId),baselines:{...f.values}};
+  const evidence=()=>({at:now,receipt:random()});
+  async function signFirst(edit=()=>{}){
+    const b={version:1,scope:'apex-a-aaaa-only',op:'enroll-actions',from:'actions',to:'actions',
+      manifestDigest:await sha256(snapshot(manifest)),stamp:now,nonce:random().slice(0,32),
+      drain:{writer:'actions',schedulerDisabled:true,runningJobs:0,activeProcesses:0,clientRequests:0,evidence:evidence()},
+      fences:map(k=>({scope:'apex-a-aaaa-only',oldGrant:manifest.oldGrants[k],oldGrantDenied:true,
+        newGrant:manifest.grants[k],newGrantScoped:true,evidence:evidence()})),
+      settlement:map(k=>({stage:'not-in-plan',terminal:true,pending:0,disposition:'settled',
+        baseline:f.values[k],readback:f.values[k],evidence:evidence()}))};
+    edit(b);
+    const body=JSON.stringify(b),digest=await sha256(body);
+    const mac=(key,role)=>createHmac('sha256',Buffer.from(key,'hex')).update(signedBytes(role,digest)).digest('hex');
+    return {body,approval:mac(env.APEX_OPERATOR_APPROVAL_KEY,'approval'),
+      verification:mac(env.APEX_OPERATOR_VERIFIER_KEY,'verification')};
+  }
+  const install=(e,clock=()=>now)=>enrollActions({id,storage:f.storage},env,manifest,e,clock);
+  return {...f,manifest,signFirst,install};
+}
+test('empty store to Actions once, reopen and reverse a full handoff',async t=>{
+  const f=installation(t),e=await f.signFirst();
+  assert.deepEqual((await Promise.all([f.install(e),f.install(e)])).sort(),[false,true]);
+  f.reopen();
+  assert.equal(f.bind().enrolled('actions'),true);
+  assert.equal(f.bind().enrolled('northflank'),false);
+  const b=createPrivateBroker(f.storage,{admission:f.admission,providers:f.providers,
+    verifyPlan:async()=>null,authorize:async()=>false,clock:()=>now});
+  const wake=()=>b.consume('123','1'.repeat(32),now/1000);
+  assert.equal(wake(),true);f.reopen();assert.equal(wake(),false);
+  for(const [from,to] of [['actions','northflank'],['northflank','actions']]){
+    assert.equal(await f.transfer('freeze',from,to),true);
+    assert.equal(await f.install(e),false);
+    assert.equal(await f.transfer('activate',from,to),true);
+    f.reopen();assert.equal(f.bind().enrolled(to),true);
+    f.reserve();
+    for(const stage of ['cloudflare','desec']){
+      assert.equal((await f.bind().dispatch(await f.sign(from,stage))).accepted,false);
+      assert.equal((await f.bind().dispatch(await f.sign(to,stage))).status,'verified');
+    }
+    f.complete();
+  }
+  assert.equal(await f.install(await f.signFirst()),false);
+});
+test('any interrupted setup rolls back all seven records, even after reopen',async t=>{
+  for(let i=1;i<=7;i++){
+    const f=installation(t),put=f.kv.put,e=await f.signFirst();
+    let n=0;
+    f.kv.put=(k,v)=>{put(k,v);if(++n===i)throw Error('disk');};
+    await assert.rejects(f.install(e),/disk/);
+    f.reopen();assert.equal(f.kv.list({limit:1}).length,0);
+    f.kv.put=put;assert.equal(await f.install(e),true);
+  }
+});
+test('prior unrelated KV or SQL state cannot be silently adopted',async t=>{
+  for(const sql of [false,true]){
+    const f=installation(t);
+    if(sql)f.storage.sql.exec('CREATE TABLE prior(x INTEGER)');
+    else f.kv.put('unrelated',false);
+    assert.equal(await f.install(await f.signFirst()),false);
+    assert.equal(f.state(),undefined);
+  }
+});
+test('first enrollment requires exact evidence, object, fresh clock and signatures',async t=>{
+  const f=installation(t),e=await f.signFirst();
+  for(const edit of [b=>b.to='northflank',b=>b.drain.runningJobs++,b=>b.fences.cloudflare.oldGrantDenied=false,
+      b=>b.fences.recovery.newGrant=random(),b=>b.settlement.desec.pending++,
+      b=>b.settlement.cloudflare.evidence.at--,b=>b.settlement.recovery.readback=random(),
+      b=>b.settlement.desec.readback=b.settlement.desec.baseline=random(),b=>b.scope='www']){
+    assert.equal(await f.install(await f.signFirst(edit)),false);
+  }
+  for(const delta of [-1,30001]){
+    let i=0;assert.equal(await f.install(e,()=>i++?now+delta:now),false);
+  }
+  assert.equal(await f.install({...e,verification:random()}),false);
+  f.manifest.control={};assert.equal(await f.install(e),false);
+  assert.equal(await f.install(await f.signFirst()),false);
+  f.manifest.control=control;f.manifest.objectId=random();
+  assert.equal(await f.install(await f.signFirst()),false);
+  assert.equal(f.state(),undefined);
+});
+test('rollback cannot recycle the direct or a prior broker grant across sinks',async t=>{
+  const f=installation(t);
+  assert.equal(await f.install(await f.signFirst()),true);
+  assert.equal(await f.transfer('freeze','actions','northflank'),true);
+  assert.equal(await f.transfer('activate','actions','northflank'),true);
+  assert.equal(await f.transfer('freeze','northflank','actions'),true);
+  f.reopen();
+  for(const retired of [f.manifest.oldGrants,f.manifest.grants]){
+    assert.equal(await f.transfer('activate','northflank','actions',
+      {...map(random),recovery:retired.cloudflare}),false);
+    assert.equal(f.state().owner,null);
+  }
+  assert.equal(await f.transfer('activate','northflank','actions'),true);
 });
