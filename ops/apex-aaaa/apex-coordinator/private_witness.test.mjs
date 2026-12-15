@@ -62,7 +62,7 @@ async function scenario(t,fault='',owner='actions'){
   const local='http://127.0.0.1:'+server.address().port+'/v1/cloudflare';
   const send=async(url,opts)=>{
     const body=JSON.parse(opts.body);
-    assert.equal(opts.redirect,'error');
+    assert.equal(opts.redirect,'manual');
     assert.equal(opts.method,'POST');
     if(url==='https://sts.googleapis.com/v1/token'){
       auth++;
@@ -74,6 +74,7 @@ async function scenario(t,fault='',owner='actions'){
       assert.equal(claims.exp-claims.iat,60);
       assert.equal(claims.sub,'sam-apex-private-observer-v1');
       assert.ok(verify('sha256',Buffer.from(header+'.'+payload),{key:identity.publicKey,dsaEncoding:'ieee-p1363'},Buffer.from(sig,'base64url')));
+      if(fault==='sts-redirect')return Response.redirect('https://example.invalid/',307);
       if(fault==='sts')return Response.json({},{status:403});
       return Response.json({access_token:'synthetic-access-token',token_type:'Bearer'});
     }
@@ -81,6 +82,7 @@ async function scenario(t,fault='',owner='actions'){
       assert.ok(url.endsWith('/sam-apex-observer-invoker@backup-proxy-483015.iam.gserviceaccount.com:generateIdToken'));
       assert.equal(opts.headers.authorization,'Bearer synthetic-access-token');
       assert.deepEqual(body,{audience:service,includeEmail:true});
+      if(fault==='iam-redirect')return Response.redirect('https://example.invalid/',307);
       if(fault==='iam')return Response.json({},{status:403});
       return Response.json({token:'synthetic-identity-token'});
     }
@@ -88,6 +90,7 @@ async function scenario(t,fault='',owner='actions'){
     assert.equal(opts.headers.authorization,'Bearer synthetic-identity-token');
     assert.deepEqual(Object.keys(JSON.parse(body.body)),['request','at']);
     posts++;
+    if(fault==='service-redirect')return Response.redirect('https://example.invalid/',307);
     if(fault==='request')body.signature='0'.repeat(128);
     const deliver=()=>fetch(local,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body)});
     replay=deliver;
@@ -152,7 +155,7 @@ for(const actor of ['actions','northflank'])test(actor+' signed broker to dual-s
   assert.equal((await f.replay()).status,403);
   assert.deepEqual(f.stats(),{lookups:1,curls:6,discovery:1,source:2,posts:1,auth:1});
 });
-for(const fault of ['private','empty','many','duplicate','tls','peer','http','hsts','sts','iam','request','stale',
+for(const fault of ['sts-redirect','iam-redirect','service-redirect','private','empty','many','duplicate','tls','peer','http','hsts','sts','iam','request','stale',
     'tamper','substitution','wrong-peer','removed','mismatch','local-tls','dns','eligibility']){
   test('hold without retry on '+fault,async t=>{
     const f=await scenario(t,fault);
@@ -165,7 +168,8 @@ for(const fault of ['private','empty','many','duplicate','tls','peer','http','hs
       assert.equal(f.stats().posts,0);
     }else assert.equal(f.stats().auth,1);
     assert.ok(f.stats().posts<=1);
-    if(['private','empty','many','duplicate','sts','iam','request'].includes(fault))assert.equal(f.stats().curls,0);
+    if(fault.endsWith('-redirect'))assert.equal(f.stats().posts,fault==='service-redirect'?1:0);
+    if(['sts-redirect','iam-redirect','service-redirect','private','empty','many','duplicate','sts','iam','request'].includes(fault))assert.equal(f.stats().curls,0);
   });
 }
 for(const fault of ['writer','key','broker-key','profile'])test('deny enrollment on '+fault,async t=>{

@@ -41,7 +41,8 @@ async function post(send,url,body,signal,token){
     check(typeof token==='string'&&token.length>=16&&token.length<=16384&&/^[A-Za-z0-9._~+/-]+=*$/.test(token));
     headers.authorization='Bearer '+token;
   }
-  const res=await send(url,{method:'POST',headers,body:JSON.stringify(body),signal,redirect:'error'});
+  // Never follow a redirect with credentials. Only an unredirected 200 is valid.
+  const res=await send(url,{method:'POST',headers,body:JSON.stringify(body),signal,redirect:'manual'});
   check(res.status===200&&!res.redirected&&/^application\/json(?:;|$)/i.test(res.headers.get('content-type')??''));
   const reader=res.body.getReader(), decoder=new TextDecoder('utf-8',{fatal:true});
   let total=0,text='';

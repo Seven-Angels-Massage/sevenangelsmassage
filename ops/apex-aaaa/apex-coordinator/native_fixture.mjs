@@ -43,6 +43,7 @@ export async function exercise(storage,v,actor,fault='',latency=0,installer){
   let chats=0,pulses=0;
   let dsCalls=0,sends=0,reads=0,trip=false;
   async function transport(url,opt){
+    ok(opt.redirect==='manual','redirect policy');
     if(latency)await new Promise(done=>setTimeout(done,latency));
     const u=new URL(url),m=opt.method,b=opt.body&&JSON.parse(opt.body);
     const reply=data=>Response.json(data);
@@ -53,7 +54,7 @@ export async function exercise(storage,v,actor,fault='',latency=0,installer){
     if(u.hostname==='sm.hetrixtools.net'){
       ok(m==='GET'&&chats===1,'heartbeat');pulses++;return reply({});
     }
-    const auth=k=>ok(opt.redirect==='error'&&opt.headers.Authorization===(k==='desec'?'Token ':'Bearer ')+tokens[k],'scope');
+    const auth=k=>ok(opt.headers.Authorization===(k==='desec'?'Token ':'Bearer ')+tokens[k],'scope');
     if(m==='GET')reads++;else sends++;
     if(u.hostname==='api.github.com'&&u.pathname.includes('/issues/')){
       const n=u.pathname.split('/').pop(),c=control[n];

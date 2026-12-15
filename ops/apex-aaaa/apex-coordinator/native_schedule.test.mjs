@@ -19,12 +19,26 @@ function context(){
     },
     async transport(url,opts){
       sent.push(opts.method);
-      assert.equal(opts.redirect,'error');
+      assert.equal(opts.redirect,'manual');
       if(opts.method==='POST')return Response.json({name:'spaces/test/messages/m'});
       throw Error('uncertain heartbeat');
     }};
   return {input,sent,commands};
 }
+for(const stage of ['POST','GET'])test('hold on '+stage+' redirect without forwarding or acknowledgement',async()=>{
+  const {input,commands,sent}=context();
+  const transport=input.transport;
+  input.transport=async(url,opts)=>{
+    if(opts.method!==stage)return transport(url,opts);
+    assert.equal(opts.redirect,'manual');
+    sent.push(opts.method);
+    return Response.redirect('https://example.invalid/',307);
+  };
+  await assert.rejects(deliver(input));
+  assert.deepEqual(sent,stage==='POST'?['POST']:['POST','GET']);
+  assert.ok(!commands.includes('cycle-ack'));
+  if(stage==='POST')assert.ok(!commands.includes('notification-ack'));
+});
 test('lost heartbeat response is never retried or acknowledged',async()=>{
   const {input,sent,commands}=context();
   await assert.rejects(deliver(input),/uncertain heartbeat/);

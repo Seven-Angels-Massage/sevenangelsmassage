@@ -59,7 +59,7 @@ export async function nativeBroker(storage,{admission,credentials,grants,evidenc
     const headers={Authorization:(stage==='desec'?'Token ':'Bearer ')+tokens[stage],
       Accept:'application/json','User-Agent':'SAM-Apex-Private-Broker','Cache-Control':'no-cache'};
     if(body)headers['Content-Type']='application/json';
-    const send=()=>transport(url,{method,redirect:'error',headers,signal:AbortSignal.timeout(8000),
+    const send=()=>transport(url,{method,redirect:'manual',headers,signal:AbortSignal.timeout(8000),
       body:body?JSON.stringify(body):undefined});
     const r=stage==='desec'?await desecRequest(storage,clock,send):await send();
     check(!r.redirected&&(method==='GET'?r.status===200:stage==='desec'?[200,201,204].includes(r.status):r.status===200));

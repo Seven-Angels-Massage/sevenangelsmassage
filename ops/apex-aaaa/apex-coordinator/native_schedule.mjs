@@ -26,7 +26,7 @@ export async function deliver({call,transport,delivery,guard,clock,start,cp,cont
     check(typeof text==='string'&&text.length>0&&text.length<=12000);
     const {claim}=await call({op:'notification-begin',seq});
     guard();
-    const response=await transport(chat.href,{method:'POST',redirect:'error',signal:AbortSignal.timeout(5000),
+    const response=await transport(chat.href,{method:'POST',redirect:'manual',signal:AbortSignal.timeout(5000),
       headers:{'Content-Type':'application/json'},body:JSON.stringify({text})});
     check(response.ok&&!response.redirected);
     const name=(await response.json()).name;
@@ -38,7 +38,7 @@ export async function deliver({call,transport,delivery,guard,clock,start,cp,cont
   if(!cycle.recorded)return false;
   check(cycle.heartbeat);
   guard();
-  const response=await transport(hb,{method:'GET',redirect:'error',signal:AbortSignal.timeout(5000)});
+  const response=await transport(hb,{method:'GET',redirect:'manual',signal:AbortSignal.timeout(5000)});
   check(response.ok&&!response.redirected);
   return (await call({op:'cycle-ack',minute:cycle.minute,claim:cycle.claim})).acknowledged===true;
 }
