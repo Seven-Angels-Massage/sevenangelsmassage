@@ -98,3 +98,76 @@ class Protection(unittest.TestCase):
             self.assertFalse(g.rules_allow_ledger([bad,writer],123))
         self.assertFalse(g.rules_allow_ledger([integrity,writer],124))
         self.assertFalse(g.rules_allow_ledger([],123))
+
+
+class SignedIsolation(unittest.TestCase):
+    def setUp(self):
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+        self.signer = Ed25519PrivateKey.generate()
+        self.pins = g.LedgerPins(g.LEDGER_ID,123,456,111,222,g.GENESIS_SHA,
+                                 self.signer.public_key().public_bytes_raw())
+        self.args = (g.REPO,g.REF,g.GENESIS_SHA,'a'*64,'claimed')
+        self.change = lambda data:None
+        self.guard = g.SignedProtection(self.pins,self.audit,lambda:120)
+
+    def audit(self,nonce,claim,status):
+        scope = dict(enforcement='active',target='branch',source=g.REPO,source_type='Repository',
+                     conditions={'ref_name':{'include':[g.REF],'exclude':[]}})
+        integrity = dict(scope,id=111,bypass_actors=[],rules=[{'type':t} for t in
+                         ('deletion','non_fast_forward','required_linear_history')])
+        writer = dict(scope,id=222,rules=[{'type':'update'}],bypass_actors=[
+            dict(actor_type='Integration',actor_id=123,bypass_mode='always')])
+        report = dict(issued=119,repository=g.REPO,repository_id=g.LEDGER_ID,
+                      owner_id=g.OWNER_ID,ref=g.REF,genesis=g.GENESIS_SHA,claim=claim,
+                      status=status,nonce=nonce,app_id=123,installation_id=456,
+                      repository_selection='selected',repository_ids=[g.LEDGER_ID],
+                      token_repository_ids=[g.LEDGER_ID],rulesets=[integrity,writer],
+                      permissions={'contents':'write','metadata':'read'},
+                      token_permissions={'contents':'write','metadata':'read'})
+        self.change(report)
+        return report,self.signer.sign(g.audit_bytes(report))
+
+    def test_split_authority(self):
+        self.assertEqual(e.REPO,'Seven-Angels-Massage/sevenangelsmassage')
+        self.assertEqual(g.REMOTE,'https://github.com/Seven-Angels-Massage/sam-apex-emergency-ledger.git')
+        self.assertEqual(g.REF,'refs/heads/main')
+        self.assertTrue(self.guard(*self.args))
+        with self.assertRaises(e.Held):
+            self.guard(e.REPO,*self.args[1:])
+        with self.assertRaises(e.Held):
+            g.GitLedger(g.GENESIS_SHA,lambda *a:True)
+        with self.assertRaises(e.Held):
+            g.GitLedger('a'*40,self.guard)
+
+    def test_wrong_or_overbroad_installation(self):
+        for patch in (dict(repository=e.REPO),dict(repository_id=g.WEBSITE_ID),dict(owner_id=1),
+                      dict(repository_selection='all'),dict(repository_ids=[g.LEDGER_ID,g.WEBSITE_ID]),
+                      dict(token_repository_ids=[g.WEBSITE_ID]),dict(app_id=456),dict(installation_id=123),
+                      dict(permissions={'contents':'write','metadata':'read','administration':'read'}),
+                      dict(token_permissions={'contents':'write','metadata':'read','workflows':'write'}),
+                      dict(issued=104),dict(issued=121),dict(claim='0'*64),dict(status='ready-for-reviewed-handback'),
+                      dict(genesis='0'*40),dict(ref='refs/heads/dns/apex-emergency-ledger')):
+            self.change=lambda data:data.update(patch)
+            with self.subTest(patch=patch),self.assertRaises(e.Held):
+                self.guard(*self.args)
+
+    def test_locked_redacted_or_replaced_rules_cannot_authorize(self):
+        for change in (lambda r:r[1].update(bypass_actors=[]),lambda r:r[0].pop('bypass_actors'),
+                       lambda r:r[0].update(source=e.REPO),lambda r:r[1].update(id=333),
+                       lambda r:r[0].update(bypass_actors=r[1]['bypass_actors'])):
+            self.change=lambda data:change(data['rulesets'])
+            with self.assertRaises(e.Held):
+                self.guard(*self.args)
+
+    def test_replayed_and_mutated_evidence(self):
+        recorded=self.audit('0'*64,*self.args[-2:])
+        self.guard.audit=lambda *a:recorded
+        with self.assertRaises(e.Held):
+            self.guard(*self.args)
+        def forged(*args):
+            report,sig=self.audit(*args)
+            report['issued']=120
+            return report,sig
+        self.guard.audit=forged
+        with self.assertRaises(e.Held):
+            self.guard(*self.args)
