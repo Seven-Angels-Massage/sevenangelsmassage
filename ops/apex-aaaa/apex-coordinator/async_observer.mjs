@@ -70,7 +70,19 @@ async function bunnyStart(read,payload,spend,signal){
   })));
 }
 
-async function cloudflareStart(read,payload,signal){
+async function cloudflareStart(read,payload,signal,corroborate){
+  if(corroborate){
+    // This independent authority reader can supply only locally checked
+    // candidates. The witness resolves the fixed source for itself.
+    return corroborate(async stop=>{
+      const seed=await read.discover(stop);
+      return Object.fromEntries(await Promise.all(types.map(async k=>{
+        const a=await read.authoritative(k,payload[k],structuredClone(seed),stop);
+        check(a.dns===true&&a.tlsFailure===false);
+        return [k,addresses(a.records,k)];
+      })));
+    });
+  }
   // One event-local discovery. The adapter must independently validate
   // each family's authoritative rounds, pinned TLS and redirect evidence.
   const bootstrap=await read.discover(signal);
@@ -81,11 +93,11 @@ async function cloudflareStart(read,payload,signal){
   })));
 }
 
-async function evidence(read,q,initial,sample,control,cp,spend,signal){
+async function evidence(read,q,initial,sample,control,cp,spend,signal,corroborate){
   const result={sourceReady:true,publicationVerified:true,verified:{},retirementVerified:{}};
   const needsSource=q.scope==='4'||q.scope==='routine'&&control['4'].mode==='START';
   if(needsSource)check(await read.sourceReady(signal)===true);
-  const start=issue=>issue==='4'?cloudflareStart(read,cp.payload,signal):bunnyStart(read,cp.payload,spend,signal);
+  const start=issue=>issue==='4'?cloudflareStart(read,cp.payload,signal,corroborate):bunnyStart(read,cp.payload,spend,signal);
   const mark=(ip,issue)=>{result.verified[ip]={issue,dns:true,https:true,redirect:true,quarantined:false};};
   let changing=true;
   if(['4','25'].includes(q.scope)){
@@ -127,7 +139,7 @@ async function evidence(read,q,initial,sample,control,cp,spend,signal){
   return result;
 }
 
-export async function asyncObserver({storage,key,pins,read,clock=Date.now}){
+export async function asyncObserver({storage,key,pins,read,clock=Date.now,witness=null}){
   check(exact(pins,['observer','broker','audit'])&&new Set(Object.values(pins)).size===3);
   binary(pins.audit,32);
   check(key.type==='private'&&!key.extractable&&key.algorithm.name==='Ed25519');
@@ -138,7 +150,12 @@ export async function asyncObserver({storage,key,pins,read,clock=Date.now}){
     return signature;
   }
   await sign('sam-apex-observer-self-test-v1\n'+crypto.randomUUID());
-  return {async observe(message,charge){
+  if(witness)binary(witness.profile,32);
+  return {async attest(nonce){
+    binary(nonce,32);
+    check(witness);
+    return sign('sam-apex-observer-profile-v1\n'+nonce+'\n'+witness.profile);
+  },async observe(message,charge){
     const abort=new AbortController(),{signal}=abort;
     let timer;
     try{
@@ -198,7 +215,9 @@ export async function asyncObserver({storage,key,pins,read,clock=Date.now}){
           tail=op;
           return op;
         }
-        const result=await evidence(read,q,initial,sample,control,cp,spend,signal);
+        const corroborate=witness?(discover=>witness.confirm({request:hash,at:q.at,signal},discover)):null;
+        const result=await evidence(read,q,initial,sample,control,cp,spend,signal,corroborate);
+        if(witness)result.witnessProfile=witness.profile;
         open=false;
         await tail;
         await fresh();

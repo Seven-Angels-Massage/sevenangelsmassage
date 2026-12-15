@@ -3,6 +3,7 @@
 import {check,digest,exact,same} from './native_inventory.mjs';
 import {sha256} from './operator_handoff.mjs';
 import {endpoints} from './native_schedule.mjs';
+import {witnessProfile} from './private_witness.mjs';
 import {observerChannel} from './observer_channel.mjs';
 const stages=['cloudflare','desec','recovery'];
 const valid=s=>typeof s==='string'&&/^[a-f0-9]{64}$/.test(s)&&!/^0+$/.test(s);
@@ -43,6 +44,14 @@ export async function prepareCustody(env){
     new Set(raw).size===raw.length&&!raw.includes(env.APEX_REQUEST_SIGNING_PKCS8));
   const grants={},access={chat:await sha256(chat.href),heartbeat:await sha256(hb)};
   for(const [k,value] of Object.entries(secrets))(stages.includes(k)?grants:access)[k]=await sha256(value);
+  // Public pins only. Never install either new private key on the broker.
+  check(['SAM_WITNESS_PKCS8','SAM_OBSERVER_PKCS8','SAM_WIF_PKCS8'].every(k=>env[k]===undefined));
+  if(env.APEX_WITNESS_PROFILE!==undefined){
+    const config=JSON.parse(env.APEX_WITNESS_PROFILE);
+    check(config.observer===roles.observer&&!Object.values(roles).includes(config.witness));
+    access.witness=await witnessProfile(config);
+    access.witnessKey=config.witness;
+  }
   const custody={version:1,roles,access,revision:env.APEX_REVIEWED_REVISION};
   check(typeof custody.revision==='string'&&/^[0-9a-f]{40}$/.test(custody.revision)&&validGrants(grants,custody));
   return {grants,custody};
@@ -59,5 +68,13 @@ export async function reviewCustody(env,manifest){
   check(same(custody,manifest.custody)&&same(grants,manifest.grants)&&
     validGrants(manifest.oldGrants,custody)&&env.APEX_PRIVATE_ADMISSION==='disabled');
   await boundObserver(env,custody.roles);
+  if(custody.access.witness){
+    const nonce=Array.from(crypto.getRandomValues(new Uint8Array(32)),x=>x.toString(16).padStart(2,'0')).join('');
+    const sig=await env.APEX_PRIVATE_OBSERVER.attest(nonce);
+    const raw=s=>Uint8Array.from(s.match(/../g),x=>parseInt(x,16));
+    const verifier=await crypto.subtle.importKey('raw',raw(custody.roles.observer),'Ed25519',false,['verify']);
+    check(typeof sig==='string'&&/^[a-f0-9]{128}$/.test(sig)&&await crypto.subtle.verify('Ed25519',verifier,
+      raw(sig),enc.encode('sam-apex-observer-profile-v1\n'+nonce+'\n'+custody.access.witness)));
+  }
   return digest(custody);
 }

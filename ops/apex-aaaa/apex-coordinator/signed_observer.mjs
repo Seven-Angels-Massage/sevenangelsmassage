@@ -33,7 +33,10 @@ export async function refresh(storage,input,{pin,exchange},clock=Date.now){
         check(open&&t>=at&&t-at<=30000&&(q.scope==='25'||i.kind==='routine'));
         return reserve(count);
       },structuredClone(i.initial),structuredClone(i.before));
-      return await verifyObservation(pin,q,response,clock());
+      const result=await verifyObservation(pin,q,response,clock());
+      const expected=storage.kv.get('native-custody-v1')?.access?.witness;
+      check(result.witnessProfile===expected);
+      return result;
     }finally{open=false;}
   },clock);
   return localEvidence(storage,input,clock());

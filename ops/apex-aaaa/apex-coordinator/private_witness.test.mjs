@@ -1,0 +1,177 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {createServer} from 'node:http';
+import {generateKeyPairSync,randomBytes,verify,sign} from 'node:crypto';
+import {handler,signedWitness,publicV4,provision} from '../cloud-run-witness/probe.cjs';
+import {isolatedObserver} from './observer_binding.mjs';
+import {prepareCustody,reviewCustody,boundObserver} from './native_custody.mjs';
+import {refresh} from './signed_observer.mjs';
+import {domain,protectedA} from './native_inventory.mjs';
+import {temporaryOperators} from './operator_test_keys.mjs';
+
+const pair=()=>generateKeyPairSync('ed25519');
+const der=k=>k.privateKey.export({type:'pkcs8',format:'der'}).toString('base64');
+const raw=k=>Buffer.from(k.publicKey.export({format:'jwk'}).x,'base64url').toString('hex');
+const random=()=>randomBytes(32).toString('hex');
+const desired={A:['104.21.65.87','172.67.189.179'],AAAA:['2606:4700:3034::6815:4157']};
+const service='https://sam-apex-ipv6-witness-796339105798.us-central1.run.app';
+const decode=v=>JSON.parse(Buffer.from(v,'base64url'));
+function database(){
+  const rows=new Map();
+  return {kv:{get:k=>structuredClone(rows.get(k)),put:(k,v)=>rows.set(k,structuredClone(v))},transactionSync:f=>f()};
+}
+async function scenario(t,fault='',owner='actions'){
+  let now=Date.now(),lookups=0,curls=0,discovery=0,source=0,posts=0,auth=0,replay;
+  const clock=()=>now;
+  const [broker,observer,witness,audit]=[pair(),pair(),pair(),pair()];
+  const identity=generateKeyPairSync('ec',{namedCurve:'P-256'});
+  const jwk={...identity.publicKey.export({format:'jwk'}),kid:'qualification',alg:'ES256',use:'sig'};
+  const config={observer:raw(observer),witness:raw(witness),jwk};
+  const common={APEX_REQUEST_PUBLIC_KEY:raw(broker),APEX_OBSERVER_PUBLIC_KEY:raw(observer),
+    APEX_AUDIT_PUBLIC_KEY:raw(audit),APEX_WITNESS_PROFILE:JSON.stringify(config)};
+  const witnessFn=signedWitness({observer:raw(observer),signer:witness.privateKey,pin:raw(witness),now:clock,
+    lookup:async()=>{
+      lookups++;
+      if(fault==='private')return {...desired,A:['10.0.0.1']};
+      if(fault==='empty')return {...desired,AAAA:[]};
+      if(fault==='many')return {...desired,A:Array.from({length:9},(_,i)=>'104.21.65.'+(1+i))};
+      if(fault==='duplicate')return {...desired,A:[desired.A[0],desired.A[0]]};
+      return {...desired,A:desired.A.slice().reverse()};
+    },
+    run:(name,args,opts,done)=>{
+      curls++;
+      assert.equal(name,'curl');
+      assert.deepEqual(Object.keys(opts.env).sort(),['LANG','PATH']);
+      assert.ok(!args.includes('-k')&&!args.includes('-L')&&args.includes('--head'));
+      const clear=args.at(-1).startsWith('http:');
+      const addr=args[args.indexOf('--resolve')+1];
+      const prefix=domain+':'+(clear?'80':'443')+':';
+      assert.ok(addr.startsWith(prefix));
+      const ip=addr.slice(prefix.length).replace(/^\[|\]$/g,'');
+      assert.ok(args.includes(ip.includes(':')?'-6':'-4'));
+      const peer=fault==='peer'&&!ip.includes(':')?'1.1.1.1':ip;
+      const tls=fault==='tls'&&ip.includes(':')&&!clear?'1':'0';
+      const status=fault==='http'&&clear?'200':clear?'308':'301';
+      const target=clear?domain:'www.'+domain;
+      const sts=fault==='hsts'?'':'strict-transport-security: max-age=31536000; includeSubDomains; preload\r\n';
+      done(null,'HTTP/2 '+status+'\r\nlocation: https://'+target+'/\r\n'+sts+'\r\n\nSAM_METRICS:'+status+'|'+tls+'|'+peer+'|0.025\n');
+    }});
+  const server=createServer(handler(undefined,undefined,witnessFn));
+  await new Promise(r=>server.listen(0,'127.0.0.1',r));
+  t.after(()=>new Promise(r=>server.close(r)));
+  const local='http://127.0.0.1:'+server.address().port+'/v1/cloudflare';
+  const send=async(url,opts)=>{
+    const body=JSON.parse(opts.body);
+    assert.equal(opts.redirect,'error');
+    assert.equal(opts.method,'POST');
+    if(url==='https://sts.googleapis.com/v1/token'){
+      auth++;
+      const [header,payload,sig]=body.subjectToken.split('.');
+      assert.equal(decode(header).alg,'ES256');
+      assert.equal(decode(header).kid,jwk.kid);
+      const claims=decode(payload);
+      assert.equal(claims.aud,'https:'+body.audience);
+      assert.equal(claims.exp-claims.iat,60);
+      assert.equal(claims.sub,'sam-apex-private-observer-v1');
+      assert.ok(verify('sha256',Buffer.from(header+'.'+payload),{key:identity.publicKey,dsaEncoding:'ieee-p1363'},Buffer.from(sig,'base64url')));
+      if(fault==='sts')return Response.json({},{status:403});
+      return Response.json({access_token:'synthetic-access-token',token_type:'Bearer'});
+    }
+    if(url.startsWith('https://iamcredentials.googleapis.com/')){
+      assert.ok(url.endsWith('/sam-apex-observer-invoker@backup-proxy-483015.iam.gserviceaccount.com:generateIdToken'));
+      assert.equal(opts.headers.authorization,'Bearer synthetic-access-token');
+      assert.deepEqual(body,{audience:service,includeEmail:true});
+      if(fault==='iam')return Response.json({},{status:403});
+      return Response.json({token:'synthetic-identity-token'});
+    }
+    assert.equal(url,service+'/v1/cloudflare');
+    assert.equal(opts.headers.authorization,'Bearer synthetic-identity-token');
+    assert.deepEqual(Object.keys(JSON.parse(body.body)),['request','at']);
+    posts++;
+    if(fault==='request')body.signature='0'.repeat(128);
+    const deliver=()=>fetch(local,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body)});
+    replay=deliver;
+    const res=await deliver();
+    if(!res.ok)return res;
+    const proof=await res.json();
+    if(fault==='tamper')proof.body+=' ';
+    if(fault==='stale')now+=5001;
+    if(fault==='substitution'||fault==='wrong-peer'){
+      const result=JSON.parse(proof.body);
+      if(fault==='substitution')result.request=random();
+      else result.results[0].remote='1.1.1.1';
+      proof.body=JSON.stringify(result);
+      proof.signature=sign(null,Buffer.from('sam-apex-witness-result-v1\n'+proof.body),witness.privateKey).toString('hex');
+    }
+    return Response.json(proof);
+  };
+  const storage=database(),epoch=1;
+  const initial={A:{records:[protectedA],ttl:900,touched:'fixture'},AAAA:null};
+  const before={[protectedA]:['1'.repeat(32),{content:protectedA,type:'A',name:domain,ttl:900,proxied:false}]};
+  const applied=Object.fromEntries(['4','25','32'].map(k=>[k,{mode:'STOP',revision:'2026-01-01T00:00:00Z'}]));
+  const control=structuredClone(applied);
+  control['4'].mode='START';
+  const cp={generation:1,payload:{A:{},AAAA:{},bunny:{published:{}}}};
+  storage.kv.put('apex-v1',{owner,epoch,observed:control,applied,active:null});
+  storage.kv.put('routine-checkpoint-v1',cp);
+  const read={
+    context:()=>({owner,epoch,control,cp}),
+    sourceReady:()=>++source===1||fault!=='eligibility',
+    discover(){discovery++;return {ns:['synthetic']};},
+    authoritative:k=>({dns:fault!=='dns',tlsFailure:fault==='local-tls',
+      records:fault==='mismatch'&&k==='A'?['1.1.1.1']:desired[k]})
+  };
+  const observerEnv={...common,SAM_OBSERVER_PKCS8:der(observer),SAM_WIF_PKCS8:der(identity)};
+  if(fault==='writer')observerEnv.APEX_PRIVATE_DESEC='synthetic';
+  if(fault==='key')observerEnv.SAM_OBSERVER_PKCS8=der(audit);
+  const binding=await isolatedObserver({env:observerEnv,storage:database(),read,clock,send});
+  const env={...common,...(await temporaryOperators()).pins,APEX_PRIVATE_ADMISSION:'disabled',
+    APEX_REQUEST_SIGNING_PKCS8:der(broker),APEX_PRIVATE_OBSERVER:binding,APEX_REVIEWED_REVISION:'1'.repeat(40),
+    APEX_ADMISSION_ACTIONS_KEY:random(),APEX_ADMISSION_NORTHFLANK_KEY:random(),APEX_ACTIONS_WAKE_KEY:random(),
+    APEX_PRIVATE_ISSUE_READER:random(),APEX_PRIVATE_CLOUDFLARE:random(),APEX_PRIVATE_RECOVERY:random(),APEX_PRIVATE_DESEC:random(),
+    APEX_PRIVATE_CHAT:'https://chat.googleapis.com/v1/spaces/mock/messages?key=mock&token=mock',
+    APEX_PRIVATE_HEARTBEAT:'https://sm.hetrixtools.net/hb/?s=mock'};
+  if(fault==='broker-key')env.SAM_WIF_PKCS8=der(identity);
+  if(fault==='profile')env.APEX_WITNESS_PROFILE=JSON.stringify({...config,witness:raw(pair())});
+  const {grants,custody}=await prepareCustody(env);
+  const oldGrants=Object.fromEntries(Object.keys(grants).map(k=>[k,random()]));
+  await reviewCustody(env,{grants,custody,oldGrants});
+  assert.equal(auth,0);
+  if(fault==='removed')delete custody.access.witness;
+  storage.kv.put('native-custody-v1',custody);
+  const client=await boundObserver(env,custody.roles);
+  // Only the synthetic observer clock advances during the stale evidence test.
+  const input={kind:'switch',issue:'4',mode:'START',epoch,before,initial,control};
+  const execute=()=>refresh(storage,input,client,clock);
+  return {execute,stats:()=>({lookups,curls,discovery,source,posts,auth}),replay:()=>replay(),
+    proof:()=>storage.kv.get('native-eligibility-v1:4')};
+}
+for(const actor of ['actions','northflank'])test(actor+' signed broker to dual-stack witness and back',async t=>{
+  const f=await scenario(t,'',actor);
+  assert.deepEqual((await f.execute()).desired,desired);
+  assert.equal((await f.replay()).status,403);
+  assert.deepEqual(f.stats(),{lookups:1,curls:6,discovery:1,source:2,posts:1,auth:1});
+});
+for(const fault of ['private','empty','many','duplicate','tls','peer','http','hsts','sts','iam','request','stale',
+    'tamper','substitution','wrong-peer','removed','mismatch','local-tls','dns','eligibility']){
+  test('hold without retry on '+fault,async t=>{
+    const f=await scenario(t,fault);
+    await assert.rejects(f.execute());
+    assert.equal(f.proof().desired,undefined);
+    if(['local-tls','dns'].includes(fault)){
+      // If discovery fails before the async signature finishes, cancellation
+      // prevents even the first token exchange.
+      assert.ok(f.stats().auth<=1);
+      assert.equal(f.stats().posts,0);
+    }else assert.equal(f.stats().auth,1);
+    assert.ok(f.stats().posts<=1);
+    if(['private','empty','many','duplicate','sts','iam','request'].includes(fault))assert.equal(f.stats().curls,0);
+  });
+}
+for(const fault of ['writer','key','broker-key','profile'])test('deny enrollment on '+fault,async t=>{
+  await assert.rejects(scenario(t,fault),/private inventory or authority mismatch/);
+});
+test('legacy mode retains disabled route and excludes private IPs',()=>{
+  assert.equal(provision({}),null);
+  for(const ip of ['127.0.0.1','100.64.1.1','169.254.169.254','192.168.1.1','0.0.0.0','224.0.0.1','::1'])assert.equal(publicV4(ip),false);
+});
