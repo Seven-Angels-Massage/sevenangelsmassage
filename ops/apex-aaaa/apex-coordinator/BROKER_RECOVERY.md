@@ -479,6 +479,23 @@ performance. Timings cannot by themselves select a production owner.
   the isolated copy after enrollment. Before returning to a legacy workflow,
   freeze the broker and reconcile the incumbent branch with the last verified
   inventory. Never automatically fall back to a stale copy or an old grant.
+- Before granting any update exception, run recovery_preflight.review_locked
+  outside the broker. Use administrator-visible ruleset details including the
+  bypass lists. Check history rule 29742927, tag rule 29742970 and the separate
+  update lock 29743826. Capture the complete branch and tag lists, Actions
+  permissions and the tree at the reviewed main commit. Supply the raw file
+  bytes from that commit and the incumbent state branch. Recheck both tips
+  before using the result. A locked result cannot authorize any write.
+- Review inherited apps separately. An installation with administration write
+  access can change rules. Do not change organization-wide permissions as part
+  of enrollment. Separately check the dedicated installation and credential
+  via recovery_preflight.review_selection, using independently reviewed IDs,
+  the administrator's full selection and the issued credential's effective
+  repository list and permissions. A narrowed token alone cannot prove scope.
+  Keep the app key outside the broker. A short-lived installation token cannot
+  serve as the broker's static credential pin. Qualify its issuer, renewal and
+  revocation before enabling it. Keep the lock until a separately approved
+  writer exception is independently verified. No exception to history or tags.
 - Verify a default deny plus exact apex A and AAAA permissions for deSEC. Reject
   administrative grants and broad allow policies. Cloudflare's zone DNS grant
   must be isolated behind the fixed apex-only adapter. Recheck live permissions

@@ -1,0 +1,93 @@
+from copy import deepcopy
+from unittest import TestCase
+
+import ordinary_state as state
+import recovery_preflight as audit
+
+
+def rule(key, target, match, *kinds):
+    return dict(id=key, target=target, source_type="Repository", source=audit.REPO,
+                enforcement="active", bypass_actors=[],
+                conditions=dict(ref_name=dict(include=[match], exclude=[])),
+                rules=[dict(type=k) for k in kinds])
+
+
+class RecoveryReview(TestCase):
+    def setUp(self):
+        self.repo = dict(id=1499844047, owner=dict(id=235253333), full_name=audit.REPO,
+                         default_branch="main", visibility="public", fork=False,
+                         archived=False, disabled=False)
+        data = state.encode(state.initial([]))
+        self.evidence = dict(repo=self.repo, actions=dict(enabled=False), tags=[],
+            branches=[dict(name="main", protected=True)], incumbent=data, candidate=data,
+            rulesets=[
+                rule(29743826, "branch", "refs/heads/main", "update"),
+                rule(29742927, "branch", "~ALL", "creation", "non_fast_forward", "deletion"),
+                rule(29742970, "tag", "~ALL", "creation", "deletion", "update", "non_fast_forward")],
+            tree=dict(truncated=False, tree=[dict(type="blob", mode="100644", path=state.PATH,
+                                                  sha=state.blob_sha(data))]))
+
+    def test_locked_copy_is_not_a_write_permit(self):
+        report = audit.review_locked(**self.evidence)
+        self.assertEqual(len(report["inventory"]), 64)
+        self.assertTrue(report["locked"])
+        self.assertFalse(report["write_authorized"])
+
+    def test_missing_or_drifted_rules(self):
+        for index in range(3):
+            for change in (lambda r: r.pop("bypass_actors"),
+                           lambda r: r.update(bypass_actors=[{"actor_type":"Integration"}]),
+                           lambda r: r.update(enforcement="disabled"),
+                           lambda r: r["conditions"]["ref_name"].update(exclude=[audit.REF]),
+                           lambda r: r["rules"].pop(), lambda r: r.update(id=123)):
+                x = deepcopy(self.evidence)
+                change(x["rulesets"][index])
+                with self.assertRaises(ValueError):
+                    audit.review_locked(**x)
+        self.evidence["rulesets"].pop(0)
+        with self.assertRaises(ValueError):
+            audit.review_locked(**self.evidence)
+
+    def test_unexpected_refs_files_and_repository(self):
+        for mutate in (lambda x: x["tags"].append("x"), lambda x: x["branches"].append({}),
+                       lambda x: x["actions"].update(enabled=True),
+                       lambda x: x["repo"].update(id=1123555108),
+                       lambda x: x["tree"].update(truncated=True),
+                       lambda x: x["tree"]["tree"].append({}),
+                       lambda x: x["tree"]["tree"][0].update(mode="120000"),
+                       lambda x: x["tree"]["tree"][0].update(path="wrong.json"),
+                       lambda x: x["tree"]["tree"][0].update(sha="1"*40),
+                       lambda x: x.update(incumbent=b"different")):
+            x = deepcopy(self.evidence)
+            mutate(x)
+            with self.assertRaises(ValueError):
+                audit.review_locked(**x)
+
+    def test_phase_and_canonical_bytes(self):
+        original = self.evidence["incumbent"]
+        paused = state.encode(dict(state.decode(original), phase="paused",
+                                   closed_at="2026-12-17T00:00:00Z"))
+        self.assertTrue(audit.compare_inventory(paused, paused, state.blob_sha(paused)))
+        for a,b in [(original,paused), (paused,original), (original+b" ",original+b" "),
+                    (b"secret-example",b"secret-example")]:
+            with self.assertRaises(ValueError) as err:
+                audit.compare_inventory(a,b,state.blob_sha(b))
+            self.assertNotIn("secret-example",str(err.exception))
+
+    def test_narrow_token_cannot_mask_an_overbroad_installation_or_vice_versa(self):
+        perms=dict(metadata="read",contents="write")
+        app=dict(id=12,app_id=23,account=dict(id=235253333),suspended_at=None,
+                 repository_selection="selected",permissions=perms.copy())
+        selected=dict(total_count=1,repositories=[self.repo])
+        effective=deepcopy(selected)
+        def review():
+            return audit.review_selection(23,12,app,selected,effective,perms)
+        self.assertEqual(review(),1499844047)
+        for obj,key,val in [(app,"repository_selection","all"),(app,"suspended_at","now"),
+                (app,"app_id",24),(app,"id",13),(app,"permissions",dict(perms,administration="write")),
+                (perms,"contents","read"),(selected,"total_count",2),(effective,"total_count",2),
+                (self.repo,"id",1123555108),(effective["repositories"][0],"id",1498017950)]:
+            old,obj[key]=obj[key],val
+            with self.assertRaises(ValueError):
+                review()
+            obj[key]=old
