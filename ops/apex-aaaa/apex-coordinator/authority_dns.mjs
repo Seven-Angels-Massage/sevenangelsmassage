@@ -103,13 +103,17 @@ export function dnsReaders(){
     for(let i=0;i<rounds;i++){
       if(i)await pause(700);
       requireDNS(!signal.aborted);
-      const rows=await Promise.all(targets.map(async ip=>{
+      // Each nameserver gets one connection at a time. Rotate through
+      // its addresses across rounds without dropping a named authority.
+      const rows=await Promise.all(endpoints.map(async list=>{
+        const ip=list[i%list.length];
         const get=async(host,k)=>{
           const q=question(host,k,true);
           return decode(q,await query(ip,q.packet,signal));
         };
-        const [A,AAAA]=await Promise.all([get(pub?zone:source,'A'),get(pub?zone:source,'AAAA'),
-          ...(pub?[]:[get(zone,'SOA')])]);
+        const A=await get(pub?zone:source,'A');
+        const AAAA=await get(pub?zone:source,'AAAA');
+        if(!pub)await get(zone,'SOA');
         return {A,AAAA};
       }));
       first??=rows[0];requireDNS(rows.every(r=>equal(r,first)));

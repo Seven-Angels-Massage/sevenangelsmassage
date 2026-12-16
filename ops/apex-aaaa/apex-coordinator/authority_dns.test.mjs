@@ -72,3 +72,21 @@ test('never accept a dissenting nameserver or skip a changed final round',async(
   },bootstrap,async()=>{}));
   assert.equal(n,8);
 });
+test('one question per authority at a time, alternating its addresses on each round',async()=>{
+  const active=new Set(),used=[];
+  const multi=async(url,{body})=>{
+    const n=host(body).startsWith('hazel.')?1:2;
+    const a=answer(body,{sign:false,aa:false,ip:[162,159,38,n]});
+    const b=answer(body,{sign:false,aa:false,ip:[162,159,38,n+2]});
+    a[7]=2;
+    return new Response(Uint8Array.from([...a,...b.slice(-16)]),{headers:{'content-type':'application/dns-message'}});
+  };
+  const query=async(ip,p)=>{
+    assert.equal(active.has(ip),false);active.add(ip);
+    if(kind(p)===1)used.push(ip.split('.').at(-1));
+    await Promise.resolve();
+    active.delete(ip);return answer(p);
+  };
+  await observe('start',signal,query,multi,async()=>{});
+  assert.deepEqual(used,['1','2','3','4','1','2','3','4']);
+});

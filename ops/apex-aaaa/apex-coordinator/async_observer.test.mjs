@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {asyncObserver} from './async_observer.mjs';
 import {observerChannel} from './observer_channel.mjs';
 import {refresh} from './signed_observer.mjs';
-import {domain,protectedA} from './native_inventory.mjs';
+import {domain,protectedA,labels} from './native_inventory.mjs';
 
 const pair=()=>crypto.subtle.generateKey('Ed25519',false,['sign','verify']);
 const pin=async k=>Buffer.from(await crypto.subtle.exportKey('raw',k.publicKey)).toString('hex');
@@ -14,6 +14,9 @@ async function fixture(scope='25',fault='',used=220){
   const initial={A:{records:[protectedA],ttl:900,touched:'fixture'},AAAA:null};
   const before={[protectedA]:['1'.repeat(32),{content:protectedA,type:'A',name:domain,ttl:900,proxied:false}]};
   const applied=Object.fromEntries(['4','25','32'].map(k=>[k,{mode:'STOP',revision:'2026-01-01T00:00:00Z'}]));
+  if(fault==='steady-managed')applied['4'].mode='START';
+  const publish=fault.startsWith('publish');
+  if(publish)applied['25'].mode='START';
   const control=structuredClone(applied);
   if(control[scope])control[scope].mode='START';
   const cp={generation:2,payload:{A:{},AAAA:{},bunny:{published:{}}}};
@@ -35,9 +38,25 @@ async function fixture(scope='25',fault='',used=220){
     sourceReady(){return ++source===1||fault!=='source';},
     discover(){calls++;return {ns:['synthetic']};},
     cloudflare(k){calls++;return {records:desired[k],dns:true,https:k==='A'||fault!=='tls',redirect:true};},
-    plan(){return {checkpoint:cp,add:[],retire:[],mirror:[]};}
+    async plan(scope,input,spend){if(publish)await spend(2);return {checkpoint:cp,add:[],retire:[],mirror:[]};}
   };
   const options={storage,key:o.privateKey,pins,read,clock};
+  if(publish){
+    for(const k of ['A','AAAA']){
+      const ip=desired[k][0];
+      before[ip]=[(k==='A'?'2':'3').repeat(32),{content:ip,type:k,name:domain,ttl:900,proxied:false,comment:labels['25'][k]}];
+      initial[k]={ttl:900,touched:'fixture',records:[...(initial[k]?.records??[]),ip].sort()};
+    }
+    if(fault==='publish-missing')initial.AAAA=null;
+    cp.payload.bunny.reported_publication={};
+    const profile='1'.repeat(64);
+    rows.set('native-custody-v1',{access:{witness:profile}});
+    options.witness={profile,async confirm({publication},get){
+      calls++;assert.equal(publication,true);
+      assert.deepEqual(await get(),{A:initial.A.records,AAAA:initial.AAAA.records});
+      if(fault==='publish-dissent')throw Error('mismatch');
+    }};
+  }
   const receiver=await asyncObserver(options);
   const binding={async observe(message,charge){
     replay=async()=> (await asyncObserver(options)).observe(message,charge);
@@ -87,3 +106,18 @@ for(const fault of ['signature','bad-ack','expired','transfer','no-quorum','bad-
     if(fault==='incident')assert.equal(f.stats().used,226);
   });
 }
+test('steady managed scheduler never requests another Cloudflare source read',async()=>{
+  const f=await fixture('routine','steady-managed');
+  assert.deepEqual((await f.execute()).mirror,[]);
+  assert.equal(f.stats().source,0);
+});
+test('only signed publication of a complete mirror advances the Bunny report',async()=>{
+  const f=await fixture('routine','publish',130);
+  assert.deepEqual((await f.execute()).checkpoint.payload.bunny.reported_publication,desired);
+  assert.equal(f.stats().calls,1);
+  for(const fault of ['publish-missing','publish-dissent']){
+    const held=await fixture('routine',fault,130);
+    await assert.rejects(held.execute());
+    assert.equal(held.stats().calls,fault==='publish-missing'?0:1);
+  }
+});

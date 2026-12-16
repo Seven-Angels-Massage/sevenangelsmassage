@@ -96,11 +96,14 @@ async function cloudflareStart(read,payload,signal,corroborate){
 async function evidence(read,q,initial,sample,control,cp,spend,signal,corroborate,publication){
   const result={sourceReady:true,publicationVerified:true,verified:{},retirementVerified:{}};
   const needsSource=q.scope==='4'||q.scope==='routine'&&control['4'].mode==='START';
-  if(needsSource)check(await read.sourceReady(signal)===true);
+  // Steady-state DNS discovery needs no www API read. Check the source
+  // before managed qualification and again before accepting any change.
+  let source;
+  const ready=()=>source??=Promise.resolve(read.sourceReady(signal)).then(ok=>check(ok===true));
   const trials=new Map();
   const start=issue=>{
     check(['4','25'].includes(issue)&&control[issue].mode==='START'&&(q.scope!=='bunny'||issue==='25'));
-    if(!trials.has(issue))trials.set(issue,issue==='4'?cloudflareStart(read,cp.payload,signal,corroborate):
+    if(!trials.has(issue))trials.set(issue,issue==='4'?ready().then(()=>cloudflareStart(read,cp.payload,signal,corroborate)):
       bunnyStart(read,cp.payload,spend,signal));
     return trials.get(issue);
   };
@@ -134,6 +137,8 @@ async function evidence(read,q,initial,sample,control,cp,spend,signal,corroborat
     const pending=publication&&b&&control['25'].mode==='START'&&
       types.every(k=>observed[k].length)&&!same(observed,cp.payload.bunny.reported_publication);
     if(publication&&(retire.length||pending)){
+      check(types.every(k=>same(initial[k]?.records??[],Object.keys(sample)
+        .filter(ip=>sample[ip][1].type===k).sort())));
       await publication();
       if(pending)b.reported_publication=observed;
     }
@@ -149,6 +154,7 @@ async function evidence(read,q,initial,sample,control,cp,spend,signal,corroborat
       }
     }
     changing=!!(retire.length||add.length||mirror.length);
+    if(changing&&needsSource)await ready();
     if(changing)check(await digest(await read.confirmChange(signal))===q.source);
     result.routine=plan;
   }
