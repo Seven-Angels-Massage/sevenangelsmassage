@@ -38,7 +38,7 @@ function fixture(t,empty=false){
     if(!query.startsWith('SELECT'))st.run(...args);
     return {toArray:()=>st.all(...args)};
   }};
-  const storage={kv,sql,transactionSync(fn){
+  const storage={kv,sql,getAlarm:async()=>null,transactionSync(fn){
     db.exec('BEGIN IMMEDIATE');
     try{const r=fn();db.exec('COMMIT');return r;}catch(e){db.exec('ROLLBACK');throw e;}
   }};
@@ -405,6 +405,50 @@ test('prior unrelated KV or SQL state cannot be silently adopted',async t=>{
     else f.kv.put('unrelated',false);
     assert.equal(await f.install(await f.signFirst()),false);
     assert.equal(f.state(),undefined);
+  }
+});
+test('first enrollment recognizes cleared alarm metadata without adopting any other schema',async t=>{
+  const f=await installation(t);
+  f.storage.sql.exec('CREATE TABLE _cf_METADATA(key INTEGER PRIMARY KEY,value BLOB)');
+  f.storage.sql.exec('CREATE VIEW prior AS SELECT 1');
+  assert.equal(await f.install(await f.signFirst()),false);
+  f.storage.sql.exec('DROP VIEW prior');
+  f.storage.sql.exec('CREATE TABLE _cf_other(value BLOB)');
+  assert.equal(await f.install(await f.signFirst()),false);
+  f.storage.sql.exec('DROP TABLE _cf_other');
+  f.reopen();
+  assert.equal(await f.install(await f.signFirst()),true);
+  f.reopen();
+  assert.equal(await f.install(await f.signFirst()),false);
+});
+test('a pending or unverifiable alarm prevents first enrollment before any write',async t=>{
+  for(const getAlarm of [async()=>now+1000,async()=>0,async()=>undefined,undefined]){
+    const f=await installation(t);
+    f.storage.getAlarm=getAlarm;
+    assert.equal(await f.install(await f.signFirst()),false);
+    f.reopen();
+    assert.equal(f.kv.list({limit:1}).length,0);
+  }
+  const f=await installation(t);
+  f.storage.getAlarm=async()=>{throw Error('alarm storage unavailable');};
+  await assert.rejects(f.install(await f.signFirst()),/alarm storage unavailable/);
+  f.reopen();
+  assert.equal(f.kv.list({limit:1}).length,0);
+});
+test('the alarm check cannot hide a concurrent write or expired enrollment',async t=>{
+  for(const change of ['kv','sql','clock']){
+    const f=await installation(t);
+    let time=now;
+    f.storage.getAlarm=async()=>{
+      if(change==='kv')f.kv.put('concurrent',true);
+      if(change==='sql')f.storage.sql.exec('CREATE TABLE concurrent(k TEXT)');
+      if(change==='clock')time+=30001;
+      return null;
+    };
+    assert.equal(await f.install(await f.signFirst(),()=>time),false);
+    f.reopen();
+    assert.equal(f.state(),undefined);
+    assert.equal(f.kv.list({limit:2}).length,change==='kv'?1:0);
   }
 });
 test('first enrollment requires exact evidence, object, fresh clock and signatures',async t=>{

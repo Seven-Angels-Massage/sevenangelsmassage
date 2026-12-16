@@ -78,7 +78,7 @@ const v=JSON.parse(raw);
 for(const actor of ['actions','northflank'])for(const fault of ['','tamper','lost','mismatch',...(actor==='actions'&&v.wakes?['wake']:[])]){
   const db=new DatabaseSync(':memory:');
   db.exec('CREATE TABLE _cf_KV(k TEXT PRIMARY KEY,v TEXT) WITHOUT ROWID');
-  const storage={kv:{
+  const storage={getAlarm:async()=>null,kv:{
     list:({limit})=>db.prepare('SELECT k FROM _cf_KV LIMIT ?').all(limit),
     get:k=>{const row=db.prepare('SELECT v FROM _cf_KV WHERE k=?').get(k);return row&&JSON.parse(row.v);},
     put:(k,v)=>db.prepare('INSERT OR REPLACE INTO _cf_KV VALUES(?,?)').run(k,JSON.stringify(v))

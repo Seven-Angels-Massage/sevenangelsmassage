@@ -28,11 +28,15 @@ export async function enrollActions(ctx,env,expected,envelope,clock=Date.now,inp
     if(!Object.entries(seed.manifest).every(([k,v])=>same(manifest[k],v)))return false;
   }catch{return false;}
   const {storage}=ctx,{kv,sql}=storage;
+  // Only the private installer may run, never from an alarm handler.
+  // Like the observer, check alarms before the synchronous transaction.
+  // Recheck proof freshness and the full store after this last await.
+  if(typeof storage.getAlarm!=='function'||await storage.getAlarm()!==null)return false;
   return storage.transactionSync(()=>{
     const now=clock(),proof=check(now);
     if(!proof||now<start||!Array.isArray(manifest.ordinaryCheckpoint?.records))return false;
     if(!kv.list({limit:1})[Symbol.iterator]().next().done)return false;
-    if(sql.exec("SELECT name FROM sqlite_schema WHERE name <> '_cf_KV' LIMIT 1").toArray().length)return false;
+    if(sql.exec("SELECT name FROM sqlite_schema WHERE type <> 'table' OR name NOT IN ('_cf_KV','_cf_METADATA') LIMIT 1").toArray().length)return false;
     const {control,ordinaryCheckpoint,grants}=manifest;
     const audited=Object.hasOwn(manifest,'probeHistory');
     const minutes=audited?importedMinutes(manifest.probeHistory,seed.payload.bunny.probe_minutes??(custodyDigest?null:{}),

@@ -528,6 +528,14 @@ discarding an earlier minute or treating a missing interval as zero.
 
 ## Private enrollment preparation (no activation)
 
+Use an independently verified fresh broker object with exclusive installer
+access. Keep every other entry point disabled, including alarm handlers.
+The installer checks for pending alarms before opening the write transaction.
+After that wait it rechecks proof freshness, empty KV and the SQLite schema.
+Only Cloudflare's internal _cf_KV and _cf_METADATA tables are allowed.
+Clearing a cleanup alarm can leave the metadata table behind. Never delete
+data or cancel an unknown alarm to make a store pass this check.
+
 1. Review the exact draft revision, deployment authority, scope evidence for
    each grant and the audit of all workflow paths. Separately verify the
    current owner, administrative access and every credential consumer. Compare
