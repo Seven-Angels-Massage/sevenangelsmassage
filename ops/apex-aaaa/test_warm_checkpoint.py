@@ -1,5 +1,6 @@
 """Durable checkpoint/measurement boundary fixtures; no live Globalping calls."""
 from copy import deepcopy
+import json
 from threading import Lock
 from unittest import TestCase
 from unittest.mock import Mock,patch
@@ -167,6 +168,38 @@ class DurablePlannerTests(TestCase):
     def test_unknown_alert_and_oversize_checkpoint_fail_closed(self):
         bad=deepcopy(self.cp["payload"]);bad["alerts"]=[{"bad":True}]
         with self.assertRaises(dns.ControllerError): validated(bad)
+
+    def test_checkpoint_compacts_only_historical_bunny_samples(self):
+        p=deepcopy(self.cp["payload"])
+        b=p["bunny"]=bunny.empty()
+        stamp="2026-12-16T00:00:00Z"
+        ips=[f"2400:52e0:1500::{n:x}:1" for n in range(1,257)]
+        b["candidates"]={ip:dict(first_seen=stamp,last_seen=stamp,
+                                 checked_at=stamp,https="pass") for ip in ips}
+        b["checked_at"]="2026-12-16T00:01:00Z"
+        b["candidates"][ips[4]]["last_seen"]=b["checked_at"]
+        b["published"]={ips[0]:{"incident":True,"failures":2}}
+        b["probe_minutes"]={"29950000":42}
+        for i,key in enumerate(("manila","confirmed","reported_publication"),1):
+            b[key]={"AAAA":[ips[i]]}
+        p["alerts"]=[dict(kind="https_failure",rrtype="AAAA",records=[ips[0]],added=[],removed=[])]
+        before=deepcopy(p)
+        out=validated(p)
+        self.assertEqual(p,before)
+        rows=out["bunny"]["candidates"]
+        self.assertLess(len(rows),256)
+        self.assertTrue(set(ips[:5])<=rows.keys())
+        self.assertLessEqual(len(json.dumps(out,separators=(",",":")).encode()),32768)
+        self.assertEqual(validated(out),out)
+        before["bunny"]["candidates"]={ip:b["candidates"][ip] for ip in rows}
+        self.assertEqual(out,before)
+        b["confirmed"]={"AAAA":sorted(ips)}
+        with self.assertRaises(dns.ControllerError): validated(p)
+
+    def test_checkpoint_rejects_invalid_history_before_compaction(self):
+        p=deepcopy(self.cp["payload"])
+        p["bunny"]["candidates"]={"84.17.46.51":{"last_seen":"invalid"}}
+        with self.assertRaises(dns.ControllerError): validated(p)
 
     def test_scheduler_commits_unchanged_checkpoint_and_routine_alert(self):
         def observe(state,now,*,published,reserve_probe):

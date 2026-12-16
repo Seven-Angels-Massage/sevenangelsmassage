@@ -1,6 +1,6 @@
 // Private Worker capability. Only locally provisioned readers can supply
 // observations. No fetch handler, provider tokens, mutable plan or URL input.
-import {address,check,digest,exact,family,inventory,labels,rrsets,same,types,domain,timestamp} from './native_inventory.mjs';
+import {address,check,digest,exact,family,fitCandidateCache,inventory,labels,rrsets,same,types,domain,timestamp} from './native_inventory.mjs';
 import {sha256} from './operator_handoff.mjs';
 
 const bytes=s=>new TextEncoder().encode(s);
@@ -140,7 +140,10 @@ async function evidence(read,q,initial,sample,control,cp,spend,signal,corroborat
       check(types.every(k=>same(initial[k]?.records??[],Object.keys(sample)
         .filter(ip=>sample[ip][1].type===k).sort())));
       await publication();
-      if(pending)b.reported_publication=observed;
+      if(pending){
+        b.reported_publication=observed;
+        fitCandidateCache(plan.checkpoint.payload);
+      }
     }
     else if(retire.length)await Promise.all(types.map(async k=>{
       check(await read.publication(k,initial[k]?.records??[],signal)===true);

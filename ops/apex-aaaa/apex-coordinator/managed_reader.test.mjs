@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {managedReader} from './managed_reader.mjs';
+import {fitCandidateCache} from './native_inventory.mjs';
 import {regionalReader,redirectStatus} from './regional_reader.mjs';
 import {protectedA,labels,types,domain} from './native_inventory.mjs';
 
@@ -147,6 +148,38 @@ test('survey reserves every test, honours quarantine and preserves healthy sibli
   const normal=fixture({due:true});await normal.run();assert.equal(normal.stats().spent,16);
   const reduced=fixture({due:true});reduced.cp.headroom=15;
   await reduced.run();assert.equal(reduced.stats().spent,10);
+});
+test('a large historical cache still allows a no-change checkpoint without losing active state',async()=>{
+  const f=fixture(),p=f.cp.payload,b=p.bunny;
+  const stamp='2026-12-15T00:00:00.000Z';
+  for(let n=1;n<=256;n++){
+    const ip='2400:52e0:1500::'+n.toString(16)+':1';
+    b.candidates[ip]={first_seen:stamp,last_seen:stamp,checked_at:stamp,https:'unknown'};
+  }
+  b.reported_publication={AAAA:['2400:52e0:1500::100:1']};
+  b.published[bunny.A[0]]={failures:2,incident:true};
+  p.alerts.push({rrtype:'A',kind:'https_failure',records:bunny.A,added:[],removed:[]});
+  const prior=structuredClone(p);
+  const plan=await f.run(),after=plan.checkpoint.payload;
+  assert.deepEqual(p,prior);
+  assert.deepEqual([plan.add,plan.retire,plan.mirror],[[],[],[]]);
+  assert.ok(Buffer.byteLength(JSON.stringify(after))<=32768);
+  assert.ok(Object.keys(after.bunny.candidates).length<256);
+  for(const ip of [...bunny.A,...bunny.AAAA,...b.reported_publication.AAAA])
+    assert.ok(after.bunny.candidates[ip]);
+  assert.deepEqual(after.alerts,p.alerts);
+  assert.deepEqual(after.bunny.published,b.published);
+  assert.deepEqual(after.bunny.reported_publication,b.reported_publication);
+});
+test('cache budget uses UTF-8 bytes and refuses excess mandatory data',()=>{
+  const old={last_seen:'2026-12-10T00:00:00Z'},recent={last_seen:'2026-12-15T00:00:00Z'};
+  const p={bunny:{published:{},probe_minutes:{1:12},candidates:{a:recent,b:old}},alerts:['✓']};
+  p.alerts[0]+='x'.repeat(32769-Buffer.byteLength(JSON.stringify(p)));
+  fitCandidateCache(p);
+  assert.deepEqual(p.bunny.candidates,{a:recent});
+  assert.deepEqual(p.bunny.probe_minutes,{1:12});
+  p.alerts.push('x'.repeat(80));
+  assert.throws(()=>fitCandidateCache(p,['a']));
 });
 test('mirror mismatch holds before any measurement',async()=>{
   const f=fixture();f.initial.A.records.pop();

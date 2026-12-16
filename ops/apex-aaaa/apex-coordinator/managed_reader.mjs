@@ -1,4 +1,4 @@
-import {address,check,domain,family,labels,same,types,view} from './native_inventory.mjs';
+import {address,check,domain,family,fitCandidateCache,labels,same,types,view} from './native_inventory.mjs';
 import {dnsReaders} from './authority_dns.mjs';
 import {regionalReader} from './regional_reader.mjs';
 
@@ -53,6 +53,7 @@ export function managedReader({context,sourceReady,confirmChange,observations,se
       const payload=structuredClone(cp.payload),b=payload.bunny,rows=view(sample);
       const now=clock(),stamp=new Date(now).toISOString();
       const add=[],retire=[],mirror=[];
+      const seen=new Set();
       const prior=Object.keys(rows);
       for(const k of types){
         const expected=byType(prior,k);
@@ -118,7 +119,7 @@ export function managedReader({context,sourceReady,confirmChange,observations,se
           check(Number.isSafeInteger(cp.healthRoom)&&used+n<=Math.max(2,cp.healthRoom));
           used+=n;await spend(n);
         };
-        const seen=new Set(current);
+        for(const ip of current)seen.add(ip);
         const one=async(k,n)=>{
           await reserve(1);
           const list=await regional.manila(k,'ns'+n+'.bunnydns.com',signal);
@@ -183,10 +184,12 @@ export function managedReader({context,sourceReady,confirmChange,observations,se
           b.candidates[ip].last_seen=stamp;
         }
         for(const k of types)if(same(desired[k],b.manila[k]))b.confirmed[k]=desired[k];
-        const extra=Object.keys(b.candidates).filter(ip=>!seen.has(ip))
+        const retained=new Set([...seen,...Object.values(b.reported_publication??{}).flat()]);
+        const extra=Object.keys(b.candidates).filter(ip=>!retained.has(ip))
           .sort((x,y)=>b.candidates[y].last_seen.localeCompare(b.candidates[x].last_seen));
-        check(seen.size<=256);
-        for(const ip of extra.slice(256-seen.size))delete b.candidates[ip];
+        const pinned=Object.keys(b.candidates).length-extra.length;
+        check(pinned<=256);
+        for(const ip of extra.slice(256-pinned))delete b.candidates[ip];
       }
       await Promise.all([cloud(),bunny()]);
       check(!signal.aborted&&payload.alerts.length<=64);
@@ -208,6 +211,7 @@ export function managedReader({context,sourceReady,confirmChange,observations,se
         p.known_desec=unique([...(p.known_desec??[]),...managed]);
         if(k==='A'&&(add.length||retire.length))p.publication_verified=false;
       }
+      fitCandidateCache(payload,seen);
       add.sort((a,b)=>a.content<b.content?-1:1);
       return {add,retire:retire.sort(),mirror:mirror.sort(),checkpoint:{generation:cp.generation,payload}};
     }

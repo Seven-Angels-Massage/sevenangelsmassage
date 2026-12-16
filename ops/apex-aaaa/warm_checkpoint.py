@@ -18,6 +18,32 @@ import reconcile_state
 from warm_provider_adapters import digest, live_view, require
 
 
+def _fit_candidates(payload):
+    """Match the private observer's byte limit on a validated working copy."""
+    def size(value):
+        return len(json.dumps(value,ensure_ascii=False,separators=(",",":")).encode())
+
+    limit = 32*1024
+    remaining = size(payload)
+    if remaining <= limit:
+        return
+    bunny = payload["bunny"]
+    cache = bunny["candidates"]
+    keep = set(bunny["published"])
+    for group in ("manila", "confirmed", "reported_publication"):
+        for ips in bunny[group].values():
+            keep.update(ips)
+    optional = (ip for ip, row in cache.items()
+                if ip not in keep and row["last_seen"] != bunny["checked_at"])
+    for ip in sorted(optional, key=lambda ip: (chat.parsed_time(cache[ip]["last_seen"]), ip)):
+        # Remove one JSON member, including its comma unless it was alone.
+        remaining -= size({ip: cache[ip]}) - 2 + int(len(cache)>1)
+        del cache[ip]
+        if remaining <= limit:
+            break
+    require(size(payload)<=limit, "Durable managed checkpoint oversized")
+
+
 def validated(payload):
     require(isinstance(payload,dict) and set(payload)=={"A","AAAA","bunny","alerts"},
             "Incomplete durable managed checkpoint")
@@ -36,8 +62,7 @@ def validated(payload):
             for field in ("records","added","removed"):
                 require(isinstance(alert[field],list) and all(bunny_watch.public_ip(ip,
                         bunny_watch.FAMILIES[alert["rrtype"]])==ip for ip in alert[field]), "Invalid routine alert addresses")
-        require(len(json.dumps(result,ensure_ascii=False,separators=(",",":")).encode())<=32*1024,
-                "Durable managed checkpoint oversized")
+        _fit_candidates(result)
         return result
     except chat.NotificationError as exc:
         raise dns.ControllerError("Managed checkpoint invalid") from exc

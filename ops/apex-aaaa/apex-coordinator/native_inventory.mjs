@@ -10,6 +10,30 @@ export const exact=(o,k)=>o&&typeof o==='object'&&!Array.isArray(o)&&same(Object
 // Match Python json.dumps(sort_keys=True, separators=(',',':'), ensure_ascii=True).
 export const encode=o=>snapshot(o).replace(/[\x7f-\uffff]/g,c=>'\\u'+c.charCodeAt(0).toString(16).padStart(4,'0'));
 export const digest=o=>sha256(encode(o));
+
+// Only discard historical discovery samples on the private working copy.
+// Published health, authority, reservation history and queued alerts are mandatory.
+export function fitCandidateCache(payload,seen=[]){
+  const size=v=>new TextEncoder().encode(JSON.stringify(v)).length;
+  const limit=32*1024;
+  let bytes=size(payload);
+  if(bytes<=limit)return;
+  const b=payload.bunny,cache=b.candidates;
+  const keep=new Set([...seen,...Object.keys(b.published),
+    ...[b.manila,b.confirmed,b.reported_publication].flatMap(g=>Object.values(g??{}).flat())]);
+  const ips=Object.keys(cache);
+  const optional=ips.filter(ip=>!keep.has(ip)&&cache[ip].last_seen!==b.checked_at).sort((a,b)=>
+    Date.parse(cache[a].last_seen)-Date.parse(cache[b].last_seen)||(a<b?-1:a>b?1:0));
+  let count=ips.length;
+  for(const ip of optional){
+    // JSON object member plus the separator, except for the last member.
+    bytes-=size({[ip]:cache[ip]})-2+(count>1?1:0);
+    delete cache[ip];
+    count--;
+    if(bytes<=limit)break;
+  }
+  check(size(payload)<=limit);
+}
 export const family=ip=>ip.includes(':')?'AAAA':'A';
 export function address(ip,type){
   check(typeof ip==='string'&&ip.length<=39&&types.includes(type)&&family(ip)===type);
