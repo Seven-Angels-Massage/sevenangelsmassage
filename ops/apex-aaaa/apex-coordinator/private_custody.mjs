@@ -7,7 +7,7 @@ import {snapshot,verifyHandoff,applyHandoff} from './operator_handoff.mjs';
 
 import {prepareBaseline,requireNativeBaseline} from './initial_baseline.mjs';
 import {same,digest} from './native_inventory.mjs';
-import {pinnedRoles,reviewCustody} from './native_custody.mjs';
+import {operatorPolicy,pinnedRoles,reviewCustody} from './native_custody.mjs';
 
 const stages=['cloudflare','desec','recovery'];
 const denied=()=>({accepted:false,status:'denied'});
@@ -119,7 +119,7 @@ export async function transferCustody(storage,envelope,env,clock=Date.now,input)
   if(profile){
     try{
       fingerprint=await digest(profile);
-      if(!same(pinnedRoles(env),profile.roles))return false;
+      if(profile.version!==2||profile.operatorPolicy!==operatorPolicy||!same(pinnedRoles(env),profile.roles))return false;
       if(b.op==='activate'){
         if(JSON.parse(env.APEX_WITNESS_PROFILE).authority!==2)return false;
         const grantsFor=field=>Object.fromEntries(stages.map(k=>[k,b.fences[k][field]]));

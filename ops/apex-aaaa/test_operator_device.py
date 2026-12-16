@@ -30,9 +30,36 @@ class DeviceTest(unittest.TestCase):
 
     def test_possession_cannot_activate_or_assert_separation(self):
         r = self.review(self.a, self.b)
-        self.assertEqual(r, dict(possession=True, independent_custody="external review required",
+        self.assertEqual(r, dict(possession=True, operator_policy="single-owner-two-devices-v1",
+                                 physical_separation="manual check required", two_person_control=False,
                                  enrolled=False, authorized_to_write=False))
         self.assertEqual(d.device(self.root/"one", "approval", self.c, self.password), self.a)
+
+    def test_practice_never_needs_profile_passphrase_or_exports(self):
+        with patch.object(d, "device", side_effect=AssertionError), \
+             patch.object(d, "exclusive", side_effect=AssertionError), \
+             patch.object(d, "hidden", side_effect=AssertionError):
+            for role in d.ROLES:
+                self.assertEqual(d.practice(role),
+                                 f"PASS practice {role} | {d.POLICY} | no key file created | no enrollment")
+            with self.assertRaises(ValueError):
+                d.practice("both")
+
+    def test_legacy_challenge_and_cross_policy_signature_are_held(self):
+        self.assertTrue(self.c.startswith("SAM2."))
+        with self.assertRaises(ValueError):
+            d.check(self.c.replace("SAM2.", "SAM1."))
+        with patch.object(d, "POLICY", "other"):
+            with self.assertRaises(InvalidSignature):
+                self.review(self.a, self.b)
+
+    def test_storage_confirmation_required_before_loading_or_creating(self):
+        for options in ([], ["--initialize"]):
+            with patch.object(d.sys, "argv", ["device", "approval", self.c, *options]), \
+                 patch.object(d, "hidden", side_effect=AssertionError), \
+                 patch.object(d.sys, "stderr"), self.assertRaises(SystemExit) as error:
+                d.main()
+            self.assertEqual(error.exception.code, 2)
 
     def test_no_overwrite_or_second_role(self):
         for role in d.ROLES:
@@ -89,7 +116,7 @@ class DeviceTest(unittest.TestCase):
         const sk=await crypto.subtle.importKey('pkcs8',Buffer.from(der,'hex'),'Ed25519',false,['sign']);
         const pk=await crypto.subtle.importKey('raw',Buffer.from(row.public,'hex'),'Ed25519',false,['verify']);
         const check=(s,m)=>crypto.subtle.verify('Ed25519',pk,Buffer.from(s,'hex'),Buffer.from(m));
-        const msg=['sam-apex-device-possession-v1','sevenangelsmassage.com',row.role,row.challenge,row.public].join('\\n');
+        const msg=['sam-apex-device-possession-v2','single-owner-two-devices-v1','sevenangelsmassage.com',row.role,row.challenge,row.public].join('\\n');
         const body='synthetic-compatibility-check';
         const signed=signedBytes(row.role,await sha256(body));
         const op=await operatorSigner(row.role,sk,row.public);

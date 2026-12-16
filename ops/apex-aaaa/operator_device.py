@@ -15,7 +15,8 @@ from cryptography.hazmat.primitives import serialization as ser
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
 
 ROLES = ("approval", "verification")
-SCOPE = "sam-apex-device-possession-v1"
+SCOPE = "sam-apex-device-possession-v2"
+POLICY = "single-owner-two-devices-v1"
 DOMAIN = "sevenangelsmassage.com"
 DAY = 86400
 
@@ -27,11 +28,11 @@ def require(ok):
 
 def new_challenge(revision):
     require(re.fullmatch("[0-9a-f]{40}", revision) and int(revision, 16))
-    return f"SAM1.{revision}.{int(time.time())}.{secrets.token_hex(24)}"
+    return f"SAM2.{revision}.{int(time.time())}.{secrets.token_hex(24)}"
 
 
 def check(challenge):
-    m = re.fullmatch(r"SAM1\.([0-9a-f]{40})\.([0-9]{10})\.([0-9a-f]{48})", challenge)
+    m = re.fullmatch(r"SAM2\.([0-9a-f]{40})\.([0-9]{10})\.([0-9a-f]{48})", challenge)
     require(m and int(m[1], 16) and int(m[3], 16) and 0 <= int(time.time())-int(m[2]) < DAY)
 
 
@@ -39,7 +40,7 @@ def message(role, challenge, public):
     check(challenge)
     require(role in ROLES and re.fullmatch("[0-9a-f]{64}", public) and int(public, 16))
     # Deliberately incompatible with every operator, witness and admission signature.
-    return "\n".join((SCOPE, DOMAIN, role, challenge, public)).encode("ascii")
+    return "\n".join((SCOPE, POLICY, DOMAIN, role, challenge, public)).encode("ascii")
 
 
 def proof(key, role, challenge):
@@ -60,8 +61,22 @@ def review(challenge, approval, verification, approval_pin, verification_pin):
     require(approval_pin != verification_pin)
     verify(approval, "approval", challenge, approval_pin)
     verify(verification, "verification", challenge, verification_pin)
-    return {"possession": True, "independent_custody": "external review required",
+    return {"possession": True, "operator_policy": POLICY,
+            "physical_separation": "manual check required", "two_person_control": False,
             "enrolled": False, "authorized_to_write": False}
+
+
+def practice(role):
+    """Local self-test only. No device profile, input, saved key or exported proof."""
+    require(role in ROLES)
+    challenge = new_challenge(secrets.token_hex(20))
+    password = secrets.token_bytes(32)
+    encrypted = Ed25519PrivateKey.generate().private_bytes(
+        ser.Encoding.PEM, ser.PrivateFormat.PKCS8, ser.BestAvailableEncryption(password))
+    key = ser.load_pem_private_key(encrypted, password)
+    row = proof(key, role, challenge)
+    verify(row, role, challenge, row["public"])
+    return f"PASS practice {role} | {POLICY} | no key file created | no enrollment"
 
 
 def exclusive(path, data):
@@ -122,28 +137,36 @@ def encode(row):
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     sub = p.add_subparsers(dest="command", required=True)
+    sub.add_parser("practice", help="Temporary local self-test without key files").add_argument("role", choices=ROLES)
     sub.add_parser("challenge").add_argument("revision")
     for role in ROLES:
         q = sub.add_parser(role)
         q.add_argument("challenge")
         q.add_argument("--initialize", action="store_true")
+        q.add_argument("--protected-storage", action="store_true",
+                       help="Confirm verified disk protection, separate laptops and separate recovery")
     q = sub.add_parser("review")
     for field in ("challenge", "approval_file", "verification_file", "approval_pin", "verification_pin"):
         q.add_argument(field)
     args = p.parse_args()
-    if args.command == "challenge":
+    if args.command == "practice":
+        print(practice(args.role))
+    elif args.command == "challenge":
         print(new_challenge(args.revision))
     elif args.command == "review":
         print(json.dumps(review(args.challenge, read_public(args.approval_file),
                                 read_public(args.verification_file), args.approval_pin,
                                 args.verification_pin)))
     else:
+        if not args.protected_storage:
+            p.error("Check both laptops and protected storage before using real keys. Use practice for setup.")
         check(args.challenge)
         require(not any(os.getenv(k) for k in ("CI", "GITHUB_ACTIONS", "CLOUD_SHELL", "NORTHFLANK_SERVICE_ID")))
         role = args.command
         base = Path(os.environ["LOCALAPPDATA"]) if os.name == "nt" else Path.home()
         root = base / "SAM-Apex-Operator"
         require(base.is_absolute() and root.exists() != args.initialize)
+        print("Policy", POLICY, "| Check both laptop screens yourself.")
         print("Device role", role, "for", DOMAIN, "review revision", args.challenge.split(".")[1])
         print("Use a unique password manager secret of 24–256 bytes. Keep it and the PEM private.")
         password = hidden("Local key passphrase (hidden) > ")

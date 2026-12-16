@@ -5,6 +5,8 @@ import {sha256} from './operator_handoff.mjs';
 import {endpoints} from './native_schedule.mjs';
 import {witnessProfile} from './private_witness.mjs';
 import {observerChannel} from './observer_channel.mjs';
+// Signed custody declares one owner and two keys. Hardware separation is checked offline.
+export const operatorPolicy='single-owner-two-devices-v1';
 const stages=['cloudflare','desec','recovery'];
 const valid=s=>typeof s==='string'&&/^[a-f0-9]{64}$/.test(s)&&!/^0+$/.test(s);
 const enc=new TextEncoder();
@@ -52,7 +54,7 @@ export async function prepareCustody(env){
     access.witness=await witnessProfile(config);
     access.witnessKey=config.witness;
   }
-  const custody={version:1,roles,access,revision:env.APEX_REVIEWED_REVISION};
+  const custody={version:2,operatorPolicy,roles,access,revision:env.APEX_REVIEWED_REVISION};
   check(typeof custody.revision==='string'&&/^[0-9a-f]{40}$/.test(custody.revision)&&validGrants(grants,custody));
   return {grants,custody};
 }

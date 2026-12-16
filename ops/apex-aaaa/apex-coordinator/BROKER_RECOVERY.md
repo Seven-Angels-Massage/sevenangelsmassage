@@ -28,7 +28,7 @@ one authoritative durable store; copying or resetting a live store is unsafe.
 2. Stop new admissions, drain jobs and processes, and independently confirm
    old direct grants cannot write. Revocation does not settle prior requests.
    Resolve every stage below before authorizing any new writer.
-3. Freeze with two independent approvals. Re-read durable state, provider
+3. Freeze with both device signatures. Re-read durable state, provider
    baselines and inventory. If anything changed, stay frozen. Activate only
    the named successor with fresh evidence. Verify previous and standby
    identities cannot mutate; verify monitoring and alert delivery separately.
@@ -369,62 +369,90 @@ bytes through RPC, status, logs, workflow outputs or recovery artifacts.
 | Controller admission | Separate per-controller admission keys. Keep the Actions wake key distinct from both. | Private broker checks the enrolled actor, revision, nonce and epoch. |
 | Observer challenge | Broker-only Ed25519 signing handle imported as non-extractable at runtime. | Independent observer pins the broker public key. |
 | Observation result | Dedicated Ed25519 signing handle inside the read-only observer. Neither controller nor the requesting broker receives it. | Broker pins the observer public key and matches the exact challenge. |
-| Enrollment and transfer | Operator and independent verifier separately approve the canonical manifest and fresh evidence. | Private installer checks both approvals in the transaction. |
+| Enrollment and transfer | One owner separately reviews the canonical manifest and fresh evidence on two laptops. Both keys must sign. | Private installer checks both approvals in the transaction. |
 | Emergency decision | Distinct operator and verifier Ed25519 keys held outside the controllers and Cloudflare. | Manual Actions job verifies the two public pins and exact ticket. |
 | Ledger audit | Independent auditor outside the Cloudflare failure domain, with a distinct Ed25519 signing handle and read-only evidence sources. | The emergency job verifies the pinned audit key and fresh decision-bound challenge. |
 | Emergency GitHub App | Isolated grant issuer only. Keep the App private key separate from the audit signer and emergency runner. | Runner receives only a short-lived installation token scoped to the isolated ledger after authorization. |
 
 ### Offline preparation on two devices
 
-Keep the owner's approval device and the independently controlled verification
-device separate. Each holder needs a private, access-controlled local profile,
-full-disk protection, separate recovery arrangements and a local Python 3.12
-environment with the reviewed cryptography dependency from requirements.txt.
-Verify the script digest on both devices before entering any passphrase.
-Use a local terminal with network access disconnected during key creation.
-Neither device should be a controller, a shared Cloud Shell or a CI runner.
+One owner uses two physical laptops. The primary laptop holds the approval key.
+The second holds the verification key. Review the evidence on each independently.
+This removes the second person's veto. Compromising the owner or a shared vault,
+remote administrator or recovery channel could expose both keys. Keep accounts,
+passwords, vaults, recovery copies and sync destinations separate. This choice
+only affects the two operator roles. Preserve the separate observer, witness,
+controller and emergency audit authorities.
 
-Run the following from the directory containing operator_device.py. On Windows
-replace `python` with `py -3.12` if necessary. First generate a public challenge
-with the reviewed 40-character commit ID and share it with both holders.
-The challenge is valid for 24 hours. Compare the revision and domain locally.
+The manifest binds custody version 2 and operatorPolicy
+`single-owner-two-devices-v1` alongside the five distinct public keys.
+The first installer compares that profile with its own fixed configuration.
+Reject old or changed profiles, including after restart. Never rewrite a live
+profile in place. A proof authenticates possession of two different role keys.
+It cannot establish laptop identity, disk encryption or independent human review.
+The owner must compare the two physical screens and verify those boundaries.
+
+On each Windows laptop use a private local profile and Python 3.12 with the
+reviewed cryptography package from requirements.txt in a dedicated environment.
+Verify the tool SHA-256 against the reviewed commit before running it. Use the
+environment's python executable. Do not install this tool on a controller,
+in a cloud shell or in a runtime image.
+
+For setup, run the appropriate line on each laptop. These checks use disposable
+keys in memory, write no key or proof files and do not contact the broker.
+They do not test a live enrollment, disk protection or the other laptop.
+
+```text
+python -I operator_device.py practice approval
+python -I operator_device.py practice verification
+```
+
+Stop here until protection of both system drives, local accounts and separate
+recovery arrangements is confirmed. Never enable unattended remote access to
+either device. An encrypted PEM alone does not protect temporary system data.
+The --protected-storage flag is an operator confirmation, not a technical check.
+
+After that review, disconnect the two laptops from the network. Make one public
+challenge on the primary laptop with the reviewed 40-character commit ID.
+Copy exactly that public value to the second laptop. SAM2 lasts 24 hours.
+Discard SAM1 challenges and proofs. Check the domain, role and revision on
+both screens. Never reuse either key for another role.
 
 ```text
 python -I operator_device.py challenge REVIEWED_COMMIT
 ```
 
-Only the owner runs the first command below. Only the independent verifier
-runs the second command on the other device. Replace CHALLENGE with the same
-public value on both. Use --initialize only on the first run of each device.
+Use only the first command on the primary laptop and only the second on the
+verification laptop. Substitute the same SAM2 value for CHALLENGE. Use
+--initialize only for the very first creation in each local profile.
 
 ```text
-python -I operator_device.py approval CHALLENGE --initialize
-python -I operator_device.py verification CHALLENGE --initialize
+python -I operator_device.py approval CHALLENGE --protected-storage --initialize
+python -I operator_device.py verification CHALLENGE --protected-storage --initialize
 ```
 
-Choose independent, high-entropy password-manager values, at least 24 random
-characters. Enter only at the hidden prompts. An encrypted Ed25519 PKCS#8 file
-stays under SAM-Apex-Operator in the local application data directory on Windows
-or the home directory on POSIX. Protect the directory from sync, shared accounts
-and broad access. This is software custody. The backing file can be decrypted by
-anyone with the file and passphrase. Do not upload the PEM, the folder, or the
-passphrase. An existing device directory blocks repeat initialization. If a
-challenge expires, use a fresh challenge without --initialize and retain the key.
+Use separate high-entropy passwords of 32 random ASCII letters and digits.
+Enter them only at hidden prompts. An encrypted Ed25519 PKCS#8 file stays
+under SAM-Apex-Operator in local application data on Windows or the home
+directory on POSIX. Keep the folder private and outside synced storage.
+Anyone with the backing file and passphrase can decrypt the key. Never upload
+a PEM, the folder, a recovery secret or a passphrase. Existing device folders
+block repeat initialization. When a challenge expires, use a fresh value on
+both laptops, omitting --initialize on any already initialized laptop.
+Never delete an existing folder to get past a hold.
 
-Only transfer the two .public.json files inside Public. Authenticate each 64-hex
-public pin independently with the holder using a separate trusted channel.
-Use the original challenge and those pins for the offline review.
+Transfer only the two .public.json files in Public. Compare both full 64-hex
+pins directly against the originating screens. Never take the expected pins
+from the transferred files. Run this check using those confirmed values.
 
 ```text
 python -I operator_device.py review CHALLENGE APPROVAL.public.json VERIFICATION.public.json APPROVAL_PIN VERIFICATION_PIN
 ```
 
-Record the receipt digests and independently confirmed pins privately. The
-challenge signs only the domain, role, challenge and public key in a distinct
-signature context. A receipt is repeatable within its time window and cannot
-authorize an operation. Two receipts prove possession of distinct keys. Check
-the people, administrators, devices and recovery boundaries separately before
-pinning anything. The reviewed source here does not set the later Actions SHA.
+Record the receipt digests and checked pins privately. The distinct proof
+context covers the policy, domain, role, challenge and public key. A receipt
+is repeatable within its time window and cannot authorize an operation.
+The reviewed device tool revision does not set the later Actions SHA.
 
 ### Authority checks before preparing a production grant
 
@@ -497,7 +525,7 @@ discarding an earlier minute or treating a missing interval as zero.
 
 1. Review the exact draft revision, deployment authority, scope evidence for
    each grant and the audit of all workflow paths. Separately verify the
-   current owner, independent admins and every credential consumer. Compare
+   current owner, administrative access and every credential consumer. Compare
    issuer-side permissions with effective permissions. A digest cannot prove
    rights or revocation. Keep production on Actions until supervised cutover.
 2. Pin five independent raw Ed25519 public keys in the private installer and

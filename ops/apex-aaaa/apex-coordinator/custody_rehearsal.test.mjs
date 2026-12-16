@@ -833,6 +833,34 @@ test('private provisioning stores fingerprints atomically, starts locked and rej
   assert.equal((await (await f.start()).brokerRequest(await status())).accepted,false);
 });
 
+test('single owner still needs two signatures and the pinned two-device policy at enrollment and restart',async t=>{
+  t.mock.method(Date,'now',()=>now);
+  const f=await deployableFixture(t),{signature,manifest,env}=f;
+  const initial=structuredClone(manifest.custody);
+  assert.equal(initial.version,2);
+  assert.equal(initial.operatorPolicy,'single-owner-two-devices-v1');
+  for(const role of ['approval','verification']){
+    const other=role==='approval'?'verification':'approval';
+    assert.equal(await f.install({...signature,[role]:signature[other]}),false);
+    assert.equal(await f.install({...signature,[role]:undefined}),false);
+  }
+  await assert.rejects(prepareCustody({...env,APEX_OPERATOR_VERIFIER_PUBLIC_KEY:initial.roles.approval}));
+  for(const policy of [undefined,'single-key','two-person']){
+    if(policy===undefined)delete manifest.custody.operatorPolicy;
+    else manifest.custody.operatorPolicy=policy;
+    assert.equal(await f.install(signature),false);
+    assert.equal(await f.install(await f.signFirst()),false);
+    assert.equal(f.kv.list({limit:1}).length,0);
+  }
+  manifest.custody=initial;
+  assert.equal(await f.install(signature),true);
+  f.reopen();
+  const saved=f.kv.get('native-custody-v1');
+  assert.equal(saved.operatorPolicy,initial.operatorPolicy);
+  f.kv.put('native-custody-v1',{...saved,operatorPolicy:'single-key'});
+  assert.equal((await (await f.start()).brokerRequest(await privateEnvelope(f,{op:'status'}))).accepted,false);
+});
+
 test('a failed pin write rolls back ownership, checkpoints and signing metadata',async t=>{
   const f=await deployableFixture(t),put=f.kv.put;
   f.kv.put=(key,value)=>{if(key==='native-pins-v1')throw Error('fixture disk');put(key,value);};
