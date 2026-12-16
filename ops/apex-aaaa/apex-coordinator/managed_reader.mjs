@@ -15,7 +15,26 @@ function safePair(pair){
   return pair;
 }
 const pause=ms=>new Promise(resolve=>setTimeout(resolve,ms));
-export function managedReader({context,sourceReady,confirmChange,send=fetch,clock=Date.now,delay=pause,
+// Routine only. A disjoint singleton replacing multiple managed A records
+// must survive independent ticks. This is never evidence authorizing a write.
+const candidateKey='observer-cloud-candidate-v1';
+function stableCandidate(kv,identity,now){
+  const prior=kv.get(candidateKey);
+  if(!identity){
+    if(prior)kv.delete(candidateKey);
+    return true;
+  }
+  if(!prior||!same(prior.identity,identity)||now<prior.last||now-prior.last>95000){
+    kv.put(candidateKey,{identity,first:now,last:now,count:1});
+    return false;
+  }
+  // Overlapping wakes must not advance the streak or extend a stale sample.
+  if(now-prior.last<40000)return false;
+  const count=Math.min(6,prior.count+1);
+  kv.put(candidateKey,{identity,first:prior.first,last:now,count});
+  return count===6&&now-prior.first>=300000;
+}
+export function managedReader({context,sourceReady,confirmChange,observations,send=fetch,clock=Date.now,delay=pause,
   resolve=signal=>dnsReaders().corroborate(signal,send),regional=regionalReader({send,clock,delay})}){
   // One instance per signed challenge. No cross-owner cache or authority.
   let discovery;
@@ -56,9 +75,19 @@ export function managedReader({context,sourceReady,confirmChange,send=fetch,cloc
       async function cloud(){
         if(scope!=='routine')return;
         if(control['4'].mode!=='START'){
+          if(observations)stableCandidate(observations,null,now);
           check(types.every(k=>!owned(rows,'4',k).length));return;
         }
-        const seed=await discover(signal);
+        let seed;
+        try{seed=await discover(signal);}
+        catch(e){if(observations)stableCandidate(observations,null,now);throw e;}
+        const prior=owned(rows,'4','A');
+        if(prior.length>1&&seed.A.length===1&&!prior.includes(seed.A[0])){
+          check(observations);
+          const {owner,epoch}=await context();
+          check(!signal.aborted);
+          if(!stableCandidate(observations,{owner,epoch,control:control['4'],prior,seed},now))return;
+        }else if(observations)stableCandidate(observations,null,now);
         if(types.some(k=>!same(owned(rows,'4',k),seed[k]))){
           // Routine changes retain four observations with five-second gaps.
           // Explicit START never enters the timer path.

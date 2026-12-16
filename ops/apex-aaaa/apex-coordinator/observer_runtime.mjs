@@ -61,7 +61,7 @@ export async function observerRuntime(ctx,env,{send=fetch,clock=Date.now,delay}=
       };
       // Functions travel over the private RPC binding only. Signals stay
       // local, and the authority of each callback ends with this exchange.
-      const read=managedReader({context:()=>context(),sourceReady:()=>ready(),
+      const read=managedReader({observations:kv,context:()=>context(),sourceReady:()=>ready(),
         confirmChange:()=>confirm(),send:bounded,clock,delay});
       const receiver=await isolatedObserver({env,read,storage:ctx.storage,clock,send:bounded});
       const reply=await receiver.observe(message,charge);

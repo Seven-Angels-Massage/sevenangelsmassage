@@ -53,6 +53,55 @@ test('Cloudflare unchanged discovery is one pair, with no Bunny calls',async()=>
   assert.deepEqual((await f.run()).mirror,[]);
   assert.deepEqual(f.stats(),{spent:0,resolves:1,confirmed:0,delays:[]});
 });
+function rotation(){
+  const f=fixture({active:'4'}),second='172.67.189.179',data=new Map();
+  f.sample[second]=['c'.repeat(32),{type:'A',content:second,comment:labels['4'].A}];
+  f.initial.A.records.push(second);f.initial.A.records.sort();
+  const steady={...cloud,A:[...cloud.A,second].sort()},single={...cloud,A:['172.64.80.1']};
+  const control={'4':{mode:'START',revision:'r1'},'25':{mode:'STOP'}};
+  let confirms=0,reads=0;
+  async function tick(sec,next=single,epoch=1,owner='actions'){
+    const observations={get:k=>data.get(k),put:(k,v)=>data.set(k,structuredClone(v)),delete:k=>data.delete(k)};
+    const reader=managedReader({observations,context:async()=>({owner,epoch}),
+      clock:()=>now+1000*sec,delay:async()=>{},resolve:async()=>{reads++;return next;}});
+    const plan=await reader.plan('routine',{...f,control},async()=>assert.fail('probe'),signal,
+      async()=>{confirms++;return next;});
+    f.cp=plan.checkpoint;return plan;
+  }
+  return {tick,steady,single,control,stats:()=>({reads,confirms})};
+}
+test('Dec 16 pair to singleton reversals retain the verified set without extra calls',async()=>{
+  const r=rotation();
+  for(const [i,duration] of [126,179,126,123].entries()){
+    for(let s=0;s<duration;s+=60){
+      const p=await r.tick(i*600+s);
+      assert.deepEqual(p.checkpoint.payload.A.desec_managed,r.steady.A);
+      assert.deepEqual([p.add,p.mirror,p.retire],[[],[],[]]);
+    }
+    assert.deepEqual((await r.tick(i*600+duration,r.steady)).retire,[]);
+  }
+  assert.deepEqual(r.stats(),{reads:16,confirms:0});
+});
+test('persistent singleton must still pass normal checks and overlap before retirement',async()=>{
+  const r=rotation();
+  for(const t of [0,1,60,120,180,240,241])assert.deepEqual((await r.tick(t)).add,[]);
+  const p=await r.tick(300);
+  assert.deepEqual(p.mirror,r.single.A);assert.deepEqual(p.retire,[]);
+  assert.deepEqual(r.stats(),{reads:11,confirms:1});
+});
+test('an interrupted, changed or transferred candidate cannot inherit the streak',async()=>{
+  for(const reason of ['epoch','actor','revision','gap','clock','other','failure','recovery']){
+    const r=rotation();
+    for(const t of [0,60,120,180,240])await r.tick(t);
+    if(reason==='other')await r.tick(255,{...cloud,A:['172.64.80.2']});
+    if(reason==='revision')r.control['4'].revision='r2';
+    if(reason==='failure')await assert.rejects(r.tick(255,null));
+    if(reason==='recovery')await r.tick(255,r.steady);
+    const plan=await r.tick(reason==='gap'?360:reason==='clock'?180:300,
+      r.single,reason==='epoch'?2:1,reason==='actor'?'northflank':'actions');
+    assert.deepEqual(plan.add,[],reason);assert.equal(r.stats().confirms,0);
+  }
+});
 test('pair confirmation stages new addresses while retaining old ones',async()=>{
   const next={...cloud,A:['172.67.189.179']};
   const f=fixture({active:'4',next}),plan=await f.run();
