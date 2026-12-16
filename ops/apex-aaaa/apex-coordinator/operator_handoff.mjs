@@ -22,17 +22,18 @@ export const snapshot=x=>JSON.stringify(stable(x));
 export const sha256=async s=>hex(await crypto.subtle.digest('SHA-256',enc.encode(s)));
 // Native profiles require two isolated service signatures. Offline legacy
 // fixtures have a different signing domain and no private admission binding.
-export const operatorPolicy='github-google-managed-v1';
+export const operatorPolicy='cloudflare-access-evidence-v1';
 export function accountContext(env){
-  const github=env.APEX_OPERATOR_GITHUB_BINDING,google=env.APEX_OPERATOR_GOOGLE_BINDING;
+  const access=env.APEX_OPERATOR_ACCESS_BINDING,evidence=env.APEX_OPERATOR_EVIDENCE_BINDING;
   const revision=env.APEX_REVIEWED_REVISION,objectId=env.APEX_OPERATOR_OBJECT_ID;
-  if(![github,google,objectId].every(x=>hash(x)&&!/^0+$/.test(x))||github===google||
+  if(env.APEX_OPERATOR_GITHUB_BINDING!==undefined||env.APEX_OPERATOR_GOOGLE_BINDING!==undefined||
+     ![access,evidence,objectId].every(x=>hash(x)&&!/^0+$/.test(x))||access===evidence||
      typeof revision!=='string'||!/^[a-f0-9]{40}$/.test(revision)||/^0+$/.test(revision))
     throw Error('missing account binding');
-  return {github,google,revision,objectId,policy:operatorPolicy};
+  return {access,evidence,revision,objectId,policy:operatorPolicy};
 }
 export const signedBytes=(role,digest,context)=>context?
-  ['sam-apex-managed-ed25519-v1',role,snapshot(context),digest].join('\n'):'sam-apex-operator-ed25519-v2\n'+role+'\n'+digest;
+  ['sam-apex-access-ed25519-v1',role,snapshot(context),digest].join('\n'):'sam-apex-operator-ed25519-v2\n'+role+'\n'+digest;
 const signature=s=>typeof s==='string'&&/^[0-9a-f]{128}$/.test(s);
 const evidenceKeyNames=['APEX_OPERATOR_APPROVAL_PUBLIC_KEY','APEX_OPERATOR_VERIFIER_PUBLIC_KEY'];
 function knownFresh(x,now){return exact(x,['at','receipt'])&&stamp(x.at,now)&&hash(x.receipt);}
@@ -92,7 +93,8 @@ async function authenticate(envelope,env,native=false){
     const bindings=[...evidenceKeyNames,'APEX_ADMISSION_ACTIONS_KEY','APEX_ADMISSION_NORTHFLANK_KEY'].map(k=>env[k]);
     if(bindings.some(s=>!hash(s))||new Set(bindings).size!==bindings.length)return null;
     const managed=native||env.APEX_PRIVATE_ADMISSION!==undefined||
-      env.APEX_OPERATOR_GITHUB_BINDING!==undefined||env.APEX_OPERATOR_GOOGLE_BINDING!==undefined;
+      env.APEX_OPERATOR_GITHUB_BINDING!==undefined||env.APEX_OPERATOR_GOOGLE_BINDING!==undefined||
+      env.APEX_OPERATOR_ACCESS_BINDING!==undefined||env.APEX_OPERATOR_EVIDENCE_BINDING!==undefined;
     const context=managed?accountContext(env):undefined;
     const digest=await sha256(envelope.body);
     for(const [i,role] of ['approval','verification'].entries()){

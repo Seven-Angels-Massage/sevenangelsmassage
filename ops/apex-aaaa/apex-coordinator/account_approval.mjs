@@ -1,119 +1,142 @@
-// Private signer-side library. Never import into a controller, witness, broker
-// or browser. One trusted deployment owns ONE role. No default network client,
-// public listener, token store, provider grants or browser-selected action.
+// Cloudflare Access supplies the human identity. A distinct service verifies
+// evidence with its own key. No OAuth clients, DNS tokens or fallback login.
 import {operatorSigner} from './operator_signer.mjs';
-import {accountContext,sha256,snapshot} from './operator_handoff.mjs';
+import {accountContext,sha256,snapshot,signedBytes} from './operator_handoff.mjs';
 import {domain,exact} from './native_inventory.mjs';
-
-const auth={
-  github:{role:'approval',login:'https://github.com/login/oauth/authorize',
-    exchange:'https://github.com/login/oauth/access_token',profile:'https://api.github.com/user'},
-  google:{role:'verification',login:'https://accounts.google.com/o/oauth2/v2/auth',
-    exchange:'https://oauth2.googleapis.com/token',profile:'https://openidconnect.googleapis.com/v1/userinfo'}
-};
 const check=ok=>{if(!ok)throw Error('account approval held');};
 const hex=s=>typeof s==='string'&&/^[0-9a-f]{64}$/.test(s)&&!/^0+$/.test(s);
-const random=()=>Array.from(crypto.getRandomValues(new Uint8Array(32)),n=>n.toString(16).padStart(2,'0')).join('');
-const pkce=async value=>btoa(String.fromCharCode(...new Uint8Array(await crypto.subtle.digest(
-  'SHA-256',new TextEncoder().encode(value))))).replaceAll('+','-').replaceAll('/','_').replace(/=+$/,'');
+const raw=s=>Uint8Array.from(s.match(/../g),x=>parseInt(x,16));
 const roles=['actions','northflank'];
+const purpose='sam-apex-access-v1';
+const random=()=>Array.from(crypto.getRandomValues(new Uint8Array(32)),n=>n.toString(16).padStart(2,'0')).join('');
 
-// Construct only from separately reviewed deployment settings. This commitment
-// is not a secret. Never put email addresses, user tokens or names in a ledger.
-export async function accountBinding({provider,owner,clientId,origin,objectId,pin}){
-  check(Object.hasOwn(auth,provider)&&typeof owner==='string'&&
-    (provider==='github'?/^[1-9][0-9]{0,15}$/:/^[A-Za-z0-9._-]{1,255}$/).test(owner)&&
-    typeof clientId==='string'&&/^[A-Za-z0-9._-]{4,256}$/.test(clientId)&&
-    typeof origin==='string'&&origin.startsWith('https://')&&new URL(origin).origin===origin&&
-    hex(objectId)&&hex(pin));
-  return sha256(snapshot({provider,owner,clientId,origin,objectId,pin,domain,purpose:'sam-apex-admin-v1'}));
+export async function accessBinding({origin,audience,email,user,policy,pin,objectId}){
+  check(typeof origin==='string'&&origin.startsWith('https://')&&new URL(origin).origin===origin&&
+    [audience,policy,pin,objectId].every(hex)&&typeof email==='string'&&email===email.toLowerCase()&&
+    /^[^@\s]+@[^@\s]+$/.test(email)&&typeof user==='string'&&/^[a-z0-9-]{16,64}$/i.test(user));
+  return sha256(snapshot({purpose,domain,origin,audience,email,user,policy,pin,objectId}));
+}
+export async function evidenceBinding({pin,approvalPin,source,objectId}){
+  check([pin,approvalPin,source,objectId].every(hex)&&pin!==approvalPin);
+  return sha256(snapshot({purpose,domain,pin,approvalPin,source,objectId}));
 }
 
-// Direct server-side code exchange and authenticated profile lookup. The
-// browser cannot supply a token, identity claim, alternative endpoint or key.
-// Google identity comes from userinfo, never an unverified ID token.
-async function identify(cfg,code,verifier,redirect,send){
-  const {provider,clientId,clientSecret,owner}=cfg,p=auth[provider];
-  const request=async (url,init)=>{
-    const r=await send(url,{...init,redirect:'error',credentials:'omit',cache:'no-store',
-      signal:AbortSignal.timeout(6000)});
-    check(r.status===200&&!r.redirected&&/^application\/json\b/i.test(r.headers.get('content-type')));
-    return r.json();
-  };
-  const token=await request(p.exchange,{method:'POST',headers:{Accept:'application/json'},
-    body:new URLSearchParams({grant_type:'authorization_code',code,code_verifier:verifier,
-      client_id:clientId,client_secret:clientSecret,redirect_uri:redirect})});
-  check(!token.error&&!token.refresh_token&&typeof token.access_token==='string'&&
-    /^[\x21-\x7e]{1,8192}$/.test(token.access_token)&&/^bearer$/i.test(token.token_type)&&
-    token.scope===(provider==='github'?'':'openid'));
-  const user=await request(p.profile,{method:'GET',headers:{Accept:'application/json',
-    'User-Agent':'SAM-Apex-Identity',Authorization:'Bearer '+token.access_token}});
-  if(provider==='github')check(user.type==='User'&&Number.isSafeInteger(user.id)&&String(user.id)===owner);
-  else check(user.sub===owner);
+// Consume freshly authenticated control-plane reads from a separate trusted
+// observer. Never pass in client JSON or provision admin credentials here.
+// This narrow profile requires a single worker, user and email-PIN IdP plus
+// independent MFA. It deliberately rejects global, inherited or bypass rules.
+export async function accessPolicy({organization,app,rules,provider,worker,at}){
+  const org=organization?.mfa_config,mfa=app?.mfa_config;
+  check(Number.isSafeInteger(at)&&hex(app?.aud)&&typeof worker==='string'&&/^[a-f0-9]{32}$/.test(worker)&&
+    app.type==='self_hosted'&&app.destinations?.length===1&&app.destinations[0].type==='worker'&&
+    app.destinations[0].worker_id===worker&&!app.allow_authenticate_via_warp&&!app.options_preflight_bypass&&
+    !app.service_auth_401_redirect&&!app.allow_iframe&&app.session_duration==='30m'&&
+    provider?.type==='onetimepin'&&typeof provider.id==='string'&&provider.id.length>0&&
+    app.allowed_idps?.length===1&&app.allowed_idps[0]===provider.id);
+  check(Array.isArray(rules)&&rules.length===1&&app.policies?.length===1);
+  const rule=rules[0],email=rule.include?.[0]?.email?.email;
+  check(typeof rule.id==='string'&&rule.id.length>0&&app.policies[0].id===rule.id&&
+    rule.decision==='allow'&&rule.include?.length===1&&exact(rule.include[0],['email'])&&
+    typeof email==='string'&&/^[^@\s]+@[^@\s]+$/.test(email)&&!rule.require?.length&&
+    !rule.exclude?.length&&!rule.mfa_config&&!rule.session_duration);
+  const methods=mfa?.allowed_authenticators;
+  check(!org?.mfa_disabled&&!org?.amr_matching_session_duration&&!mfa?.mfa_disabled&&
+    Array.isArray(methods)&&methods.length>0&&Array.isArray(org?.allowed_authenticators)&&
+    methods.every(x=>['totp','security_key','biometrics'].includes(x)&&org.allowed_authenticators.includes(x))&&
+    ['0m','5m'].includes(mfa.session_duration));
+  const audience=app.aud;
+  const digest=await sha256(snapshot({audience,worker,email:email.toLowerCase(),rule:rule.id,
+    idp:provider.id,methods:[...methods].sort(),duration:mfa.session_duration,session:app.session_duration}));
+  return {audience,email:email.toLowerCase(),digest,at};
 }
 
-// One server-side instance per short session. The host binds it to an opaque
-// private browser cookie. Replacing a process drops the pending ceremony.
-// The independent evidence reader returns the exact reviewed body from a
-// trusted source, or throws. Never implement it as a client body echo.
-export async function beginApproval(settings,{handle,send,review,clock=Date.now}){
-  const cfg=structuredClone(settings),{provider,clientId,clientSecret,origin,pin,bindings}=cfg;
-  const context=accountContext(bindings);
-  check(context.objectId===cfg.objectId&&await accountBinding(cfg)===context[provider]&&typeof clientSecret==='string'&&
-    clientSecret.length>=16&&typeof review==='function'&&typeof send==='function');
-  const p=auth[provider],sign=await operatorSigner(p.role,handle,pin);
-  const redirect=origin+'/callback/'+provider,state=random(),session=random(),verifier=random();
-  const params=new URLSearchParams({client_id:clientId,redirect_uri:redirect,state,response_type:'code',
-    code_challenge:await pkce(verifier),code_challenge_method:'S256'});
-  if(provider==='google'){params.set('scope','openid');params.set('access_type','online');}
-  else params.set('allow_signup','false');
-  let stage='login',last=clock(),issued=last,csrf,digest,body,stamp;
+// Only the runtime-supplied ctx.access and a trusted policy observer count.
+// The observer independently confirms the approved policy is still enforced.
+// Neither a request header nor an earlier email-only trial can satisfy this.
+async function authenticate(cfg,ctx,observe,clock){
+  const access=ctx?.access;
+  check(access?.aud===cfg.audience&&typeof access.getIdentity==='function');
+  const identity=await access.getIdentity();
+  check(identity?.email?.toLowerCase()===cfg.email&&identity.user_uuid===cfg.user);
+  const policy=await accessPolicy(await observe()),now=clock();
+  check(policy.audience===cfg.audience&&policy.email===cfg.email&&policy.digest===cfg.policy&&
+    now>=policy.at&&now-policy.at<=30000);
+}
+function action(body,now){
+  check(typeof body==='string'&&new TextEncoder().encode(body).length<=96*1024);
+  const b=JSON.parse(body);
+  check(JSON.stringify(b)===body&&b.version===1&&b.scope==='apex-a-aaaa-only'&&
+    Number.isSafeInteger(b.stamp)&&Number.isSafeInteger(now)&&now>=b.stamp&&now-b.stamp<=30000&&
+    typeof b.nonce==='string'&&/^[0-9a-f]{32}$/.test(b.nonce)&&
+    (b.op==='enroll-actions'?b.from==='actions'&&b.to==='actions'&&hex(b.manifestDigest):
+      ['freeze','recover','activate'].includes(b.op)&&roles.includes(b.from)&&roles.includes(b.to)&&
+      b.from!==b.to&&Number.isSafeInteger(b.epoch)&&b.epoch>=0&&hex(b.stateDigest)));
+  return b;
+}
+
+// Single-use owner session. Route all requests for a session to one instance.
+export async function beginApproval(settings,{handle,review,observe,clock=Date.now}){
+  const cfg=structuredClone(settings),context=accountContext(cfg.bindings);
+  check(cfg.objectId===context.objectId&&await accessBinding(cfg)===context.access&&
+    typeof review==='function'&&typeof observe==='function');
+  const sign=await operatorSigner('approval',handle,cfg.pin);
+  const session=random(),csrf=random(),issued=clock();
+  let last=issued,body,digest,stage='start';
   function time(){
     const now=clock();
     check(Number.isSafeInteger(now)&&now>=last&&now-issued<300000);
     last=now;
     return now;
   }
-  // Consume synchronously before any await, including errors or racing callbacks.
-  function take(expected,cookie){
+  async function take(expected,ctx){
     const current=stage;stage='spent';
-    check(expected===current&&cookie===session);
+    check(current===expected);
+    await authenticate(cfg,ctx,observe,time);
     time();
   }
-  const fresh=()=>{const now=time();check(now>=stamp&&now-stamp<=30000);};
   return Object.freeze({
-    // session is server-only transport metadata. Never include in a redirect.
-    session,authorize:p.login+'?'+params,
-    async callback(cookie,reply){
-      take('login',cookie);
-      check(exact(reply,['state','code'])&&reply.state===state&&typeof reply.code==='string'&&
-        /^[\x21-\x7e]{1,2048}$/.test(reply.code));
-      try{await identify(cfg,reply.code,verifier,redirect,send);}catch{check(false);}
-      time();stage='authenticated';
-    },
-    async preview(cookie){
-      take('authenticated',cookie);
+    session,
+    async start(ctx){await take('start',ctx);stage='authenticated';},
+    async preview(ctx){
+      await take('authenticated',ctx);
       body=await review();
-      check(typeof body==='string'&&body.length<=96*1024);
-      const b=JSON.parse(body);
-      check(JSON.stringify(b)===body&&b.version===1&&b.scope==='apex-a-aaaa-only'&&
-        Number.isSafeInteger(b.stamp)&&typeof b.nonce==='string'&&/^[0-9a-f]{32}$/.test(b.nonce)&&
-        (b.op==='enroll-actions'?b.from==='actions'&&b.to==='actions'&&hex(b.manifestDigest):
-          ['freeze','recover','activate'].includes(b.op)&&roles.includes(b.from)&&roles.includes(b.to)&&
-          b.from!==b.to&&Number.isSafeInteger(b.epoch)&&b.epoch>=0&&hex(b.stateDigest)));
-      stamp=b.stamp;digest=await sha256(body);csrf=random();fresh();stage='reviewed';
+      const b=action(body,time());
+      digest=await sha256(body);stage='reviewed';
       return {domain,scope:b.scope,op:b.op,from:b.from,to:b.to,epoch:b.epoch??0,
-        revision:context.revision,objectId:cfg.objectId,role:p.role,digest,csrf,
-        expires:Math.min(issued+300000,stamp+30000)};
+        revision:context.revision,objectId:cfg.objectId,digest,csrf,expires:b.stamp+30000};
     },
-    async confirm(cookie,request){
-      take('reviewed',cookie);
+    async confirm(ctx,request){
+      await take('reviewed',ctx);
       check(exact(request,['method','origin','csrf','digest','decision'])&&request.method==='POST'&&
-        request.origin===origin&&request.csrf===csrf&&request.digest===digest&&request.decision==='approve');
-      fresh();check(await review()===body);fresh();
+        request.origin===cfg.origin&&request.csrf===csrf&&request.digest===digest&&request.decision==='approve');
+      action(body,time());check(await review()===body);action(body,time());
       const signature=await sign(body,context);
-      fresh();
-      return {role:p.role,digest,signature};
+      action(body,time());
+      return {role:'approval',digest,signature};
     }
   });
+}
+
+// Separate private service. Independently obtain and validate live evidence
+// using the pinned source. Do not accept an action body from the caller.
+export async function evidenceVerifier(settings,{handle,review,clock=Date.now}){
+  const cfg=structuredClone(settings),context=accountContext(cfg.bindings);
+  check(context.objectId===cfg.objectId&&await evidenceBinding(cfg)===context.evidence&&typeof review==='function');
+  const sign=await operatorSigner('verification',handle,cfg.pin);
+  const owner=await crypto.subtle.importKey('raw',raw(cfg.approvalPin),'Ed25519',false,['verify']);
+  let used=false;
+  return async proof=>{
+    check(!used);used=true;
+    const before=clock(),p=structuredClone(proof);
+    check(Number.isSafeInteger(before)&&exact(p,['role','digest','signature'])&&p.role==='approval'&&
+      hex(p.digest)&&typeof p.signature==='string'&&/^[a-f0-9]{128}$/.test(p.signature));
+    check(await crypto.subtle.verify('Ed25519',owner,raw(p.signature),
+      new TextEncoder().encode(signedBytes('approval',p.digest,context))));
+    const result=await review(),body=result?.body;
+    check(result?.source===cfg.source&&result.accepted===true&&await sha256(body)===p.digest);
+    const now=clock();check(now>=before);action(body,now);
+    const signature=await sign(body,context);
+    const end=clock();check(end>=now);action(body,end);
+    return {role:'verification',digest:p.digest,signature};
+  };
 }

@@ -55,8 +55,8 @@ export async function prepareCustody(env){
   }
   const accounts=accountContext(env);
   check(accounts.objectId===env.APEX_PRIVATE_BROKER.idFromName('sam-apex-private-v1').toString());
-  check([accounts.github,accounts.google].every(x=>!Object.values(roles).includes(x)&&!raw.includes(x)));
-  const custody={version:3,operatorPolicy,accounts,roles,access,revision:env.APEX_REVIEWED_REVISION};
+  check([accounts.access,accounts.evidence].every(x=>!Object.values(roles).includes(x)&&!raw.includes(x)));
+  const custody={version:4,operatorPolicy,accounts,roles,access,revision:env.APEX_REVIEWED_REVISION};
   check(typeof custody.revision==='string'&&/^[0-9a-f]{40}$/.test(custody.revision)&&validGrants(grants,custody));
   return {grants,custody};
 }

@@ -769,7 +769,7 @@ async function deployableFixture(t,accountFlow=false){
     APEX_REQUEST_PUBLIC_KEY:await pub(request),APEX_OBSERVER_PUBLIC_KEY:config.observer,
     APEX_WITNESS_PROFILE:JSON.stringify(config),
     APEX_AUDIT_PUBLIC_KEY:await pub(await pair()),APEX_REVIEWED_REVISION:'3'.repeat(40),
-    APEX_OPERATOR_OBJECT_ID:f.manifest.objectId,APEX_OPERATOR_GITHUB_BINDING:random(),APEX_OPERATOR_GOOGLE_BINDING:random(),
+    APEX_OPERATOR_OBJECT_ID:f.manifest.objectId,APEX_OPERATOR_ACCESS_BINDING:random(),APEX_OPERATOR_EVIDENCE_BINDING:random(),
     APEX_ACTIONS_WAKE_KEY:random(),APEX_PRIVATE_ISSUE_READER:random(),APEX_PRIVATE_CLOUDFLARE:random(),
     APEX_PRIVATE_DESEC:random(),APEX_PRIVATE_RECOVERY:random(),APEX_PRIVATE_ADMISSION:'disabled',
     APEX_PRIVATE_CHAT:'https://chat.googleapis.com/v1/spaces/test/messages?key=mock&token=mock',
@@ -828,7 +828,7 @@ test('private provisioning stores fingerprints atomically, starts locked and rej
   assert.equal((await started.brokerRequest(await status())).accepted,true);
   assert.equal((await started.brokerRequest(await privateEnvelope(f,{op:'status'},PRIVATE_PATH,'northflank'))).accepted,false);
   for(const overrides of [{APEX_PRIVATE_ADMISSION:'disabled'},{APEX_PRIVATE_DESEC:random()},
-    {APEX_AUDIT_PUBLIC_KEY:random()},{APEX_OPERATOR_GITHUB_BINDING:random()},{APEX_OPERATOR_GOOGLE_BINDING:random()},{APEX_ADMISSION_NORTHFLANK_KEY:random()}]){
+    {APEX_AUDIT_PUBLIC_KEY:random()},{APEX_OPERATOR_ACCESS_BINDING:random()},{APEX_OPERATOR_EVIDENCE_BINDING:random()},{APEX_ADMISSION_NORTHFLANK_KEY:random()}]){
     assert.equal((await (await f.start(overrides)).brokerRequest(await status())).accepted,false);
   }
   await assert.rejects(boundObserver({...env,APEX_REQUEST_SIGNING_PKCS8:'bad'},roles));
@@ -841,23 +841,23 @@ test('managed account approvals require two signatures and the pinned account po
   t.mock.method(Date,'now',()=>now);
   const f=await deployableFixture(t),{signature,manifest,env}=f;
   const initial=structuredClone(manifest.custody);
-  assert.equal(initial.version,3);
-  assert.equal(initial.operatorPolicy,'github-google-managed-v1');
+  assert.equal(initial.version,4);
+  assert.equal(initial.operatorPolicy,'cloudflare-access-evidence-v1');
   assert.deepEqual(initial.accounts,accountContext(env));
   assert.equal(await f.install(await operators.sign(signature.body)),false);
-  for(const change of [{APEX_OPERATOR_GITHUB_BINDING:random()},{APEX_OPERATOR_GOOGLE_BINDING:random()}]){
+  for(const change of [{APEX_OPERATOR_ACCESS_BINDING:random()},{APEX_OPERATOR_EVIDENCE_BINDING:random()}]){
     assert.equal(await f.install(await operators.sign(signature.body,accountContext({...env,...change}))),false);
   }
   await assert.rejects(prepareCustody({...env,APEX_OPERATOR_OBJECT_ID:random()}));
-  await assert.rejects(prepareCustody({...env,APEX_OPERATOR_GOOGLE_BINDING:undefined}));
-  await assert.rejects(prepareCustody({...env,APEX_OPERATOR_GOOGLE_BINDING:env.APEX_OPERATOR_GITHUB_BINDING}));
+  await assert.rejects(prepareCustody({...env,APEX_OPERATOR_EVIDENCE_BINDING:undefined}));
+  await assert.rejects(prepareCustody({...env,APEX_OPERATOR_EVIDENCE_BINDING:env.APEX_OPERATOR_ACCESS_BINDING}));
   for(const role of ['approval','verification']){
     const other=role==='approval'?'verification':'approval';
     assert.equal(await f.install({...signature,[role]:signature[other]}),false);
     assert.equal(await f.install({...signature,[role]:undefined}),false);
   }
   await assert.rejects(prepareCustody({...env,APEX_OPERATOR_VERIFIER_PUBLIC_KEY:initial.roles.approval}));
-  for(const policy of [undefined,'single-key','two-person','single-owner-two-devices-v1']){
+  for(const policy of [undefined,'single-key','github-google-managed-v1','two-person','single-owner-two-devices-v1']){
     if(policy===undefined)delete manifest.custody.operatorPolicy;
     else manifest.custody.operatorPolicy=policy;
     assert.equal(await f.install(signature),false);
@@ -881,7 +881,7 @@ test('a failed pin write rolls back ownership, checkpoints and signing metadata'
   assert.equal(f.kv.list({limit:1}).length,0);
 });
 
-for(const accountFlow of [false,true])test('dual-signed transfer rotates provider fingerprints in both directions, simulated OAuth='+accountFlow,async t=>{
+for(const accountFlow of [false,true])test('dual-signed transfer rotates provider fingerprints in both directions, simulated Access='+accountFlow,async t=>{
   t.mock.method(Date,'now',()=>now);
   const f=await deployableFixture(t,accountFlow);
   assert.equal(await f.install(f.signature),true);

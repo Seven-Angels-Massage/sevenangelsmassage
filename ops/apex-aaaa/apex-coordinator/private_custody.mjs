@@ -119,7 +119,7 @@ export async function transferCustody(storage,envelope,env,clock=Date.now,input)
   if(profile){
     try{
       fingerprint=await digest(profile);
-      if(profile.version!==3||profile.operatorPolicy!==operatorPolicy||
+      if(profile.version!==4||profile.operatorPolicy!==operatorPolicy||
          !same(accountContext(env),profile.accounts)||!same(pinnedRoles(env),profile.roles))return false;
       if(b.op==='activate'){
         if(JSON.parse(env.APEX_WITNESS_PROFILE).authority!==2)return false;

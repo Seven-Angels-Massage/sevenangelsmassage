@@ -369,83 +369,65 @@ bytes through RPC, status, logs, workflow outputs or recovery artifacts.
 | Controller admission | Separate per-controller admission keys. Keep the Actions wake key distinct from both. | Private broker checks the enrolled actor, revision, nonce and epoch. |
 | Observer challenge | Broker-only Ed25519 signing handle imported as non-extractable at runtime. | Independent observer pins the broker public key. |
 | Observation result | Dedicated Ed25519 signing handle inside the read-only observer. Neither controller nor the requesting broker receives it. | Broker pins the observer public key and matches the exact challenge. |
-| Enrollment and transfer | One owner reviews the same action using existing GitHub and Google accounts. Two isolated services sign with separate managed keys. | Private installer checks both approvals in the transaction. |
+| Enrollment and transfer | The owner confirms one action through Cloudflare Access. An isolated service independently checks the same action and signs only after verification. | Private installer checks both approvals in the transaction. |
 | Emergency decision | Distinct operator and verifier Ed25519 keys held outside the controllers and Cloudflare. | Manual Actions job verifies the two public pins and exact ticket. |
 | Ledger audit | Independent auditor outside the Cloudflare failure domain, with a distinct Ed25519 signing handle and read-only evidence sources. | The emergency job verifies the pinned audit key and fresh decision-bound challenge. |
 | Emergency GitHub App | Isolated grant issuer only. Keep the App private key separate from the audit signer and emergency runner. | Runner receives only a short-lived installation token scoped to the isolated ledger after authorization. |
 
-### Account approval for enrollment and handoff (Option B)
+### Cloudflare Access for enrollment and handoff
 
-Supersedes the desktop and laptop key ceremony. Do not run operator_device.py
-to create keys. Earlier guides were practice only. Do not provision a personal
-signing key, password vault, USB backup or new authentication factor.
+This draft replaces the GitHub and Google OAuth trial and the desktop and
+laptop practice procedure. Do not provision OAuth clients, personal signing
+files or USB backups. Leave the Google network witness on its separate
+verification path. The administrator reviews enrollment, freeze, recovery
+or activation. Routine synchronization and manual START/STOP do not pass
+through this sign-in flow. Keep the incumbent writer until separate approval.
 
-The draft separates owner access from evidence verification. One browser can
-use two private origins. Sign in at GitHub for approval and Google for
-verification, using the account providers' usual prompts. Neither role alone
-can authorize anything. This does not attest fresh MFA, distinct hardware or
-two people. Shared recovery or a compromised browser can affect both accounts.
-The Google user login is separate from the read-only Cloud Run witness.
+1. Place the review Worker behind a dedicated Access application with one
+   Worker destination, one email-PIN provider and a single allow rule for
+   the owner. Require independent MFA on this application. Enabling the
+   capability in the organization requires prior approval. Keep all-app
+   enforcement off and preserve other applications and organization settings.
+   Confirm enrollment and test untrusted requests before binding any signer.
+   Protect first-factor recovery and initial MFA registration independently.
+2. Supply the native Worker context to account_review.mjs. Check ctx.access.aud,
+   getIdentity() email and user_uuid at entry, preview and confirmation.
+   Source the expected identity independently of the incoming request.
+   Use a separate trusted read-only observer for complete authenticated
+   organization, application, rule and provider settings and expected Worker ID.
+   Timestamp at the start of collection. Reject incomplete or paginated partial
+   reads. accessPolicy checks the raw configuration, including a 30-minute
+   application session and a 0- or 5-minute independent MFA setting.
+   Observations expire after 30 seconds. Configuration alone cannot demonstrate
+   a fresh MFA interaction. Verify real challenges and session reuse in the
+   isolated trial. Never infer MFA from an email or browser header.
+3. Pin APEX_OPERATOR_ACCESS_BINDING via accessBinding (origin, audience, email,
+   user ID, policy digest, approval public key and broker object ID). Pin
+   APEX_OPERATOR_EVIDENCE_BINDING via evidenceBinding (verification public key,
+   approval public key, evidence source digest and broker object ID). Bind the
+   reviewed revision as well. Native custody version 4 rejects mixed and old
+   bindings. Keep both signing handles isolated from each other, controllers,
+   broker, DNS credentials and the browser. The broker receives public pins.
+4. Route one opaque session to one instance for at most five minutes. Disable
+   body and cookie logging. Expire abandoned sessions. GET / starts a review.
+   POST /preview loads the trusted server's pending operation. Only an explicit
+   same-origin POST /confirm with matching session, CSRF token and digest can
+   approve it. The exact action expires after 30 seconds. Cancel or restart
+   if the details differ. Check the broker receipt after an uncertain result.
+5. Deliver the approval privately. The isolated evidenceVerifier must verify
+   its signature and independently fetch and validate the exact body against
+   the pinned evidence source, including drain, fences, settlement and current
+   inventory as applicable. Never echo caller-supplied evidence or acceptance.
+   Only then add the verification signature. account_pair.mjs pairs both
+   roles for the same digest. The broker still enforces operation validation,
+   durable replay rejection and exclusive ownership.
 
-1. Open both isolated review pages. Each host starts one short session, with
-   its own service-only Ed25519 key, fixed client, owner, callback, broker
-   object and reviewed revision. Use the opaque cookie only at its issuing
-   origin. A callback establishes identity only. Complete both logins before
-   assembling the time-sensitive evidence.
-2. A trusted preparer builds one immutable action. Each service independently
-   checks all evidence and supplies the same body to its own review adapter.
-   The owner compares the domain, controller direction, operation, revision,
-   object and full request fingerprint. Confirm each matching page. Cancel on
-   any mismatch. Preview, login or page reload alone cannot sign.
-3. The private coordinator uses account_pair.mjs to accept only one result per role and digest,
-   pair them with the original body and submit once to enrollActions or
-   transferCustody. The browser never receives the signing keys, bearer
-   tokens, provider grants or signatures. Do not retry a lost acknowledgement.
-   Bind each private input to its authenticated role. The broker verifies
-   both signatures. Check the durable receipt. A session lasts at most five minutes. The exact
-   action still expires after 30 seconds. Refresh evidence and repeat on
-   expiry. Neither cancellation nor failure permits a one-role fallback.
-4. The installer rechecks the exact manifest, provider settlement, revocation,
-   fresh 64-minute history, control vector, seed and observer. Wakes remain
-   disabled on installation. Freeze, recovery and activation require their own
-   new proofs. Reopen the object and verify one owner and the same custody
-   commitments. A return to Actions requires the full reverse process.
-
-The new native custody version is 3. Use dedicated OAuth clients with
-independent control outside both controllers and the DNS broker. Register
-only the exact HTTPS callbacks /callback/github and /callback/google on
-separate reviewed origins. Use no GitHub scopes and only openid at Google.
-The backend exchanges authorization codes with PKCE S256 and checks the
-authenticated GitHub numeric user ID or Google userinfo sub. Never accept
-an email, username, browser-supplied token or signed-in account selection as
-authority. Check that the actual provider responses support the requested
-scope and code exchange before enabling anything.
-
-Pin APEX_OPERATOR_GITHUB_BINDING and APEX_OPERATOR_GOOGLE_BINDING using
-accountBinding with separately checked owner identifiers, service public pins,
-client IDs, origins and the target APEX_OPERATOR_OBJECT_ID. Independently
-verify which owner is being enrolled. Never trust first login. The broker
-receives only commitments and public pins. The service signature covers the
-role, both commitments, policy, revision, target and SHA-256 of the exact body.
-A legacy proof or different profile cannot substitute. Do not upgrade live
-storage in place. No live native profile is being migrated.
-
-account_review.mjs is a private session adapter, not a deployed website.
-Provide a protected private ingress, rate and request bounds, fixed origins,
-no request logs or analytics, and isolated server sessions with one live
-instance each. The host must expire abandoned sessions, keep callback query
-strings private and reject duplicate requests. Isolate each signer from the
-other's deployment, recovery and credentials. Never give either signer DNS
-authority. Keep send, review, clock and deliver under trusted host control.
-Only tests use simulated accounts and evidence. Never deploy the test fixture.
-Real clients, non-exportable signing services, review sources, delivery and
-provider-side recovery have not been provisioned or verified. No client
-credentials belong in chat, the repository or the controller environment.
-If an account is unavailable, hold administrative transfers. Recover at the
-issuer and reconfirm the same pinned ID. Changed IDs or suspected compromise
-require an independently reviewed recovery procedure. No auto-rebinding,
-account reset shortcut or emergency grant is included. Emergency tickets
-remain a separately disabled protocol and cannot use these approvals.
+These are adapters. The tests use simulated identities, policies, evidence
+and disposable keys. Production requires independently qualified hosting,
+session routing, evidence sources, key isolation, private delivery and
+rollback. Do not deploy account_test_fixture.mjs. If identity, policy or
+signer continuity is uncertain, hold the transfer and independently review
+recovery. No automatic rebinding or emergency permission is included.
 
 ### Live comparison preparation
 
@@ -504,7 +486,7 @@ performance. Timings cannot by themselves select a production owner.
 - Use operator_signer.mjs in each independent signing context with its own
   non-extractable key and reviewed public pin. Each signer independently
   checks the evidence and exact serialized body. Sign the UTF-8 string
-  `sam-apex-managed-ed25519-v1`, LF, role (`approval` or `verification`),
+  `sam-apex-access-ed25519-v1`, LF, role (`approval` or `verification`),
   LF, snapshot(accountContext(env)), LF and lowercase SHA-256 hex of the
   original UTF-8 body, no final newline. Use signedBytes for this encoding.
   Preserve body bytes through assembly. Each signature is 128 lowercase
