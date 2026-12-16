@@ -152,7 +152,38 @@ async function bothFamilies() {
   return {A,AAAA};
 }
 
-function signedWitness({observer, signer, pin, lookup=bothFamilies, run=execFile, now=Date.now}) {
+// Only DNS targets discovered for fixed names can reach this TCP transport.
+function directDNS(ip,packet,signal) {
+  ensure(publicV4(ip) && packet.length <= 512);
+  return new Promise((resolve,reject)=>{
+    const socket=require("node:net").connect({host:ip,port:53,family:4,signal});
+    let data=Buffer.alloc(0);
+    const timeout=setTimeout(()=>socket.destroy(Error("DNS timeout")),1800);
+    socket.once("connect",()=>{
+      const size=Buffer.alloc(2);
+      size.writeUInt16BE(packet.length);
+      socket.write(Buffer.concat([size,packet]));
+    });
+    socket.on("data",chunk=>{
+      data=Buffer.concat([data,chunk]);
+      if(data.length<2)return;
+      const n=data.readUInt16BE(0);
+      if(n<12||n>16384||data.length>n+2)socket.destroy(Error("DNS framing"));
+      else if(data.length===n+2){resolve(data.subarray(2));socket.destroy();}
+    });
+    socket.once("error",reject);
+    socket.once("close",()=>{clearTimeout(timeout);reject(Error("DNS closed"));});
+  });
+}
+function authorityReaders() {
+  const {dnsReaders}=require("../apex-coordinator/authority_dns.mjs");
+  return dnsReaders();
+}
+function authorityLookup(mode) {
+  return authorityReaders().observe(mode,AbortSignal.timeout(9500),directDNS);
+}
+
+function signedWitness({observer, signer, pin, authoritative, lookup=bothFamilies, run=execFile, now=Date.now}) {
   const crypto = require("node:crypto");
   ensure(/^[0-9a-f]{64}$/.test(observer) && /^[0-9a-f]{64}$/.test(pin) && observer !== pin);
   const peer = crypto.createPublicKey({key:{kty:"OKP",crv:"Ed25519",x:Buffer.from(observer,"hex").toString("base64url")},format:"jwk"});
@@ -166,21 +197,23 @@ function signedWitness({observer, signer, pin, lookup=bothFamilies, run=execFile
     ensure(typeof body === "string" && body.length <= 256 && typeof signature === "string" &&
       /^[a-f0-9]{128}$/.test(signature) && Object.keys(envelope).length === 2);
     ensure(crypto.verify(null,Buffer.from("sam-apex-witness-request-v1\n"+body),peer,Buffer.from(signature,"hex")));
-    const {request,at} = JSON.parse(body);
+    const {request,at,mode} = JSON.parse(body);
+    ensure(mode===undefined || (authoritative && ["start","publication"].includes(mode)));
     ensure(typeof request === "string" && /^[a-f0-9]{64}$/.test(request) && Number.isSafeInteger(at) &&
-      body === JSON.stringify({request,at}));
+      body === JSON.stringify({request,at,mode}));
     const started=now();
     ensure(at <= started && started-at < 30000);
     for (const [id,expiry] of seen) if (expiry <= started) seen.delete(id);
     ensure(seen.size < 256 && !seen.has(request));
     seen.set(request,at+30000);
-    const rows = await lookup();
-    const A = fixedAddresses("A",rows.A), AAAA = fixedAddresses("AAAA",rows.AAAA);
-    const results = await Promise.all([...A,...AAAA].map(ip=>managedProbe("cloudflare",DOMAIN,ip,true,run)));
+    const rows = mode ? await authoritative(mode) : await lookup();
+    const publication=mode==="publication";
+    const A = publication?rows.A:fixedAddresses("A",rows.A), AAAA = publication?rows.AAAA:fixedAddresses("AAAA",rows.AAAA);
+    const results = publication?[]:await Promise.all([...A,...AAAA].map(ip=>managedProbe("cloudflare",DOMAIN,ip,true,run)));
     const finished=now();
     ensure(finished >= started && finished-started < 12000 && finished-at < 30000 &&
       results.every(r=>r.passed && r.forced_http.passed));
-    const answer=JSON.stringify({request,at,started,finished,A,AAAA,results});
+    const answer=JSON.stringify({request,at,started,finished,A,AAAA,results,...(mode?{authority:rows.authority}:{})});
     ensure(Buffer.byteLength(answer) <= 32768);
     return {body:answer,signature:crypto.sign(null,Buffer.from("sam-apex-witness-result-v1\n"+answer),signer).toString("hex")};
   };
@@ -191,7 +224,7 @@ function provision(env) {
   const {createPrivateKey} = require("node:crypto");
   const der = Buffer.from(env.SAM_WITNESS_PKCS8,"base64");
   try {
-    return signedWitness({observer:env.SAM_OBSERVER_PIN,pin:env.SAM_WITNESS_PIN,
+    return signedWitness({authoritative:env.SAM_AUTHORITY_DNS==="enabled"?authorityLookup:undefined,observer:env.SAM_OBSERVER_PIN,pin:env.SAM_WITNESS_PIN,
       signer:createPrivateKey({key:der,format:"der",type:"pkcs8"})});
   } finally {der.fill(0);}
 }
@@ -241,8 +274,22 @@ function handler(probeFn = managedProbe, discoverFn = discover, witness = null) 
   };
 }
 
-if (require.main === module || process.env.SAM_PROBE_SOURCE) {
+if ((require.main === module && process.argv[2] !== "--dns-only") || process.env.SAM_PROBE_SOURCE) {
   http.createServer(handler(managedProbe,discover,provision(process.env))).listen(Number(process.env.PORT || "8080"), "0.0.0.0");
 }
 
 module.exports = { publicV4, signedWitness, provision, publicV6, parseHeaders, probe, managedProbe, handler };
+
+// Explicit operator diagnostic. No account access, HTTP handler or writer.
+// Exercise only fixed public DNS questions, without invoking the live service.
+if (require.main === module && process.argv[2] === "--dns-only") {
+  const readers=authorityReaders();
+  (async()=>{
+    const signal=AbortSignal.timeout(14000);
+    const [independent,answer]=await Promise.all([readers.corroborate(signal),authorityLookup("start")]);
+    ensure(["A","AAAA"].every(k=>JSON.stringify(independent[k])===JSON.stringify(answer[k])));
+    console.log("SOURCE_MATCH",answer.authority.rounds,answer.A.length,answer.AAAA.length);
+    const pub=await authorityLookup("publication");
+    console.log("PUBLICATION_MATCH",pub.authority.names.length,pub.A.length,pub.AAAA.length);
+  })().catch(e=>{console.error("DNS_HELD",e.code||e.message);process.exitCode=1;});
+}

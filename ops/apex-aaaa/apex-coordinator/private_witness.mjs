@@ -23,7 +23,8 @@ const jwtPart=o=>b64(bytes(JSON.stringify(o)));
 const algorithm={name:'ECDSA',hash:'SHA-256'};
 
 export async function witnessProfile(config){
-  check(exact(config,['observer','witness','jwk']));
+  const direct=config.authority===2;
+  check(exact(config,['observer','witness','jwk',...(direct?['authority']:[])]));
   const {observer,witness,jwk}=config;
   binary(observer,32);binary(witness,32);
   check(observer!==witness&&exact(jwk,['kty','crv','x','y','kid','alg','use'])&&
@@ -31,7 +32,7 @@ export async function witnessProfile(config){
     [jwk.x,jwk.y].every(v=>typeof v==='string'&&/^[\w-]{43}$/.test(v))&&
     typeof jwk.kid==='string'&&/^[\w-]{1,64}$/.test(jwk.kid));
   await crypto.subtle.importKey('jwk',jwk,{name:'ECDSA',namedCurve:'P-256'},false,['verify']);
-  return digest({version:1,endpoint,provider,issuer,subject,invoker,audience,observer,witness,jwk});
+  return digest({version:direct?2:1,endpoint,provider,issuer,subject,invoker,audience,observer,witness,jwk});
 }
 
 async function post(send,url,body,signal,token){
@@ -65,7 +66,14 @@ function hsts(raw){
   check(age.length===1&&/^max-age\s*=\s*\d{1,12}$/.test(age[0])&&Number(age[0].split('=')[1])>=31536000&&
     ['includesubdomains','preload'].every(k=>parts.filter(v=>v===k).length===1));
 }
-function validate(result,request,at,now){
+function validate(result,request,at,now,mode){
+  if(mode){
+    const pub=mode==='publication';
+    const names=['hazel.ns.cloudflare.com','nick.ns.cloudflare.com'];
+    if(pub)names.push('ns1.desec.io','ns2.desec.org');
+    check(same(result.authority,{mode,rounds:pub?1:4,names}));
+    delete result.authority;
+  }
   check(exact(result,['request','at','started','finished','A','AAAA','results'])&&
     result.request===request&&result.at===at&&[result.started,result.finished].every(Number.isSafeInteger)&&
     at<=result.started&&result.started<=result.finished&&result.finished<=now&&
@@ -73,9 +81,10 @@ function validate(result,request,at,now){
   const sets={};
   for(const k of types){
     const ips=result[k];
-    check(Array.isArray(ips)&&ips.length>0&&ips.length<=8&&new Set(ips).size===ips.length);
+    check(Array.isArray(ips)&&ips.length>0&&ips.length<=(mode==='publication'?64:8)&&new Set(ips).size===ips.length);
     sets[k]=ips.map(ip=>address(ip,k)).sort();
   }
+  if(mode==='publication'){check(same(result.results,[]));return sets;}
   const pending=new Set([...sets.A,...sets.AAAA]);
   check(Array.isArray(result.results)&&result.results.length===pending.size);
   for(const row of result.results){
@@ -112,7 +121,9 @@ export async function privateWitness({config,identityKey,key,clock=Date.now,send
     const signature=await crypto.subtle.sign(alg,privateKey,nonce);
     check(await crypto.subtle.verify(alg,publicKey,signature,nonce));
   }
-  return Object.freeze({profile,async confirm({request,at,signal},discover){
+  return Object.freeze({profile,async confirm({request,at,signal,publication=false},discover){
+    const mode=pins.authority===2?(publication?'publication':'start'):undefined;
+    check(!publication||mode==='publication');
     binary(request,32);
     const start=clock();
     check(Number.isSafeInteger(at)&&start>=at&&start-at<30000);
@@ -134,7 +145,7 @@ export async function privateWitness({config,identityKey,key,clock=Date.now,send
       check(typeof token.access_token==='string'&&token.token_type==='Bearer');
       const identityResult=await call(identity,{audience:service,includeEmail:true},token.access_token);
       check(typeof identityResult.token==='string');
-      const body=JSON.stringify({request,at});
+      const body=JSON.stringify({request,at,mode});
       const signature=hex(await crypto.subtle.sign('Ed25519',key,bytes('sam-apex-witness-request-v1\n'+body)));
       const proof=await call(endpoint,{body,signature},identityResult.token);
       check(exact(proof,['body','signature'])&&typeof proof.body==='string'&&bytes(proof.body).length<=32768);
@@ -147,7 +158,7 @@ export async function privateWitness({config,identityKey,key,clock=Date.now,send
     try{
       const [result,expected]=await Promise.race([cancel,Promise.all([collect(),discover(controller.signal)])]);
       check(!controller.signal.aborted&&clock()>=start);
-      const confirmed=validate(result,request,at,clock());
+      const confirmed=validate(result,request,at,clock(),mode);
       check(same(expected,confirmed));
       return confirmed;
     }catch{throw Error('independent dual-stack evidence held');}

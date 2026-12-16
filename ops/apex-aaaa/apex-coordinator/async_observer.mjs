@@ -93,11 +93,17 @@ async function cloudflareStart(read,payload,signal,corroborate){
   })));
 }
 
-async function evidence(read,q,initial,sample,control,cp,spend,signal,corroborate){
+async function evidence(read,q,initial,sample,control,cp,spend,signal,corroborate,publication){
   const result={sourceReady:true,publicationVerified:true,verified:{},retirementVerified:{}};
   const needsSource=q.scope==='4'||q.scope==='routine'&&control['4'].mode==='START';
   if(needsSource)check(await read.sourceReady(signal)===true);
-  const start=issue=>issue==='4'?cloudflareStart(read,cp.payload,signal,corroborate):bunnyStart(read,cp.payload,spend,signal);
+  const trials=new Map();
+  const start=issue=>{
+    check(['4','25'].includes(issue)&&control[issue].mode==='START'&&(q.scope!=='bunny'||issue==='25'));
+    if(!trials.has(issue))trials.set(issue,issue==='4'?cloudflareStart(read,cp.payload,signal,corroborate):
+      bunnyStart(read,cp.payload,spend,signal));
+    return trials.get(issue);
+  };
   const mark=(ip,issue)=>{result.verified[ip]={issue,dns:true,https:true,redirect:true,quarantined:false};};
   let changing=true;
   if(['4','25'].includes(q.scope)){
@@ -106,7 +112,7 @@ async function evidence(read,q,initial,sample,control,cp,spend,signal,corroborat
     for(const ip of Object.values(result.desired).flat())mark(ip,q.scope);
   }else{
     // The routine planner is an independent trusted reader, never a wake parameter.
-    const plan=structuredClone(await read.plan(q.scope,structuredClone({initial,sample,control,cp}),spend,signal));
+    const plan=structuredClone(await read.plan(q.scope,structuredClone({initial,sample,control,cp}),spend,signal,start));
     check(exact(plan,['add','retire','mirror','checkpoint'])&&plan.checkpoint.generation===q.generation);
     const {add,retire,mirror}=plan;
     check([add,retire,mirror].every(Array.isArray)&&add.every(r=>mirror.includes(r.content)));
@@ -120,7 +126,18 @@ async function evidence(read,q,initial,sample,control,cp,spend,signal,corroborat
       check(sample[ip]&&group(ip));
       result.retirementVerified[ip]=true;
     }
-    if(retire.length)await Promise.all(types.map(async k=>{
+    // A plan describes future writes. Only the existing inventory can
+    // be attested by this challenge. Reuse one signed response for both.
+    const b=plan.checkpoint.payload?.bunny;
+    const observed=Object.fromEntries(types.map(k=>[k,Object.keys(sample)
+      .filter(ip=>sample[ip][1].type===k&&sample[ip][1].comment===labels['25'][k]).sort()]));
+    const pending=publication&&b&&control['25'].mode==='START'&&
+      types.every(k=>observed[k].length)&&!same(observed,cp.payload.bunny.reported_publication);
+    if(publication&&(retire.length||pending)){
+      await publication();
+      if(pending)b.reported_publication=observed;
+    }
+    else if(retire.length)await Promise.all(types.map(async k=>{
       check(await read.publication(k,initial[k]?.records??[],signal)===true);
     }));
     const groups=new Set(mirror.map(group));
@@ -216,7 +233,11 @@ export async function asyncObserver({storage,key,pins,read,clock=Date.now,witnes
           return op;
         }
         const corroborate=witness?(discover=>witness.confirm({request:hash,at:q.at,signal},discover)):null;
-        const result=await evidence(read,q,initial,sample,control,cp,spend,signal,corroborate);
+        const publication=witness?async()=>{
+          const expected=Object.fromEntries(types.map(k=>[k,initial[k]?.records??[]]));
+          await witness.confirm({request:await sha256('publication:'+hash),at:q.at,signal,publication:true},()=>expected);
+        }:null;
+        const result=await evidence(read,q,initial,sample,control,cp,spend,signal,corroborate,publication);
         if(witness)result.witnessProfile=witness.profile;
         open=false;
         await tail;

@@ -1,3 +1,4 @@
+import {observerCapabilities} from './observer_runtime.mjs';
 import {prepareCustody,boundObserver} from './native_custody.mjs';
 import {refresh} from './signed_observer.mjs';
 import {scheduledReceiver,settledMirror} from './native_schedule.mjs';
@@ -52,7 +53,8 @@ export async function nativeBroker(storage,{admission,credentials,grants,evidenc
     catch{
       const current=read();
       check(!current.active&&current.epoch===input.epoch&&same(current.observed,input.control));
-      return refresh(storage,input,observer,clock);
+      const client=observer.withScope?await observer.withScope(scope):observer;
+      return refresh(storage,input,client,clock);
     }
   };
   async function api(stage,url,method='GET',body){
@@ -77,6 +79,14 @@ export async function nativeBroker(storage,{admission,credentials,grants,evidenc
       i.page===1&&i.total_pages===1&&i.count===result.length&&i.total_count===result.length);
     return inventory(result);
   }
+  async function sourceRows(name){
+    check(name==='www.'+domain);
+    const {result,result_info:i}=await api('cloudflare',cf+'?name='+name+'&per_page=500&page=1');
+    check(Array.isArray(result)&&result.length<=500&&i.count===result.length&&
+      i.total_count===result.length&&i.page===1&&i.total_pages===1);
+    return result;
+  }
+  const scope=observerCapabilities(storage,sourceRows,cloud,clock);
   async function mirror(){return rrsets(await api('desec',ds+'?subname='));}
   async function saved(){
     const r=await api('recovery',file+'?ref='+encodeURIComponent(branch));
@@ -122,8 +132,8 @@ export async function nativeBroker(storage,{admission,credentials,grants,evidenc
           const addresses=Object.keys(before).filter(ip=>ordinary(before[ip][1])).sort();
           check(c.control['32'].mode==='START'&&!same(addresses,s.ordinaryCheckpoint.records.slice().sort())&&
             same(before,c.plan.journal.before));
-          // The common non-manual guard below confirms the inventory again
-          // after deriving the target and before any deSEC access.
+          // The reserve read confirms the proposal's complete inventory.
+          // A changed source is rejected before any deSEC access.
         }
         const initial=manual?await mirror():await settledMirror(storage,s);
         // No caller data is used to choose managed addresses, retired
@@ -135,7 +145,9 @@ export async function nativeBroker(storage,{admission,credentials,grants,evidenc
           // Transition from offline proposal to a separate confirmed change.
           // A timer, forged proposal or metadata-only edit cannot open deSEC.
           check(types.some(k=>!same(targets.desec[k]?.records??[],initial[k]?.records??[])));
-          check(same(before,await cloud())&&same((await controls()).control,c.control)&&same(read(),s));
+          // derive compared the entire live sample with the sealed journal.
+          // Avoid another back-to-back GET of the same inventory.
+          check(same(before,c.plan.journal.before)&&same((await controls()).control,c.control)&&same(read(),s));
           // One automatic opening per completed epoch, even across a
           // timeout, restart or stale checkpoint. Manual switches stay separate.
           storage.transactionSync(()=>{
@@ -255,9 +267,9 @@ export function nativeCoordinatorClass(DurableObject,localEvidence){
         // Resolve the observation capability only on a managed evidence miss.
         // A disconnected observer must never gate manual STOP or ordinary switching.
         let client;
-        const observer={pin:profile.roles.observer,async exchange(...args){
-          client??=await boundObserver(env,profile.roles);
-          return client.exchange(...args);
+        const observer={async withScope(scope){
+          client??=await boundObserver(env,profile.roles,scope);
+          return client;
         }};
         const admission={APEX_ADMISSION_ACTIONS_KEY:env.APEX_ADMISSION_ACTIONS_KEY,
           APEX_ADMISSION_NORTHFLANK_KEY:env.APEX_ADMISSION_NORTHFLANK_KEY};

@@ -63,6 +63,11 @@ function currentBudget(kv,now){
   const entries=Object.fromEntries(Object.entries(saved.minutes).filter(([k])=>Number(k)>=minute-WINDOW&&Number(k)<=minute));
   return {lastNow:now,authorization:saved.authorization??null,minutes:entries,used:Object.values(entries).reduce((a,b)=>a+b,0),minute};
 }
+// Advisory headroom for optional surveys. Only probe-reserve can debit.
+export function routineHeadroom(kv,now){
+  const budget=currentBudget(kv,now);
+  return budget?Math.max(0,ROUTINE_LIMIT-budget.used):0;
+}
 function keepCheckpoint(kv,c,cur,prior,now,verified=true){
   const cp={generation:prior?prior.generation+1:1,control:structuredClone(cur.observed),
     source:c.source,epoch:cur.epoch,payload:structuredClone(c.payload),savedAt:now,verified};

@@ -57,8 +57,11 @@ export async function prepareCustody(env){
   return {grants,custody};
 }
 
-export async function boundObserver(env,roles){
-  return observerChannel({key:await observerKey(env,roles),binding:env.APEX_PRIVATE_OBSERVER,
+export async function boundObserver(env,roles,scope){
+  const receiver=env.APEX_PRIVATE_OBSERVER;
+  const binding=scope?{observe:(message,charge)=>scope(message,(context,ready,confirm)=>
+    receiver.observe(message,charge,context,ready,confirm))}:receiver;
+  return observerChannel({key:await observerKey(env,roles),binding,
     pin:roles.observer,brokerPin:roles.broker,auditPin:roles.audit});
 }
 

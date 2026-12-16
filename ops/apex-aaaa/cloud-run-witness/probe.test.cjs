@@ -70,3 +70,12 @@ test("managed witness requires separate port 80 forced HTTPS proof", async () =>
     assert.deepEqual(seen.sort(), [false,true]);
   }
 });
+
+test('standalone witness launcher contains the reviewed DNS codec',()=>{
+  const code=require('./pack.cjs').bundle();
+  assert.ok(code.includes('function dnsReaders()')&&!code.includes('../apex-coordinator/'));
+  const sandbox={exports:{},require,module:{exports:{}},process:{env:{}}};
+  new (require('node:vm').Script)(code).runInNewContext(sandbox);
+  assert.equal(typeof sandbox.module.exports.signedWitness,'function');
+  assert.equal(sandbox.module.exports.provision({}),null);
+});

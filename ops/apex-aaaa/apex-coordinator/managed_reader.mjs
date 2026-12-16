@@ -1,0 +1,180 @@
+import {address,check,domain,family,labels,same,types,view} from './native_inventory.mjs';
+import {dnsReaders} from './authority_dns.mjs';
+import {regionalReader} from './regional_reader.mjs';
+
+const owned=(rows,id,k)=>Object.values(rows).filter(r=>r.type===k&&r.comment===labels[id][k]).map(r=>r.content).sort();
+const byType=(ips,k)=>ips.filter(ip=>family(ip)===k).sort();
+const addRow=(id,k,ip)=>({type:k,name:domain,ttl:900,proxied:false,comment:labels[id][k],content:address(ip,k)});
+const unique=xs=>[...new Set(xs)].sort();
+function safePair(pair){
+  for(const k of types){
+    const ips=pair[k];
+    check(Array.isArray(ips)&&ips.length>0&&same(ips,unique(ips)));
+    for(const ip of ips)address(ip,k);
+  }
+  return pair;
+}
+const pause=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+export function managedReader({context,sourceReady,confirmChange,send=fetch,clock=Date.now,delay=pause,
+  resolve=signal=>dnsReaders().corroborate(signal,send),regional=regionalReader({send,clock,delay})}){
+  // One instance per signed challenge. No cross-owner cache or authority.
+  let discovery;
+  const discover=signal=>discovery??=resolve(signal).then(safePair);
+  return {
+    context,sourceReady,confirmChange,discover,
+    authoritative(k,payload,seed){
+      // Recursive corroboration only. Direct AA and SOA checks are mandatory
+      // in the independently signed v2 witness for a managed change.
+      return {records:seed[k],dns:true,tlsFailure:false};
+    },
+    manila:(...args)=>regional.manila(...args),
+    bunnyRedirect:(...args)=>regional.bunnyRedirect(...args),
+    async plan(scope,{initial,sample,control,cp},spend,signal,confirm){
+      check(['routine','bunny'].includes(scope));
+      const payload=structuredClone(cp.payload),b=payload.bunny,rows=view(sample);
+      const now=clock(),stamp=new Date(now).toISOString();
+      const add=[],retire=[],mirror=[];
+      const prior=Object.keys(rows);
+      for(const k of types){
+        const expected=byType(prior,k);
+        check(same(initial[k]?.records??[],expected)&&(!expected.length||initial[k].ttl===900));
+      }
+      function reconcile(id,desired){
+        safePair(desired);
+        for(const k of types){
+          const old=owned(rows,id,k),next=desired[k];
+          const plus=next.filter(ip=>!old.includes(ip));
+          // Publish additions before a later signed overlap can retire old peers.
+          if(plus.length){
+            for(const ip of plus){
+              check(!rows[ip]&&!mirror.includes(ip));
+              add.push(addRow(id,k,ip));mirror.push(ip);
+            }
+          }else retire.push(...old.filter(ip=>!next.includes(ip)));
+        }
+      }
+      async function cloud(){
+        if(scope!=='routine')return;
+        if(control['4'].mode!=='START'){
+          check(types.every(k=>!owned(rows,'4',k).length));return;
+        }
+        const seed=await discover(signal);
+        if(types.some(k=>!same(owned(rows,'4',k),seed[k]))){
+          // Routine changes retain four observations with five-second gaps.
+          // Explicit START never enters the timer path.
+          for(let i=1;i<4;i++){
+            await delay(5000);check(!signal.aborted&&same(seed,await resolve(signal)));
+          }
+          const desired=await confirm('4');
+          check(same(seed,desired));reconcile('4',desired);
+        }
+        for(const k of types)payload[k].source=seed[k];
+      }
+      async function bunny(){
+        const current=types.flatMap(k=>owned(rows,'25',k));
+        check(b.eligibility_version===3);
+        const changed=cp.control&&!same(cp.control['25'],control['25']);
+        if(!changed)check(same(current.slice().sort(),Object.keys(b.published).sort()));
+        if(changed){
+          b.confirmed={};b.manila={};b.surveyed_at=null;
+          b.published=Object.fromEntries(current.map(ip=>[ip,b.published[ip]??{failures:0,incident:false}]));
+        }
+        if(control['25'].mode!=='START'){check(!current.length&&scope==='routine');return;}
+        const due=b.surveyed_at===null||now-Date.parse(b.surveyed_at)>=600000;
+        check(b.surveyed_at===null||Date.parse(b.surveyed_at)<=now);
+        let used=0;
+        const reserve=async n=>{used+=n;await spend(n);};
+        const seen=new Set(current);
+        const one=async(k,n)=>{
+          await reserve(1);
+          const list=await regional.manila(k,'ns'+n+'.bunnydns.com',signal);
+          check(list?.length&&same(list,unique(list)));
+          for(const ip of list)seen.add(address(ip,k));
+          return list;
+        };
+        const readings=await Promise.all(types.map(async k=>{
+          const first=await one(k,1);
+          if(!same(first,owned(rows,'25',k))||!same(first,b.confirmed[k])){
+            for(const ns of [2,3,1]){
+              await delay(5000);check(!signal.aborted&&same(first,await one(k,ns)));
+            }
+          }
+          return [k,first];
+        }));
+        b.manila=Object.fromEntries(readings);b.checked_at=stamp;b.probe_minutes={};
+        const desired=structuredClone(b.manila);
+        const rotating=types.some(k=>!same(desired[k],owned(rows,'25',k)));
+        if(rotating){
+          // The signed three-authority START checks also verify both protocols.
+          // Never infer a replacement from disjoint or incomplete answers.
+          check(same(desired,await confirm('25')));
+          reconcile('25',desired);
+        }else if(due){
+          const checks=await Promise.all(current.map(async ip=>{
+            await reserve(4);
+            return [ip,await regional.health(ip,signal)];
+          }));
+          const health=Object.fromEntries(checks);
+          for(const [ip,status] of checks){
+            const record=b.published[ip],incident=record.incident;
+            check(['fail','pass','unknown'].includes(status));
+            record.failures=status==='fail'?Math.min(2,record.failures+1):0;
+            record.incident=record.failures===2||incident&&status!=='pass';
+            if(record.incident!==incident)payload.alerts.push({rrtype:family(ip),kind:record.incident?'https_failure':'https_recovery',
+              records:[ip],added:[],removed:[]});
+          }
+          for(const k of types){
+            const gone=desired[k].filter(ip=>b.published[ip].failures===2&&health[ip]==='fail');
+            const peers=desired[k].filter(ip=>!gone.includes(ip));
+            if(gone.length&&peers.length&&peers.every(ip=>health[ip]==='pass')){
+              desired[k]=peers;delete b.confirmed[k];
+            }
+          }
+          reconcile('25',desired);
+          // Optional regional discovery cannot crowd out the next
+          // ten per-minute Manila pairs. Check both before launching.
+          if(cp.headroom-used>=26)await Promise.all(types.map(async k=>{
+            await reserve(3);
+            for(const ip of await regional.survey(k,signal))seen.add(address(ip,k));
+          }));
+          b.surveyed_at=stamp;
+          for(const [ip,status] of checks){
+            b.candidates[ip]??={first_seen:stamp};
+            Object.assign(b.candidates[ip],{https:status,checked_at:stamp});
+          }
+        }
+        for(const ip of seen){
+          b.candidates[ip]??={first_seen:stamp,checked_at:null,https:'unknown'};
+          b.candidates[ip].last_seen=stamp;
+        }
+        for(const k of types)if(same(desired[k],b.manila[k]))b.confirmed[k]=desired[k];
+        const extra=Object.keys(b.candidates).filter(ip=>!seen.has(ip))
+          .sort((x,y)=>b.candidates[y].last_seen.localeCompare(b.candidates[x].last_seen));
+        check(seen.size<=256);
+        for(const ip of extra.slice(256-seen.size))delete b.candidates[ip];
+      }
+      await Promise.all([cloud(),bunny()]);
+      check(!signal.aborted&&payload.alerts.length<=64);
+      const target={...rows};
+      for(const ip of retire)delete target[ip];
+      for(const row of add)target[row.content]=row;
+      const published=types.flatMap(k=>owned(target,'25',k));
+      b.published=Object.fromEntries(published.map(ip=>[ip,b.published[ip]??{failures:0,incident:false}]));
+      // Only the signed witness can advance reported_publication.
+      // Keep the last confirmed values across an addition or retirement.
+      if(scope==='routine')for(const k of types){
+        const managed=owned(target,'4',k),all=byType(Object.keys(target),k);
+        const p=payload[k];
+        p.desec_managed=managed;
+        p.providers={cloudflare:managed,desec:all};
+        p.control=control['4'].mode==='START'?'open':'closed';
+        if(p.control==='closed')p.source=null;
+        p.baseline=all.filter(ip=>!managed.includes(ip));
+        p.known_desec=unique([...(p.known_desec??[]),...managed]);
+        if(k==='A'&&(add.length||retire.length))p.publication_verified=false;
+      }
+      add.sort((a,b)=>a.content<b.content?-1:1);
+      return {add,retire:retire.sort(),mirror:mirror.sort(),checkpoint:{generation:cp.generation,payload}};
+    }
+  };
+}

@@ -1,0 +1,128 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {managedReader} from './managed_reader.mjs';
+import {regionalReader,redirectStatus} from './regional_reader.mjs';
+import {protectedA,labels,types,domain} from './native_inventory.mjs';
+
+const now=Date.parse('2026-12-16T00:00:00Z');
+const bunny={A:['84.17.46.52'],AAAA:['2400:52e0:1500::1094:1']};
+const cloud={A:['104.21.65.87'],AAAA:['2606:4700:3034::6815:4157']};
+const ok=(ip,secure=true)=>({status:'finished',resolvedAddress:ip,statusCode:301,
+  headers:{location:'https://www.'+domain+'/','strict-transport-security':'max-age=31536000; includeSubDomains; preload'},
+  tls:secure?{authorized:true,protocol:'TLSv1.3',subject:{alt:'DNS:'+domain},createdAt:'2026-12-01T00:00:00Z',expiresAt:'2027-01-01T00:00:00Z'}:undefined});
+const signal=new AbortController().signal;
+function fixture({active='25',next=bunny,fault='',health='pass',due=false,more=false}={}){
+  const sample={},initial={},payload={A:{},AAAA:{},alerts:[],bunny:{eligibility_version:3,
+    surveyed_at:due?null:new Date(now).toISOString(),confirmed:structuredClone(bunny),
+    candidates:{},published:{},reported_publication:structuredClone(bunny)}};
+  const cp={payload,generation:1,headroom:220};
+  const current=structuredClone(active==='4'?cloud:bunny);
+  if(more)current.A.push('84.17.46.53');
+  for(const k of types){
+    for(const ip of current[k]){
+      sample[ip]=['a'.repeat(32),{type:k,content:ip,comment:labels[active][k]}];
+      if(active==='25')payload.bunny.published[ip]={failures:more&&ip.endsWith('53')?1:0,incident:false};
+    }
+    initial[k]={ttl:900,records:[...current[k],...(k==='A'?[protectedA]:[])].sort()};
+  }
+  sample[protectedA]=['b'.repeat(32),{type:'A',content:protectedA}];
+  const control={'4':{mode:active==='4'?'START':'STOP'},'25':{mode:active==='25'?'START':'STOP'}};
+  let spent=0,resolves=0,confirmed=0;
+  const delays=[];
+  const reader=managedReader({clock:()=>now,delay:async t=>delays.push(t),
+    resolve:async()=>{resolves++;return fault==='last'&&resolves===4?cloud:next;},
+    regional:{
+      manila:async(k,n)=>fault==='missing'&&n.startsWith('ns2')?null:next[k],
+      health:async ip=>ip.endsWith('53')?health:'pass',survey:async k=>next[k]
+    }});
+  const run=(scope='routine')=>reader.plan(scope,{initial,sample,control,cp},async n=>{
+    if(fault==='budget'&&spent+n>2)throw Error('limit');
+    spent+=n;
+  },signal,async()=>{confirmed++;return fault==='conflict'?bunny:next;});
+  return {run,cp,initial,stats:()=>({spent,resolves,confirmed,delays})};
+}
+test('ordinary steady state and manual Bunny observation never spend on a witness',async()=>{
+  for(const scope of ['routine','bunny']){
+    const f=fixture();const plan=await f.run(scope);
+    assert.deepEqual(plan.add,[]);assert.deepEqual(plan.retire,[]);
+    assert.deepEqual(f.stats(),{spent:2,resolves:0,confirmed:0,delays:[]});
+  }
+});
+test('Cloudflare unchanged discovery is one pair, with no Bunny calls',async()=>{
+  const f=fixture({active:'4',next:cloud});
+  assert.deepEqual((await f.run()).mirror,[]);
+  assert.deepEqual(f.stats(),{spent:0,resolves:1,confirmed:0,delays:[]});
+});
+test('pair confirmation stages new addresses while retaining old ones',async()=>{
+  const next={...cloud,A:['172.67.189.179']};
+  const f=fixture({active:'4',next}),plan=await f.run();
+  assert.deepEqual(plan.mirror,next.A);assert.deepEqual(plan.retire,[]);
+  assert.deepEqual(f.stats(),{spent:0,resolves:4,confirmed:1,delays:[5000,5000,5000]});
+  assert.deepEqual(plan.checkpoint.payload.A.desec_managed,[...cloud.A,...next.A].sort());
+  for(const fault of ['last','conflict'])await assert.rejects(fixture({active:'4',next,fault}).run());
+});
+test('Bunny change requires stable Manila and independent checks, no same-step removal',async()=>{
+  const next={...bunny,A:['84.17.46.53']},f=fixture({next});
+  const plan=await f.run();
+  assert.deepEqual(plan.mirror,next.A);assert.deepEqual(plan.retire,[]);
+  assert.deepEqual(plan.checkpoint.payload.bunny.reported_publication,bunny);
+  assert.equal(f.stats().spent,5);
+  await assert.rejects(fixture({fault:'missing',next}).run());
+  await assert.rejects(fixture({next:{...bunny,A:[protectedA]}}).run());
+});
+test('survey reserves every test, honours quarantine and preserves healthy siblings',async()=>{
+  const next={...bunny,A:[...bunny.A,'84.17.46.53']};
+  const f=fixture({more:true,next,health:'fail',due:true}),p=await f.run();
+  assert.deepEqual(p.retire,['84.17.46.53']);
+  assert.equal(p.checkpoint.payload.alerts[0].kind,'https_failure');
+  assert.deepEqual((await fixture({more:true,next,health:'unknown',due:true}).run()).retire,[]);
+  const limited=fixture({due:true,fault:'budget'});
+  await assert.rejects(limited.run());assert.equal(limited.stats().spent,2);
+  const normal=fixture({due:true});await normal.run();assert.equal(normal.stats().spent,16);
+  const reduced=fixture({due:true});reduced.cp.headroom=30;
+  await reduced.run();assert.equal(reduced.stats().spent,10);
+});
+test('mirror mismatch holds before any measurement',async()=>{
+  const f=fixture();f.initial.A.records.pop();
+  await assert.rejects(f.run());assert.equal(f.stats().spent,0);
+});
+for(const fault of ['wrong-peer','expired','cn-only','hsts','duplicate','location','untrusted','http']){
+  test('Bunny rejects '+fault,()=>{
+    const ip=bunny.A[0],r=ok(ip);
+    if(fault==='wrong-peer')r.resolvedAddress='1.1.1.1';
+    if(fault==='expired')r.tls.expiresAt='2026-12-02T00:00:00Z';
+    if(fault==='cn-only')r.tls.subject={CN:domain};
+    if(fault==='hsts')r.headers['strict-transport-security']='max-age=300';
+    if(fault==='duplicate')r.headers.Location=r.headers.location;
+    if(fault==='location')r.headers.location='https://example.invalid';
+    if(fault==='untrusted')r.tls.authorized=false;
+    if(fault==='http')r.statusCode=200;
+    assert.notEqual(redirectStatus(r,ip,true,now),'pass');
+  });
+}
+test('regional result requires Manila identity, region diversity and one POST per measurement',async()=>{
+  const requests=new Map();let fault='';
+  const r=regionalReader({clock:()=>now,delay:async()=>{},send:async(url,opt)=>{
+    assert.equal(opt.redirect,'manual');assert.ok(url.startsWith('https://api.globalping.io/v1/measurements'));
+    if(opt.method==='POST'){
+      const id=String(requests.size+1);requests.set(id,JSON.parse(opt.body));
+      return Response.json({id},{status:202});
+    }
+    const id=url.split('/').at(-1),{type,target}=requests.get(id);
+    const results=type==='dns'?[{probe:{city:'Manila',country:fault==='city'?'US':'PH'},result:{
+      rawOutput:';; flags: qr aa;',statusCode:0,status:'finished',answers:[{name:target+'.',type:'A',value:bunny.A[0]}]}}]:
+      ['AS',fault==='dup'?'AS':'EU'].map(continent=>({probe:{continent},result:ok(target)}));
+    return Response.json({type,id,target,results,status:'finished'});
+  }});
+  assert.deepEqual(await r.manila('A','ns1.bunnydns.com',signal),bunny.A);
+  assert.equal(await r.health(bunny.A[0],signal),'pass');assert.equal(requests.size,3);
+  fault='city';assert.equal(await r.manila('A','ns1.bunnydns.com',signal),null);
+  fault='dup';await assert.rejects(r.health(bunny.A[0],signal));
+  await assert.rejects(r.health('127.0.0.1',signal));
+});
+test('a throttle never starts another measurement',async()=>{
+  let calls=0;
+  const r=regionalReader({send:async()=>{calls++;return new Response(null,{status:429});}});
+  assert.equal(await r.manila('A','ns1.bunnydns.com',signal),null);
+  assert.equal(calls,1);
+});

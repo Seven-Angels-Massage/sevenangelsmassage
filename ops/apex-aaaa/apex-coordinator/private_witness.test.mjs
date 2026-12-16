@@ -7,6 +7,7 @@ import {isolatedObserver} from './observer_binding.mjs';
 import {prepareCustody,reviewCustody,boundObserver} from './native_custody.mjs';
 import {refresh} from './signed_observer.mjs';
 import {domain,protectedA} from './native_inventory.mjs';
+import {enrollmentReview} from './enrollment_review.mjs';
 import {temporaryOperators} from './operator_test_keys.mjs';
 
 const pair=()=>generateKeyPairSync('ed25519');
@@ -26,10 +27,17 @@ async function scenario(t,fault='',owner='actions'){
   const [broker,observer,witness,audit]=[pair(),pair(),pair(),pair()];
   const identity=generateKeyPairSync('ec',{namedCurve:'P-256'});
   const jwk={...identity.publicKey.export({format:'jwk'}),kid:'qualification',alg:'ES256',use:'sig'};
-  const config={observer:raw(observer),witness:raw(witness),jwk};
+  const v2=fault.startsWith('authority');
+  const config={observer:raw(observer),witness:raw(witness),jwk,...(v2?{authority:2}:{})};
   const common={APEX_REQUEST_PUBLIC_KEY:raw(broker),APEX_OBSERVER_PUBLIC_KEY:raw(observer),
     APEX_AUDIT_PUBLIC_KEY:raw(audit),APEX_WITNESS_PROFILE:JSON.stringify(config)};
   const witnessFn=signedWitness({observer:raw(observer),signer:witness.privateKey,pin:raw(witness),now:clock,
+    authoritative:async mode=>{
+      lookups++;
+      assert.equal(mode,'start');
+      return {...desired,authority:{mode,rounds:fault==='authority-round'?3:4,
+        names:fault==='authority-name'?['other','nick.ns.cloudflare.com']:['hazel.ns.cloudflare.com','nick.ns.cloudflare.com']}};
+    },
     lookup:async()=>{
       lookups++;
       if(fault==='private')return {...desired,A:['10.0.0.1']};
@@ -88,7 +96,7 @@ async function scenario(t,fault='',owner='actions'){
     }
     assert.equal(url,service+'/v1/cloudflare');
     assert.equal(opts.headers.authorization,'Bearer synthetic-identity-token');
-    assert.deepEqual(Object.keys(JSON.parse(body.body)),['request','at']);
+    assert.deepEqual(Object.keys(JSON.parse(body.body)),v2?['request','at','mode']:['request','at']);
     posts++;
     if(fault==='service-redirect')return Response.redirect('https://example.invalid/',307);
     if(fault==='request')body.signature='0'.repeat(128);
@@ -143,10 +151,30 @@ async function scenario(t,fault='',owner='actions'){
   if(fault==='removed')delete custody.access.witness;
   storage.kv.put('native-custody-v1',custody);
   const client=await boundObserver(env,custody.roles);
+  async function review(){
+    const objectId=random(),t=Math.floor(now/60000);
+    const reviewed={...env,APEX_PRIVATE_BROKER:{idFromName:()=>objectId}};
+    const input={control:applied,cloudflare:Object.values(before).map(([id,r])=>({...r,id})),
+      desec:[{...initial.A,domain,subname:'',type:'A'}],saved:{version:3,phase:'paused',records:[],retired:[],closed_at:applied['32'].revision},
+      payload:{A:{desec_managed:[],providers:{cloudflare:[],desec:[protectedA]}},
+        AAAA:{desec_managed:[],providers:{cloudflare:[],desec:[]}},
+        bunny:{eligibility_version:3,published:{},reported_publication:{},probe_minutes:{}},alerts:[]}};
+    const probeHistory={scope:'globalping-all-reservations-v1',at:now,receipt:random(),
+      minutes:Object.fromEntries(Array.from({length:64},(_,i)=>[t-i,i===0?130:0]))};
+    const options={env:reviewed,input,objectId,oldGrants,probeHistory,drained:now,clock};
+    const report=await enrollmentReview(options);
+    assert.equal(report.installed,false);assert.equal(report.reserved,130);
+    assert.equal(report.admission,'disabled');
+    await assert.rejects(enrollmentReview({...options,oldGrants:grants}));
+    await assert.rejects(enrollmentReview({...options,env:{...reviewed,APEX_PRIVATE_ADMISSION:'enabled'}}));
+    await assert.rejects(enrollmentReview({...options,objectId:random()}));
+    delete probeHistory.minutes[t-1];
+    await assert.rejects(enrollmentReview(options));
+  }
   // Only the synthetic observer clock advances during the stale evidence test.
   const input={kind:'switch',issue:'4',mode:'START',epoch,before,initial,control};
   const execute=()=>refresh(storage,input,client,clock);
-  return {execute,stats:()=>({lookups,curls,discovery,source,posts,auth}),replay:()=>replay(),
+  return {execute,review,stats:()=>({lookups,curls,discovery,source,posts,auth}),replay:()=>replay(),
     proof:()=>storage.kv.get('native-eligibility-v1:4')};
 }
 for(const actor of ['actions','northflank'])test(actor+' signed broker to dual-stack witness and back',async t=>{
@@ -178,4 +206,17 @@ for(const fault of ['writer','key','broker-key','profile'])test('deny enrollment
 test('legacy mode retains disabled route and excludes private IPs',()=>{
   assert.equal(provision({}),null);
   for(const ip of ['127.0.0.1','100.64.1.1','169.254.169.254','192.168.1.1','0.0.0.0','224.0.0.1','::1'])assert.equal(publicV4(ip),false);
+});
+
+test('v2 signs exact authoritative rounds and review cannot enroll or install',async t=>{
+  const f=await scenario(t,'authority');
+  await f.review();
+  assert.equal(f.stats().auth,0);
+  assert.deepEqual((await f.execute()).desired,desired);
+  assert.equal(f.stats().posts,1);
+});
+for(const fault of ['authority-name','authority-round'])test('hold on signed '+fault,async t=>{
+  const f=await scenario(t,fault);
+  await assert.rejects(f.execute());
+  assert.equal(f.stats().posts,1);
 });
