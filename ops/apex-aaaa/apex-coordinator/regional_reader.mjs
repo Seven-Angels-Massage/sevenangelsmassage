@@ -47,7 +47,7 @@ export function regionalReader({send=fetch,clock=Date.now,delay=ms=>new Promise(
     return JSON.parse(raw);
   }
   async function measure(type,target,measurementOptions,regions,signal){
-    const request={type,target,limit:regions.length,locations:regions.map(magic=>({magic,limit:1})),measurementOptions};
+    const request={type,target,limit:regions.length,locations:regions.map(magic=>({magic})),measurementOptions};
     const {id}=await json(base,signal,request);
     check(typeof id==='string'&&/^[A-Za-z0-9]{1,64}$/.test(id));
     for(const gap of [750,1250,2200,3500]){

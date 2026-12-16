@@ -105,7 +105,10 @@ test('regional result requires Manila identity, region diversity and one POST pe
   const r=regionalReader({clock:()=>now,delay:async()=>{},send:async(url,opt)=>{
     assert.equal(opt.redirect,'manual');assert.ok(url.startsWith('https://api.globalping.io/v1/measurements'));
     if(opt.method==='POST'){
-      const id=String(requests.size+1);requests.set(id,JSON.parse(opt.body));
+      const req=JSON.parse(opt.body);
+      assert.equal(req.limit,req.locations.length);
+      assert.ok(req.locations.every(row=>!Object.hasOwn(row,'limit')));
+      const id=String(requests.size+1);requests.set(id,req);
       return Response.json({id},{status:202});
     }
     const id=url.split('/').at(-1),{type,target}=requests.get(id);
