@@ -52,7 +52,7 @@ def bind(credentials, *, attest, enrolled, acknowledge, session_factory=requests
         return _Fixed(session_factory(),url,method)
     cloud = cf.Cloudflare(credentials["cloudflare"],session=session(cf.CF_URL,"POST"),read_attempts=1)
     bulk = BulkTransport(credentials["desec"],session(scope.BULK_URL,"PATCH"),requests.RequestException)
-    store = recovery.Store(session(recovery.URL,"PUT"),credentials["recovery"])
+    store = scope.BrokerInventory(session(scope.BrokerInventory.url,"PUT"),credentials["recovery"])
 
     class PrivateProviders:
         def __init__(self):

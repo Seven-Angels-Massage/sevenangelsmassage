@@ -16,6 +16,13 @@ from desec_atomic import BULK_URL
 from warm_provider_adapters import digest, require
 
 
+class BrokerInventory(ordinary_state.Store):
+    """Private broker only. No fallback to the website or emergency ledger."""
+    branch = "main"
+    url = ("https://api.github.com/repos/Seven-Angels-Massage/"
+           "sam-apex-recovery/contents/ordinary-apex-state.json")
+
+
 def _check_target(value, expected):
     require(isinstance(expected, str) and digest(value) == expected,
             "Broker target differs from exact reservation")
@@ -79,9 +86,9 @@ def recovery(before, revision, target, expected, *, previous_digest, expected_re
             ordinary_state.validate_state(target) == target, "Invalid normalized recovery state")
     if before == target:
         return None
-    return ("PUT", ordinary_state.URL, {
+    return ("PUT", BrokerInventory.url, {
         "message": ordinary_state.Store.message,
-        "branch": ordinary_state.BRANCH,
+        "branch": BrokerInventory.branch,
         "sha": revision,
         "content": base64.b64encode(ordinary_state.encode(target)).decode("ascii"),
     })

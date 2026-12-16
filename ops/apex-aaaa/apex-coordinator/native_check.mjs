@@ -75,7 +75,7 @@ async function install(storage,admission,grants,input){
 let raw='';
 for await(const part of process.stdin)raw+=part;
 const v=JSON.parse(raw);
-for(const actor of ['actions','northflank'])for(const fault of ['','tamper','lost','mismatch',...(actor==='actions'&&v.wakes?['wake']:[])]){
+for(const actor of ['actions','northflank'])for(const fault of ['','tamper','lost','mismatch','wrong-path','missing-file','wrong-receipt',...(actor==='actions'&&v.wakes?['wake']:[])]){
   const db=new DatabaseSync(':memory:');
   db.exec('CREATE TABLE _cf_KV(k TEXT PRIMARY KEY,v TEXT) WITHOUT ROWID');
   const storage={getAlarm:async()=>null,kv:{

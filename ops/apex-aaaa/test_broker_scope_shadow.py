@@ -68,7 +68,11 @@ class Scope(unittest.TestCase):
     def test_recovery_fixed_branch_path_and_cas(self):
         b,t=ordinary_state.initial([OLD]),ordinary_state.initial([NEW])
         m,u,p=broker.recovery(b,"a"*40,t,digest(t),previous_digest=digest(b),expected_revision="a"*40)
-        self.assertEqual((m,u,p["branch"],p["sha"]),("PUT",ordinary_state.URL,ordinary_state.BRANCH,"a"*40))
+        self.assertEqual((m,u,p["branch"],p["sha"]),("PUT",
+            "https://api.github.com/repos/Seven-Angels-Massage/sam-apex-recovery/contents/ordinary-apex-state.json",
+            "main","a"*40))
+        self.assertNotEqual(u,ordinary_state.URL)
+        self.assertEqual(ordinary_state.BRANCH,"dns/ordinary-apex-state")
         self.assertEqual(ordinary_state.decode(base64.b64decode(p["content"])),t)
         self.assertIsNone(broker.recovery(b,"a"*40,b,digest(b),previous_digest=digest(b)))
         with self.assertRaises(Exception): broker.recovery(b,"main",t,digest(t),previous_digest=digest(b))

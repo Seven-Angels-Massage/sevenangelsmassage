@@ -58,7 +58,7 @@ export async function exercise(storage,v,actor,fault='',latency=0,installer){
     if(m==='GET')reads++;else sends++;
     if(u.hostname==='api.github.com'&&u.pathname.includes('/issues/')){
       const n=u.pathname.split('/').pop(),c=control[n];
-      auth('issues');ok(m==='GET','issue write');
+      auth('issues');ok(m==='GET'&&u.href==='https://api.github.com/repos/Seven-Angels-Massage/sevenangelsmassage/issues/'+n,'issue scope');
       return reply({id:ids[n],number:+n,state:c.mode==='STOP'?'closed':'open',
         updated_at:c.revision,closed_at:c.mode==='STOP'?c.revision:null});
     }
@@ -92,17 +92,20 @@ export async function exercise(storage,v,actor,fault='',latency=0,installer){
       }
       return new Response(null,{status:204});
     }
-    auth('recovery');ok(u.hostname==='api.github.com'&&u.pathname.endsWith('/contents/ordinary-apex-state.json'),'file');
+    auth('recovery');
+    const path='ordinary-apex-state.json';
+    ok(u.href==='https://api.github.com/repos/Seven-Angels-Massage/sam-apex-recovery/contents/'+path+
+      (m==='GET'?'?ref=main':'')&&opt.redirect==='manual','isolated recovery only');
     const data=encode(saved),sha=await blobSha(bytes.encode(data));
     if(m==='GET'){
-      ok(u.searchParams.get('ref')==='dns/ordinary-apex-state','branch');
-      return reply({type:'file',encoding:'base64',sha,content:btoa(data)});
+      if(fault==='missing-file')return new Response(null,{status:404});
+      return reply({type:'file',path:fault==='wrong-path'?'other.json':path,encoding:'base64',sha,content:btoa(data)});
     }
-    ok(m==='PUT'&&b.branch==='dns/ordinary-apex-state'&&sha===b.sha,'CAS');
+    ok(m==='PUT'&&b.branch==='main'&&sha===b.sha,'CAS');
     calls.push('recovery');saved=JSON.parse(atob(b.content));
     if(fault==='lost')throw Error('lost');
-    if(fault==='mismatch')return reply({content:{sha}});
-    return reply({content:{sha:await blobSha(bytes.encode(encode(saved)))}});
+    if(fault==='mismatch')return reply({content:{path,sha}});
+    return reply({content:{path:fault==='wrong-receipt'?'other.json':path,sha:await blobSha(bytes.encode(encode(saved)))}});
   }
   let offset=0,scheduledProof;
   const clock=()=>Date.now()+offset;
@@ -152,6 +155,9 @@ export async function exercise(storage,v,actor,fault='',latency=0,installer){
     }
     const x=structuredClone(r);
     if(r.issue==='32'&&r.mode==='STOP')x.plan.journal.detail.batch.deletes.reverse();
+    if(fault==='missing-file'||fault==='wrong-path'){
+      ok(!(await request(x)).accepted&&!sends,'unverified inventory allowed dispatch');return;
+    }
     if(fault==='tamper'){
       x.plan.journal.targets.desec.A.records=x.plan.journal.targets.desec.A.records.filter(ip=>ip!=='1.1.1.1');
       x.plan.targets.desec=await digest(x.plan.journal.targets.desec);

@@ -86,8 +86,8 @@ class Sink:
                 d["ds"][row["type"]]=None if not row["records"] else {
                     "records":row["records"],"ttl":row["ttl"],"touched":str(len(d["calls"]))}
         else:
-            assert stage=="recovery" and (method,url)==("PUT",ordinary_state.URL)
-            assert p["sha"]==d["revision"] and p["branch"]==ordinary_state.BRANCH
+            assert stage=="recovery" and (method,url)==("PUT",scope.BrokerInventory.url)
+            assert p["sha"]==d["revision"] and p["branch"]=="main"
             d["recovery"]=ordinary_state.decode(base64.b64decode(p["content"]))
             d["revision"]=hashlib.sha1(ordinary_state.encode(d["recovery"])).hexdigest()
 

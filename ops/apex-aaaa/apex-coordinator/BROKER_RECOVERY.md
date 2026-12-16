@@ -460,12 +460,25 @@ performance. Timings cannot by themselves select a production owner.
 
 ### Authority checks before preparing a production grant
 
-- Check active rules against the exact dns/ordinary-apex-state branch. Rules for
-  the emergency ledger and main do not protect this inventory. Keep the current
-  writer intact during preparation. Restrict the new recovery principal to the
-  inventory using independently enforced controls. Check denied updates on
-  other refs as well as deletion and force-push restrictions. If that cannot
-  be proven, hold and review a dedicated recovery repository before cutover.
+- The incumbent uses sevenangelsmassage on dns/ordinary-apex-state. The
+  candidate broker uses only Seven-Angels-Massage/sam-apex-recovery (repository
+  ID 1499844047), main, ordinary-apex-state.json. The issue reader remains on
+  sevenangelsmassage. Keep the emergency ledger separate. Never give the
+  recovery writer access to either of those other repositories.
+- Before the first cutover, independently verify the repository ID and owner,
+  Actions disabled, only main, no tags, and the single regular inventory file.
+  Check active rules with no bypasses on all branches (no creation, deletion
+  or force push) and tags (no creation, update, deletion or force push).
+  GitHub Contents write permits other paths on main. The fixed broker adapter
+  restricts the path. Check the external grant and effective selection for
+  only this repository, with contents write and metadata read.
+- The initial public copy is a snapshot. During the supervised drain compare
+  both inventories again, including phase, retired entries and Git blob SHA.
+  Stop on drift. Never reset from DNS while paused. Reconcile a changed copy
+  only after review, then repeat the checks. Both broker controllers must use
+  the isolated copy after enrollment. Before returning to a legacy workflow,
+  freeze the broker and reconcile the incumbent branch with the last verified
+  inventory. Never automatically fall back to a stale copy or an old grant.
 - Verify a default deny plus exact apex A and AAAA permissions for deSEC. Reject
   administrative grants and broad allow policies. Cloudflare's zone DNS grant
   must be isolated behind the fixed apex-only adapter. Recheck live permissions

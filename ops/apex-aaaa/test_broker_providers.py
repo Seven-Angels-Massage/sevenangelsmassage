@@ -47,6 +47,27 @@ class PrivateWire(TestCase):
                 self.assertTrue(call.kwargs['verify'])
                 self.assertEqual(call.kwargs['headers']['Authorization'].split()[1],self.creds[s])
 
+    def test_isolated_recovery_credentials_and_ref(self):
+        self.send('recovery')
+        requests = self.sessions[2].request.call_args_list
+        self.assertIn('PUT',[call.args[0] for call in requests])
+        for call in requests:
+            self.assertEqual(call.args[1],
+                'https://api.github.com/repos/Seven-Angels-Massage/sam-apex-recovery/contents/ordinary-apex-state.json')
+            self.assertEqual(call.kwargs['params'] if call.args[0]=='GET' else
+                             {'ref':call.kwargs['json']['branch']}, {'ref':'main'})
+        with self.assertRaises(dns.ControllerError):
+            self.p.store.session.request('GET',bp.recovery.URL,allow_redirects=False,verify=True)
+
+    def test_unavailable_recovery_never_uses_legacy_store(self):
+        self.f.wire.fail='storage'
+        self.sessions[2].request.reset_mock()
+        with self.assertRaises(dns.ControllerError):
+            self.send('recovery')
+        self.sessions[2].request.assert_called_once()
+        self.assertEqual(self.sessions[2].request.call_args.args,('GET',bp.scope.BrokerInventory.url))
+        self.ack.assert_not_called()
+
     def test_drift(self):
         self.ids['cloudflare']=digest('other')
         with self.assertRaises(dns.ControllerError):self.send('recovery')

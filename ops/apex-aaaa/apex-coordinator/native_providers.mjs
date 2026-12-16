@@ -9,10 +9,12 @@ import {sha256} from './operator_handoff.mjs';
 import {createPrivateBroker} from './private_broker.mjs';
 import {check,same,encode,digest,inventory,ordinary,view,rrsets,pair,recovery,blobSha,timestamp,types,domain} from './native_inventory.mjs';
 import {derive,batch} from './native_plan.mjs';
-const repo='https://api.github.com/repos/Seven-Angels-Massage/sevenangelsmassage';
+const issueRepo='https://api.github.com/repos/Seven-Angels-Massage/sevenangelsmassage';
 const cf='https://api.cloudflare.com/client/v4/zones/71c82fe983658e4aea213fc38acfe425/dns_records';
 const ds='https://desec.io/api/v1/domains/'+domain+'/rrsets/';
-const file=repo+'/contents/ordinary-apex-state.json',branch='dns/ordinary-apex-state';
+// Recovery and issue permissions never share a repository or a token.
+const path='ordinary-apex-state.json',branch='main';
+const file='https://api.github.com/repos/Seven-Angels-Massage/sam-apex-recovery/contents/'+path;
 const ids={'4':6669544465,'25':6850530419,'32':6871017840};
 const sinks=['cloudflare','desec','recovery'];
 
@@ -90,7 +92,8 @@ export async function nativeBroker(storage,{admission,credentials,grants,evidenc
   async function mirror(){return rrsets(await api('desec',ds+'?subname='));}
   async function saved(){
     const r=await api('recovery',file+'?ref='+encodeURIComponent(branch));
-    check(r.type==='file'&&r.encoding==='base64'&&typeof r.content==='string'&&r.content.length<=131072);
+    check(r.type==='file'&&r.path===path&&!r.submodule_git_url&&r.encoding==='base64'&&
+      typeof r.content==='string'&&r.content.length<=131072);
     const bytes=Uint8Array.from(atob(r.content),c=>c.charCodeAt(0));
     check(await blobSha(bytes)===r.sha);
     return [recovery(JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(bytes))),r.sha];
@@ -98,7 +101,7 @@ export async function nativeBroker(storage,{admission,credentials,grants,evidenc
   async function controls(){
     const control={},closed={};
     await Promise.all(Object.entries(ids).map(async([k,id])=>{
-      const r=await api('issues',repo+'/issues/'+k);
+      const r=await api('issues',issueRepo+'/issues/'+k);
       check(r.id===id&&r.number===Number(k)&&!r.pull_request&&timestamp(r.updated_at)&&
         (r.state==='open'?r.closed_at===null:r.state==='closed'&&timestamp(r.closed_at)&&r.closed_at<=r.updated_at));
       control[k]={mode:r.state==='open'?'START':'STOP',revision:r.updated_at};
@@ -213,7 +216,7 @@ export async function nativeBroker(storage,{admission,credentials,grants,evidenc
             const expected=await blobSha(new TextEncoder().encode(data));
             send=async()=>{
               const r=await api(stage,file,'PUT',{message:'Update ordinary apex inventory',branch,content,sha});
-              check(r.content?.sha===expected);return r;
+              check(r.content?.path===path&&r.content.sha===expected);return r;
             };
           }
         }
