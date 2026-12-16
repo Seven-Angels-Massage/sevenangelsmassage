@@ -83,7 +83,12 @@ export function managedReader({context,sourceReady,confirmChange,send=fetch,cloc
         const due=b.surveyed_at===null||now-Date.parse(b.surveyed_at)>=600000;
         check(b.surveyed_at===null||Date.parse(b.surveyed_at)<=now);
         let used=0;
-        const reserve=async n=>{used+=n;await spend(n);};
+        const reserve=async n=>{
+          // An unstable answer can trigger additional rounds every minute.
+          // Bound those too, before issuing any measurement.
+          check(Number.isSafeInteger(cp.healthRoom)&&used+n<=Math.max(2,cp.healthRoom));
+          used+=n;await spend(n);
+        };
         const seen=new Set(current);
         const one=async(k,n)=>{
           await reserve(1);

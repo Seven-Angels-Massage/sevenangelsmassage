@@ -225,6 +225,10 @@ export async function asyncObserver({storage,key,pins,read,clock=Date.now,witnes
           const op=tail.then(async()=>{
             current();
             check(q.scope!=='4'&&Number.isSafeInteger(count)&&count>=1&&count<=4&&spent+count<=250);
+            // Includes the independent three-authority and HTTPS checks
+            // invoked from the planner. Manual START retains its own limit.
+            if(['routine','bunny'].includes(q.scope)&&cp.healthRoom!==undefined)
+              check(Number.isSafeInteger(cp.healthRoom)&&spent+count<=Math.max(2,cp.healthRoom));
             spent+=count;
             const sequence=++seq,raw=[hash,sequence,count].join('\n');
             const signature=await sign('sam-apex-debit-v1\n'+raw);

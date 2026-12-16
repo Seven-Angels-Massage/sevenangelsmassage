@@ -167,3 +167,10 @@ test('a deferred survey cannot refresh health, clear an incident or claim new ev
   assert.equal(b.published[bunny.A[0]].incident,true);
   assert.equal(f.stats().spent,2);
 });
+test('rotating answers cannot use the next minute of protected Manila capacity',async()=>{
+  const f=fixture({next:{A:['84.17.46.53'],AAAA:bunny.AAAA}});
+  f.cp.healthRoom=2;
+  await assert.rejects(f.run());
+  assert.equal(f.stats().spent,2);
+  assert.equal(f.stats().confirmed,0);
+});
