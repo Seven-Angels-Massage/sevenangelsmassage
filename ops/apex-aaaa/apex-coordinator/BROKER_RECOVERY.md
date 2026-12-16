@@ -374,6 +374,79 @@ bytes through RPC, status, logs, workflow outputs or recovery artifacts.
 | Ledger audit | Independent auditor outside the Cloudflare failure domain, with a distinct Ed25519 signing handle and read-only evidence sources. | The emergency job verifies the pinned audit key and fresh decision-bound challenge. |
 | Emergency GitHub App | Isolated grant issuer only. Keep the App private key separate from the audit signer and emergency runner. | Runner receives only a short-lived installation token scoped to the isolated ledger after authorization. |
 
+### Offline preparation on two devices
+
+Keep the owner's approval device and the independently controlled verification
+device separate. Each holder needs a private, access-controlled local profile,
+full-disk protection, separate recovery arrangements and a local Python 3.12
+environment with the reviewed cryptography dependency from requirements.txt.
+Verify the script digest on both devices before entering any passphrase.
+Use a local terminal with network access disconnected during key creation.
+Neither device should be a controller, a shared Cloud Shell or a CI runner.
+
+Run the following from the directory containing operator_device.py. On Windows
+replace `python` with `py -3.12` if necessary. First generate a public challenge
+with the reviewed 40-character commit ID and share it with both holders.
+The challenge is valid for 24 hours. Compare the revision and domain locally.
+
+```text
+python -I operator_device.py challenge REVIEWED_COMMIT
+```
+
+Only the owner runs the first command below. Only the independent verifier
+runs the second command on the other device. Replace CHALLENGE with the same
+public value on both. Use --initialize only on the first run of each device.
+
+```text
+python -I operator_device.py approval CHALLENGE --initialize
+python -I operator_device.py verification CHALLENGE --initialize
+```
+
+Choose independent, high-entropy password-manager values, at least 24 random
+characters. Enter only at the hidden prompts. An encrypted Ed25519 PKCS#8 file
+stays under SAM-Apex-Operator in the local application data directory on Windows
+or the home directory on POSIX. Protect the directory from sync, shared accounts
+and broad access. This is software custody. The backing file can be decrypted by
+anyone with the file and passphrase. Do not upload the PEM, the folder, or the
+passphrase. An existing device directory blocks repeat initialization. If a
+challenge expires, use a fresh challenge without --initialize and retain the key.
+
+Only transfer the two .public.json files inside Public. Authenticate each 64-hex
+public pin independently with the holder using a separate trusted channel.
+Use the original challenge and those pins for the offline review.
+
+```text
+python -I operator_device.py review CHALLENGE APPROVAL.public.json VERIFICATION.public.json APPROVAL_PIN VERIFICATION_PIN
+```
+
+Record the receipt digests and independently confirmed pins privately. The
+challenge signs only the domain, role, challenge and public key in a distinct
+signature context. A receipt is repeatable within its time window and cannot
+authorize an operation. Two receipts prove possession of distinct keys. Check
+the people, administrators, devices and recovery boundaries separately before
+pinning anything. The reviewed source here does not set the later Actions SHA.
+
+### Authority checks before preparing a production grant
+
+- Check active rules against the exact dns/ordinary-apex-state branch. Rules for
+  the emergency ledger and main do not protect this inventory. Keep the current
+  writer intact during preparation. Restrict the new recovery principal to the
+  inventory using independently enforced controls. Check denied updates on
+  other refs as well as deletion and force-push restrictions. If that cannot
+  be proven, hold and review a dedicated recovery repository before cutover.
+- Verify a default deny plus exact apex A and AAAA permissions for deSEC. Reject
+  administrative grants and broad allow policies. Cloudflare's zone DNS grant
+  must be isolated behind the fixed apex-only adapter. Recheck live permissions
+  and identities independently before revocation.
+- Prepare witness v2 with a separately pinned production signing key, observer
+  pin and private invocation policy. Match the packed source SHA-256 and image
+  digest. A previous zero-traffic revision with a disabled test secret is
+  evidence of a rehearsal only. Never reuse test identity material. Keep the
+  serving witness on its current revision until a separate approved change.
+- Keep the broker disabled and the operator device tool out of every image.
+  Missing protections, divergent observations or an unverified grant are a hold.
+  Keep the actual drain and signed 64-minute history for the approved window.
+
 ### Custody checks before enrollment
 
 - Treat anyone able to replace signer code or read its backing secret as
