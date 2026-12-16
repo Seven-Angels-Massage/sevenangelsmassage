@@ -15,7 +15,7 @@ function fixture({active='25',next=bunny,fault='',health='pass',due=false,more=f
   const sample={},initial={},payload={A:{},AAAA:{},alerts:[],bunny:{eligibility_version:3,
     surveyed_at:due?null:new Date(now).toISOString(),confirmed:structuredClone(bunny),
     candidates:{},published:{},reported_publication:structuredClone(bunny)}};
-  const cp={payload,generation:1,headroom:220};
+  const cp={payload,generation:1,headroom:220,healthRoom:220};
   const current=structuredClone(active==='4'?cloud:bunny);
   if(more)current.A.push('84.17.46.53');
   for(const k of types){
@@ -39,7 +39,7 @@ function fixture({active='25',next=bunny,fault='',health='pass',due=false,more=f
     if(fault==='budget'&&spent+n>2)throw Error('limit');
     spent+=n;
   },signal,async()=>{confirmed++;return fault==='conflict'?bunny:next;});
-  return {run,cp,initial,stats:()=>({spent,resolves,confirmed,delays})};
+  return {run,cp,initial,sample,stats:()=>({spent,resolves,confirmed,delays})};
 }
 test('ordinary steady state and manual Bunny observation never spend on a witness',async()=>{
   for(const scope of ['routine','bunny']){
@@ -79,7 +79,7 @@ test('survey reserves every test, honours quarantine and preserves healthy sibli
   const limited=fixture({due:true,fault:'budget'});
   await assert.rejects(limited.run());assert.equal(limited.stats().spent,2);
   const normal=fixture({due:true});await normal.run();assert.equal(normal.stats().spent,16);
-  const reduced=fixture({due:true});reduced.cp.headroom=30;
+  const reduced=fixture({due:true});reduced.cp.headroom=15;
   await reduced.run();assert.equal(reduced.stats().spent,10);
 });
 test('mirror mismatch holds before any measurement',async()=>{
@@ -125,4 +125,42 @@ test('a throttle never starts another measurement',async()=>{
   const r=regionalReader({send:async()=>{calls++;return new Response(null,{status:429});}});
   assert.equal(await r.manila('A','ns1.bunnydns.com',signal),null);
   assert.equal(calls,1);
+});
+
+import {routineHeadroom,routineOperation} from './routine_store.mjs';
+test('a full simulated day protects every Manila pair, health checks and the START reserve',async()=>{
+  const f=fixture({due:true}),cp=f.cp;
+  const control={'25':{mode:'START'},'4':{mode:'STOP'},'32':{mode:'STOP'}};
+  const cur={owner:'actions',active:null,epoch:1,observed:control,applied:control};
+  const kv=new Map([['routine-checkpoint-v1',cp],['globalping-budget-v1',{lastNow:now,minutes:{}}]]);
+  kv.put=kv.set;
+  let health=0,regional=0,peak=0;
+  for(let minute=0;minute<1440;minute++){
+    const t=now+minute*60000;
+    const spend=count=>{
+      const debit=routineOperation(kv,cur,{op:'probe-reserve',scope:'routine',epoch:1,control,count},'actions',t);
+      assert.equal(debit.reserved,true);
+      peak=Math.max(peak,debit.used);
+    };
+    cp.healthRoom=routineHeadroom(kv,t);
+    cp.headroom=routineHeadroom(kv,t,2);
+    const reader=managedReader({clock:()=>t,delay:async()=>{},regional:{
+      manila:async k=>bunny[k],health:async()=>{health++;return 'pass';},
+      survey:async k=>{regional++;return bunny[k];}
+    }});
+    const plan=await reader.plan('routine',{cp,control,initial:f.initial,sample:f.sample},spend,signal);
+    assert.equal(Date.parse(plan.checkpoint.payload.bunny.checked_at),t);
+    cp.payload=plan.checkpoint.payload;
+  }
+  assert.equal(health,288);assert.ok(peak<=220&&regional>0&&regional<288);
+});
+test('a deferred survey cannot refresh health, clear an incident or claim new evidence',async()=>{
+  const f=fixture({due:true});
+  f.cp.healthRoom=9;
+  f.cp.payload.bunny.published[bunny.A[0]]={incident:true,failures:2};
+  const plan=await f.run();
+  const b=plan.checkpoint.payload.bunny;
+  assert.equal(b.surveyed_at,null);
+  assert.equal(b.published[bunny.A[0]].incident,true);
+  assert.equal(f.stats().spent,2);
 });

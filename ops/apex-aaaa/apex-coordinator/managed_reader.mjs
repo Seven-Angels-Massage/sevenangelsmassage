@@ -109,7 +109,9 @@ export function managedReader({context,sourceReady,confirmChange,send=fetch,cloc
           // Never infer a replacement from disjoint or incomplete answers.
           check(same(desired,await confirm('25')));
           reconcile('25',desired);
-        }else if(due){
+        }else if(due&&cp.healthRoom-used>=4*current.length){
+          // Defer as a group if the entire survey cannot fit. Preserve
+          // the old survey timestamp, health and incidents until observed.
           const checks=await Promise.all(current.map(async ip=>{
             await reserve(4);
             return [ip,await regional.health(ip,signal)];
@@ -131,9 +133,8 @@ export function managedReader({context,sourceReady,confirmChange,send=fetch,cloc
             }
           }
           reconcile('25',desired);
-          // Optional regional discovery cannot crowd out the next
-          // ten per-minute Manila pairs. Check both before launching.
-          if(cp.headroom-used>=26)await Promise.all(types.map(async k=>{
+          // Do not spend optional probes against a stale peer count.
+          if(!changed&&cp.headroom-used>=6)await Promise.all(types.map(async k=>{
             await reserve(3);
             for(const ip of await regional.survey(k,signal))seen.add(address(ip,k));
           }));

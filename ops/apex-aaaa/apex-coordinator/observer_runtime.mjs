@@ -78,7 +78,8 @@ export function observerCapabilities(storage,readSource,readInventory,clock=Date
       check(open&&now>=q.at&&now-q.at<30000&&s.owner===q.owner&&s.active===null&&
         s.epoch===q.epoch&&cp.generation===q.generation);
       return {owner:s.owner,epoch:s.epoch,control:s.observed,
-        cp:{...cp,headroom:routineHeadroom(storage.kv,now)}};
+        cp:{...cp,healthRoom:routineHeadroom(storage.kv,now),
+          headroom:routineHeadroom(storage.kv,now,Object.keys(cp.payload?.bunny?.published??{}).length)}};
     }
     async function ready(){
       const state=context();

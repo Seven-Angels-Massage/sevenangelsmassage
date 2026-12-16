@@ -64,9 +64,19 @@ function currentBudget(kv,now){
   return {lastNow:now,authorization:saved.authorization??null,minutes:entries,used:Object.values(entries).reduce((a,b)=>a+b,0),minute};
 }
 // Advisory headroom for optional surveys. Only probe-reserve can debit.
-export function routineHeadroom(kv,now){
-  const budget=currentBudget(kv,now);
-  return budget?Math.max(0,ROUTINE_LIMIT-budget.used):0;
+export function routineHeadroom(kv,now,peers=0){
+  const b=currentBudget(kv,now);
+  if(!b||!Number.isSafeInteger(peers)||peers<0||peers>256)return 0;
+  // Forecast the entire lifetime of a debit, including a cold initial
+  // window with no older buckets to release. Protect both Manila families
+  // every minute, then health checks before optional regional discovery.
+  let used=b.used,peak=used;
+  for(let step=1;step<=WINDOW;step++){
+    used-=b.minutes[b.minute-WINDOW+step-1]??0;
+    used+=2+(step%10===0?4*peers:0);
+    peak=Math.max(peak,used);
+  }
+  return Math.max(0,ROUTINE_LIMIT-peak);
 }
 function keepCheckpoint(kv,c,cur,prior,now,verified=true){
   const cp={generation:prior?prior.generation+1:1,control:structuredClone(cur.observed),
