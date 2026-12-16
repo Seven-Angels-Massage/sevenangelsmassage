@@ -54,6 +54,10 @@ function settled(x,stage,now) {
     (stage==='reserved'||stage==='not-in-plan'?['never-submitted','no-op','settled'].includes(x.disposition):
       ['committed','rejected','settled'].includes(x.disposition));
 }
+// A receipt collected before either barrier cannot establish the final state.
+function afterBarriers(body,s){
+  return body.settlement[s].evidence.at>=Math.max(body.fences[s].evidence.at,body.drain.evidence.at);
+}
 function valid(body,state,now){
   const seeded=body&&Object.hasOwn(body,'seedDigest');
   if(seeded&&(body.op!=='activate'||!hash(body.seedDigest)))return false;
@@ -70,7 +74,8 @@ function valid(body,state,now){
   // No timeout, match-only GET, skipped sink or same old/new grant suffices.
   for(const s of SINKS) {
     const stage=state.active?.stages?.[s]??'not-in-plan';
-    if(!fence(body.fences[s],body.op,now)||!settled(body.settlement[s],stage,now))return false;
+    if(!fence(body.fences[s],body.op,now)||!settled(body.settlement[s],stage,now)||
+       !afterBarriers(body,s))return false;
     if(stage==='verified'&&(body.settlement[s].disposition==='rejected'||
        body.settlement[s].readback!==state.active.plan.targets[s]))return false;
   }
@@ -174,7 +179,7 @@ export async function verifyFirstEnrollment(envelope,env,manifest){
       const f=b.fences[s],v=b.settlement[s];
       if(!fence(f,'activate',now)||f.oldGrant!==manifest.oldGrants[s]||f.newGrant!==manifest.grants[s]||
          !settled(v,'not-in-plan',now)||v.disposition!=='settled'||v.readback!==manifest.baselines[s]||
-         v.evidence.at<Math.max(f.evidence.at,b.drain.evidence.at))return null;
+         !afterBarriers(b,s))return null;
     }
     return {digest,nonce:b.nonce,until:b.stamp+MAX_AGE,drained:b.drain.evidence.at};
   };

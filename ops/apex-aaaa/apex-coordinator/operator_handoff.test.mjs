@@ -198,3 +198,25 @@ test('cross-provider grant reuse and later substituted denial are refused',async
   reverse.fences.desec.oldGrant=b.fences.desec.newGrant;
   assert.equal((await apply(a.state,reverse,a.ledger)).accepted,false);
 });
+
+test('each terminal readback must follow drain and grant denial in both directions',async()=>{
+  const s=initial(),frozen=await apply(s,await body(s,'freeze'));
+  const activated=await apply(frozen.state,await body(frozen.state,'activate',{nonce:'2'.repeat(32)}),frozen.ledger);
+  for(const [state,op,options] of [
+    [s,'freeze',{}],[reserve(),'recover',{}],[frozen.state,'activate',{nonce:'2'.repeat(32)}],
+    [activated.state,'freeze',{from:'northflank',to:'actions',nonce:'3'.repeat(32)}]
+  ]){
+    for(const k of sinks){
+      const b=await body(state,op,options);
+      b.drain.evidence.at=now-2;
+      b.fences[k].evidence.at=now-1;
+      b.settlement[k].evidence.at=now-2;
+      assert.equal(await verifyHandoff(await sign(b),env,state,now),null,k+' before grant denial');
+      b.drain.evidence.at=now;
+      b.settlement[k].evidence.at=now-1;
+      assert.equal(await verifyHandoff(await sign(b),env,state,now),null,k+' before drain');
+      b.settlement[k].evidence.at=now;
+      assert.ok(await verifyHandoff(await sign(b),env,state,now));
+    }
+  }
+});

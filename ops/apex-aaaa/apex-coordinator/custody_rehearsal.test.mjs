@@ -881,10 +881,36 @@ test('a failed pin write rolls back ownership, checkpoints and signing metadata'
   assert.equal(f.kv.list({limit:1}).length,0);
 });
 
+// Fault the SQLite transaction immediately after each individual write.
+// A new approval is prepared on every attempt. Never retry a live operation.
+async function interruptWrites(f,writeCount,attempt){
+  const rows=()=>f.storage.sql.exec('SELECT k,v FROM _cf_KV ORDER BY k').toArray();
+  const before=rows(),put=f.kv.put;
+  for(let point=1;point<=writeCount;point++){
+    let n=0;
+    f.kv.put=(k,v)=>{
+      put(k,v);
+      if(++n===point)throw Error('simulated write failure');
+    };
+    try{await assert.rejects(attempt,/simulated write failure/);}
+    finally{f.kv.put=put;}
+    f.reopen();
+    assert.deepEqual(rows(),before,'partial durable state after write '+point);
+  }
+  let actual=0;
+  f.kv.put=(k,v)=>{actual++;put(k,v);};
+  try{assert.equal(await attempt(),true);}
+  finally{f.kv.put=put;}
+  assert.equal(actual,writeCount,'update the interruption matrix for all transaction writes');
+  f.reopen();
+}
+
 for(const accountFlow of [false,true])test('dual-signed transfer rotates provider fingerprints in both directions, simulated Access='+accountFlow,async t=>{
   t.mock.method(Date,'now',()=>now);
   const f=await deployableFixture(t,accountFlow);
-  assert.equal(await f.install(f.signature),true);
+  if(accountFlow){
+    await interruptWrites(f,14,async()=>f.install(await f.managed.sign((await f.signFirst()).body)));
+  }else assert.equal(await f.install(f.signature),true);
   assert.equal(await f.install(f.signature),false);
   const ledger=f.kv.get('globalping-budget-v1');
   const {env}=f;
@@ -904,7 +930,8 @@ for(const accountFlow of [false,true])test('dual-signed transfer rotates provide
       const proof=accountFlow?await f.managed.sign(JSON.stringify(b)):await operators.sign(JSON.stringify(b),accountContext(env));
       return transferCustody(f.storage,proof,e,()=>now,activate?f.input:undefined);
     };
-    assert.equal(await transfer('freeze'),true);
+    if(accountFlow)await interruptWrites(f,6,()=>transfer('freeze'));
+    else assert.equal(await transfer('freeze'),true);
     for(const k of stages)env['APEX_PRIVATE_'+k.toUpperCase()]=random();
     const {grants}=await prepareCustody(env);
     f.reopen();
@@ -915,7 +942,8 @@ for(const accountFlow of [false,true])test('dual-signed transfer rotates provide
     assert.equal(await transfer('activate',map(random)),false);
     assert.equal(await transfer('activate',grants,{...env,APEX_OBSERVER_PUBLIC_KEY:random()}),false);
     assert.equal(f.state().owner,null);
-    assert.equal(await transfer('activate',grants),true);
+    if(accountFlow)await interruptWrites(f,6,()=>transfer('activate',grants));
+    else assert.equal(await transfer('activate',grants),true);
     f.reopen();
     assert.equal(f.state().owner,to);
     assert.deepEqual(f.kv.get('native-pins-v1'),{...grants,issues:current.issues});

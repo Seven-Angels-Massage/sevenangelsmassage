@@ -388,7 +388,11 @@ through this sign-in flow. Keep the incumbent writer until separate approval.
    the owner. Require independent MFA on this application. Enabling the
    capability in the organization requires prior approval. Keep all-app
    enforcement off and preserve other applications and organization settings.
-   Confirm enrollment and test untrusted requests before binding any signer.
+   Confirm that the owner can reach the team's Access App Launcher and its
+   MFA device enrollment page before testing the Worker. A disabled launcher,
+   an email login or a configured policy alone cannot prove TOTP enrollment.
+   Test a fresh MFA challenge and confirm the exact owner, app and successful
+   Worker response. Check anonymous denial before binding any signer.
    Protect first-factor recovery and initial MFA registration independently.
 2. Supply the native Worker context to account_review.mjs. Check ctx.access.aud,
    getIdentity() email and user_uuid at entry, preview and confirmation.
@@ -417,7 +421,10 @@ through this sign-in flow. Keep the incumbent writer until separate approval.
 5. Deliver the approval privately. The isolated evidenceVerifier must verify
    its signature and independently fetch and validate the exact body against
    the pinned evidence source, including drain, fences, settlement and current
-   inventory as applicable. Never echo caller-supplied evidence or acceptance.
+   inventory as applicable. At every stage, each provider's terminal receipt
+   must be at least as recent as both the writer drain and that provider's
+   grant denial. Collect fresh evidence if either changed. Never echo
+   caller-supplied evidence or acceptance.
    Only then add the verification signature. account_pair.mjs pairs both
    roles for the same digest. The broker still enforces operation validation,
    durable replay rejection and exclusive ownership.
