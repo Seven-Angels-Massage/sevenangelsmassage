@@ -20,7 +20,19 @@ function stable(x) {
 }
 export const snapshot=x=>JSON.stringify(stable(x));
 export const sha256=async s=>hex(await crypto.subtle.digest('SHA-256',enc.encode(s)));
-export const signedBytes=(role,digest)=>'sam-apex-operator-ed25519-v2\n'+role+'\n'+digest;
+// Native profiles require two isolated service signatures. Offline legacy
+// fixtures have a different signing domain and no private admission binding.
+export const operatorPolicy='github-google-managed-v1';
+export function accountContext(env){
+  const github=env.APEX_OPERATOR_GITHUB_BINDING,google=env.APEX_OPERATOR_GOOGLE_BINDING;
+  const revision=env.APEX_REVIEWED_REVISION,objectId=env.APEX_OPERATOR_OBJECT_ID;
+  if(![github,google,objectId].every(x=>hash(x)&&!/^0+$/.test(x))||github===google||
+     typeof revision!=='string'||!/^[a-f0-9]{40}$/.test(revision)||/^0+$/.test(revision))
+    throw Error('missing account binding');
+  return {github,google,revision,objectId,policy:operatorPolicy};
+}
+export const signedBytes=(role,digest,context)=>context?
+  ['sam-apex-managed-ed25519-v1',role,snapshot(context),digest].join('\n'):'sam-apex-operator-ed25519-v2\n'+role+'\n'+digest;
 const signature=s=>typeof s==='string'&&/^[0-9a-f]{128}$/.test(s);
 const evidenceKeyNames=['APEX_OPERATOR_APPROVAL_PUBLIC_KEY','APEX_OPERATOR_VERIFIER_PUBLIC_KEY'];
 function knownFresh(x,now){return exact(x,['at','receipt'])&&stamp(x.at,now)&&hash(x.receipt);}
@@ -72,24 +84,27 @@ function valid(body,state,now){
     !Array.isArray(body.ordinaryCheckpoint.records)))return false;
   return true;
 }
-async function authenticate(envelope,env){
+async function authenticate(envelope,env,native=false){
   envelope=structuredClone(envelope);
   try{
     if(!exact(envelope,['body','approval','verification'])||typeof envelope.body!=='string'||
        enc.encode(envelope.body).length>MAX_BODY||!signature(envelope.approval)||!signature(envelope.verification))return null;
     const bindings=[...evidenceKeyNames,'APEX_ADMISSION_ACTIONS_KEY','APEX_ADMISSION_NORTHFLANK_KEY'].map(k=>env[k]);
     if(bindings.some(s=>!hash(s))||new Set(bindings).size!==bindings.length)return null;
+    const managed=native||env.APEX_PRIVATE_ADMISSION!==undefined||
+      env.APEX_OPERATOR_GITHUB_BINDING!==undefined||env.APEX_OPERATOR_GOOGLE_BINDING!==undefined;
+    const context=managed?accountContext(env):undefined;
     const digest=await sha256(envelope.body);
     for(const [i,role] of ['approval','verification'].entries()){
       const key=await crypto.subtle.importKey('raw',unhex(bindings[i]),'Ed25519',false,['verify']);
-      if(!await crypto.subtle.verify('Ed25519',key,unhex(envelope[role]),enc.encode(signedBytes(role,digest))))return null;
+      if(!await crypto.subtle.verify('Ed25519',key,unhex(envelope[role]),enc.encode(signedBytes(role,digest,context))))return null;
     }
     return {body:JSON.parse(envelope.body),digest};
   }catch{return null;}
 }
-export async function verifyHandoff(envelope,env,state,now=Date.now()){
+export async function verifyHandoff(envelope,env,state,now=Date.now(),native=false){
   try{
-    const {body,digest}=await authenticate(envelope,env),before=snapshot(state);
+    const {body,digest}=await authenticate(envelope,env,native),before=snapshot(state);
     if(!valid(body,state,now)||body.stateDigest!==await sha256(before))return null;
     // Returned only to trusted internal caller; never accept admitted objects
     // from an RPC. Recheck snapshot and freshness inside durable transaction.
@@ -136,7 +151,7 @@ export function applyHandoff(current,ledger,admitted,now=Date.now()){
 // by the private installer independently of the two signatures. No caller
 // selects the first controller, the object, grant bundle or readback.
 export async function verifyFirstEnrollment(envelope,env,manifest){
-  const verified=await authenticate(envelope,env);
+  const verified=await authenticate(envelope,env,!!manifest?.custody);
   if(!verified)return null;
   const {body:b,digest}=verified;
   if(!hash(manifest?.seedDigest))return null;

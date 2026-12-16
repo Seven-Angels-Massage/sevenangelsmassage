@@ -11,9 +11,9 @@ export async function operatorSigner(role,handle,publicPin){
      typeof publicPin!=='string'||!/^[0-9a-f]{64}$/.test(publicPin))throw Error('invalid operator signer');
   const key=await crypto.subtle.importKey('raw',Uint8Array.from(publicPin.match(/../g),b=>parseInt(b,16)),
     'Ed25519',false,['verify']);
-  return async body=>{
+  return async (body,context)=>{
     if(typeof body!=='string'||bytes.encode(body).length>96*1024)throw Error('invalid operator body');
-    const data=bytes.encode(signedBytes(role,await sha256(body)));
+    const data=bytes.encode(signedBytes(role,await sha256(body),context));
     const sig=await crypto.subtle.sign('Ed25519',handle,data);
     if(!await crypto.subtle.verify('Ed25519',key,sig,data))throw Error('operator key mismatch');
     return hex(sig);

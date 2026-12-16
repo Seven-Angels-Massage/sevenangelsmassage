@@ -28,7 +28,7 @@ one authoritative durable store; copying or resetting a live store is unsafe.
 2. Stop new admissions, drain jobs and processes, and independently confirm
    old direct grants cannot write. Revocation does not settle prior requests.
    Resolve every stage below before authorizing any new writer.
-3. Freeze with both device signatures. Re-read durable state, provider
+3. Freeze with both managed signatures. Re-read durable state, provider
    baselines and inventory. If anything changed, stay frozen. Activate only
    the named successor with fresh evidence. Verify previous and standby
    identities cannot mutate; verify monitoring and alert delivery separately.
@@ -369,90 +369,105 @@ bytes through RPC, status, logs, workflow outputs or recovery artifacts.
 | Controller admission | Separate per-controller admission keys. Keep the Actions wake key distinct from both. | Private broker checks the enrolled actor, revision, nonce and epoch. |
 | Observer challenge | Broker-only Ed25519 signing handle imported as non-extractable at runtime. | Independent observer pins the broker public key. |
 | Observation result | Dedicated Ed25519 signing handle inside the read-only observer. Neither controller nor the requesting broker receives it. | Broker pins the observer public key and matches the exact challenge. |
-| Enrollment and transfer | One owner separately reviews the canonical manifest and fresh evidence on two laptops. Both keys must sign. | Private installer checks both approvals in the transaction. |
+| Enrollment and transfer | One owner reviews the same action using existing GitHub and Google accounts. Two isolated services sign with separate managed keys. | Private installer checks both approvals in the transaction. |
 | Emergency decision | Distinct operator and verifier Ed25519 keys held outside the controllers and Cloudflare. | Manual Actions job verifies the two public pins and exact ticket. |
 | Ledger audit | Independent auditor outside the Cloudflare failure domain, with a distinct Ed25519 signing handle and read-only evidence sources. | The emergency job verifies the pinned audit key and fresh decision-bound challenge. |
 | Emergency GitHub App | Isolated grant issuer only. Keep the App private key separate from the audit signer and emergency runner. | Runner receives only a short-lived installation token scoped to the isolated ledger after authorization. |
 
-### Offline preparation on two devices
+### Account approval for enrollment and handoff (Option B)
 
-One owner uses two physical laptops. The primary laptop holds the approval key.
-The second holds the verification key. Review the evidence on each independently.
-This removes the second person's veto. Compromising the owner or a shared vault,
-remote administrator or recovery channel could expose both keys. Keep accounts,
-passwords, vaults, recovery copies and sync destinations separate. This choice
-only affects the two operator roles. Preserve the separate observer, witness,
-controller and emergency audit authorities.
+Supersedes the desktop and laptop key ceremony. Do not run operator_device.py
+to create keys. Earlier guides were practice only. Do not provision a personal
+signing key, password vault, USB backup or new authentication factor.
 
-The manifest binds custody version 2 and operatorPolicy
-`single-owner-two-devices-v1` alongside the five distinct public keys.
-The first installer compares that profile with its own fixed configuration.
-Reject old or changed profiles, including after restart. Never rewrite a live
-profile in place. A proof authenticates possession of two different role keys.
-It cannot establish laptop identity, disk encryption or independent human review.
-The owner must compare the two physical screens and verify those boundaries.
+The draft separates owner access from evidence verification. One browser can
+use two private origins. Sign in at GitHub for approval and Google for
+verification, using the account providers' usual prompts. Neither role alone
+can authorize anything. This does not attest fresh MFA, distinct hardware or
+two people. Shared recovery or a compromised browser can affect both accounts.
+The Google user login is separate from the read-only Cloud Run witness.
 
-On each Windows laptop use a private local profile and Python 3.12 with the
-reviewed cryptography package from requirements.txt in a dedicated environment.
-Verify the tool SHA-256 against the reviewed commit before running it. Use the
-environment's python executable. Do not install this tool on a controller,
-in a cloud shell or in a runtime image.
+1. Open both isolated review pages. Each host starts one short session, with
+   its own service-only Ed25519 key, fixed client, owner, callback, broker
+   object and reviewed revision. Use the opaque cookie only at its issuing
+   origin. A callback establishes identity only. Complete both logins before
+   assembling the time-sensitive evidence.
+2. A trusted preparer builds one immutable action. Each service independently
+   checks all evidence and supplies the same body to its own review adapter.
+   The owner compares the domain, controller direction, operation, revision,
+   object and full request fingerprint. Confirm each matching page. Cancel on
+   any mismatch. Preview, login or page reload alone cannot sign.
+3. The private coordinator uses account_pair.mjs to accept only one result per role and digest,
+   pair them with the original body and submit once to enrollActions or
+   transferCustody. The browser never receives the signing keys, bearer
+   tokens, provider grants or signatures. Do not retry a lost acknowledgement.
+   Bind each private input to its authenticated role. The broker verifies
+   both signatures. Check the durable receipt. A session lasts at most five minutes. The exact
+   action still expires after 30 seconds. Refresh evidence and repeat on
+   expiry. Neither cancellation nor failure permits a one-role fallback.
+4. The installer rechecks the exact manifest, provider settlement, revocation,
+   fresh 64-minute history, control vector, seed and observer. Wakes remain
+   disabled on installation. Freeze, recovery and activation require their own
+   new proofs. Reopen the object and verify one owner and the same custody
+   commitments. A return to Actions requires the full reverse process.
 
-For setup, run the appropriate line on each laptop. These checks use disposable
-keys in memory, write no key or proof files and do not contact the broker.
-They do not test a live enrollment, disk protection or the other laptop.
+The new native custody version is 3. Use dedicated OAuth clients with
+independent control outside both controllers and the DNS broker. Register
+only the exact HTTPS callbacks /callback/github and /callback/google on
+separate reviewed origins. Use no GitHub scopes and only openid at Google.
+The backend exchanges authorization codes with PKCE S256 and checks the
+authenticated GitHub numeric user ID or Google userinfo sub. Never accept
+an email, username, browser-supplied token or signed-in account selection as
+authority. Check that the actual provider responses support the requested
+scope and code exchange before enabling anything.
 
-```text
-python -I operator_device.py practice approval
-python -I operator_device.py practice verification
-```
+Pin APEX_OPERATOR_GITHUB_BINDING and APEX_OPERATOR_GOOGLE_BINDING using
+accountBinding with separately checked owner identifiers, service public pins,
+client IDs, origins and the target APEX_OPERATOR_OBJECT_ID. Independently
+verify which owner is being enrolled. Never trust first login. The broker
+receives only commitments and public pins. The service signature covers the
+role, both commitments, policy, revision, target and SHA-256 of the exact body.
+A legacy proof or different profile cannot substitute. Do not upgrade live
+storage in place. No live native profile is being migrated.
 
-Stop here until protection of both system drives, local accounts and separate
-recovery arrangements is confirmed. Never enable unattended remote access to
-either device. An encrypted PEM alone does not protect temporary system data.
-The --protected-storage flag is an operator confirmation, not a technical check.
+account_review.mjs is a private session adapter, not a deployed website.
+Provide a protected private ingress, rate and request bounds, fixed origins,
+no request logs or analytics, and isolated server sessions with one live
+instance each. The host must expire abandoned sessions, keep callback query
+strings private and reject duplicate requests. Isolate each signer from the
+other's deployment, recovery and credentials. Never give either signer DNS
+authority. Keep send, review, clock and deliver under trusted host control.
+Only tests use simulated accounts and evidence. Never deploy the test fixture.
+Real clients, non-exportable signing services, review sources, delivery and
+provider-side recovery have not been provisioned or verified. No client
+credentials belong in chat, the repository or the controller environment.
+If an account is unavailable, hold administrative transfers. Recover at the
+issuer and reconfirm the same pinned ID. Changed IDs or suspected compromise
+require an independently reviewed recovery procedure. No auto-rebinding,
+account reset shortcut or emergency grant is included. Emergency tickets
+remain a separately disabled protocol and cannot use these approvals.
 
-After that review, disconnect the two laptops from the network. Make one public
-challenge on the primary laptop with the reviewed 40-character commit ID.
-Copy exactly that public value to the second laptop. SAM2 lasts 24 hours.
-Discard SAM1 challenges and proofs. Check the domain, role and revision on
-both screens. Never reuse either key for another role.
+### Live comparison preparation
 
-```text
-python -I operator_device.py challenge REVIEWED_COMMIT
-```
+The comparator in ../compare_switches.py makes no network requests or DNS
+changes. Supply independently validated completed receipts from an approved
+run. It cannot establish provenance or approve a switch. Keep actual and
+simulated samples separate. Begin with all three groups on. Exercise ordinary
+32, Cloudflare 4 and Bunny 25 in order, STOP then START, restoring the
+inventory after each pair. Stop on ambiguity, mismatched restoration, failed
+eligibility or unexpected provider drift. Complete the incumbent Actions
+cycle before exclusive transfer to Northflank. Use fresh grant bundles and a
+separately authorized rollback. Never have both controllers writing at once.
 
-Use only the first command on the primary laptop and only the second on the
-verification laptop. Substitute the same SAM2 value for CHALLENGE. Use
---initialize only for the very first creation in each local profile.
-
-```text
-python -I operator_device.py approval CHALLENGE --protected-storage --initialize
-python -I operator_device.py verification CHALLENGE --protected-storage --initialize
-```
-
-Use separate high-entropy passwords of 32 random ASCII letters and digits.
-Enter them only at hidden prompts. An encrypted Ed25519 PKCS#8 file stays
-under SAM-Apex-Operator in local application data on Windows or the home
-directory on POSIX. Keep the folder private and outside synced storage.
-Anyone with the backing file and passphrase can decrypt the key. Never upload
-a PEM, the folder, a recovery secret or a passphrase. Existing device folders
-block repeat initialization. When a challenge expires, use a fresh value on
-both laptops, omitting --initialize on any already initialized laptop.
-Never delete an existing folder to get past a hold.
-
-Transfer only the two .public.json files in Public. Compare both full 64-hex
-pins directly against the originating screens. Never take the expected pins
-from the transferred files. Run this check using those confirmed values.
-
-```text
-python -I operator_device.py review CHALLENGE APPROVAL.public.json VERIFICATION.public.json APPROVAL_PIN VERIFICATION_PIN
-```
-
-Record the receipt digests and checked pins privately. The distinct proof
-context covers the policy, domain, role, challenge and public key. A receipt
-is repeatable within its time window and cannot authorize an operation.
-The reviewed device tool revision does not set the later Actions SHA.
+Pass compare(samples) twelve rows in that order. Each row holds actor,
+event_at from the verified issue event, receipt (the versioned provider
+receipt) and cloudflare_seconds (null for ordinary, measured from the same
+event through signed Hazel and Nick confirmation for managed). Preserve
+durable ordinary checkpoint evidence. Require signed receipts from the
+broker or authenticated incumbent results, check matching controls, record
+any background deSEC lag separately and reject superseded events before
+comparison. Do not use a webhook arrival, test tick or CI time as end-to-end
+performance. Timings cannot by themselves select a production owner.
 
 ### Authority checks before preparing a production grant
 
@@ -489,8 +504,9 @@ The reviewed device tool revision does not set the later Actions SHA.
 - Use operator_signer.mjs in each independent signing context with its own
   non-extractable key and reviewed public pin. Each signer independently
   checks the evidence and exact serialized body. Sign the UTF-8 string
-  `sam-apex-operator-ed25519-v2`, LF, role (`approval` or `verification`),
-  LF and lowercase SHA-256 hex of the original UTF-8 body, no final newline.
+  `sam-apex-managed-ed25519-v1`, LF, role (`approval` or `verification`),
+  LF, snapshot(accountContext(env)), LF and lowercase SHA-256 hex of the
+  original UTF-8 body, no final newline. Use signedBytes for this encoding.
   Preserve body bytes through assembly. Each signature is 128 lowercase
   hex characters. Keep both keys separate from admission, observer, audit,
   emergency tickets and App keys. Test helpers combine disposable roles

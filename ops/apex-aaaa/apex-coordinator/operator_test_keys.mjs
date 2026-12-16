@@ -9,8 +9,8 @@ async function temporary(role){
 export async function temporaryOperators(){
   const [a,v]=await Promise.all([temporary('approval'),temporary('verification')]);
   return {pins:{APEX_OPERATOR_APPROVAL_PUBLIC_KEY:a.pin,APEX_OPERATOR_VERIFIER_PUBLIC_KEY:v.pin},
-    async sign(body){
-      const [approval,verification]=await Promise.all([a.sign(body),v.sign(body)]);
+    async sign(body,context){
+      const [approval,verification]=await Promise.all([a.sign(body,context),v.sign(body,context)]);
       return {body,approval,verification};
     }};
 }

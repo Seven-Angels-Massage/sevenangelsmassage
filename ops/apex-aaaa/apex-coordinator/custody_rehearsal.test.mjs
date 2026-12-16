@@ -11,7 +11,7 @@ import {bindCustody,transferCustody} from './private_custody.mjs';
 import {initialState,transition} from './state.mjs';
 import {createPrivateBroker,privateCoordinatorClass} from './private_broker.mjs';
 import {canonical,BROKER_PATH,PRIVATE_PATH,PATH,privateGateway} from './writer_admission.mjs';
-import {snapshot,sha256} from './operator_handoff.mjs';
+import {accountContext,snapshot,sha256} from './operator_handoff.mjs';
 
 const random=()=>randomBytes(32).toString('hex');
 const stages=['cloudflare','desec','recovery'];
@@ -358,7 +358,7 @@ async function installation(t){
       settlement:map(k=>({stage:'not-in-plan',terminal:true,pending:0,disposition:'settled',
         baseline:f.values[k],readback:f.values[k],evidence:evidence()}))};
     edit(b);
-    return operators.sign(JSON.stringify(b));
+    return operators.sign(JSON.stringify(b),manifest.custody?.accounts);
   }
   const install=(e,clock=()=>now,input=sample)=>enrollActions({id,storage:f.storage},env,manifest,e,clock,input);
   const transfer=(op,from,to,fresh,input=sample,edit)=>f.transfer(op,from,to,fresh,input,edit);
@@ -735,7 +735,8 @@ import {prepareCustody,boundObserver} from './native_custody.mjs';
 import {nativeCoordinatorClass} from './native_providers.mjs';
 
 import {enrollmentReview} from './enrollment_review.mjs';
-async function deployableFixture(t){
+import {simulatedAccounts} from './account_test_fixture.mjs';
+async function deployableFixture(t,accountFlow=false){
   const f=await seededFixture(t);
   const pair=async()=>crypto.subtle.generateKey('Ed25519',true,['sign','verify']);
   const pub=async k=>Buffer.from(await crypto.subtle.exportKey('raw',k.publicKey)).toString('hex');
@@ -768,6 +769,7 @@ async function deployableFixture(t){
     APEX_REQUEST_PUBLIC_KEY:await pub(request),APEX_OBSERVER_PUBLIC_KEY:config.observer,
     APEX_WITNESS_PROFILE:JSON.stringify(config),
     APEX_AUDIT_PUBLIC_KEY:await pub(await pair()),APEX_REVIEWED_REVISION:'3'.repeat(40),
+    APEX_OPERATOR_OBJECT_ID:f.manifest.objectId,APEX_OPERATOR_GITHUB_BINDING:random(),APEX_OPERATOR_GOOGLE_BINDING:random(),
     APEX_ACTIONS_WAKE_KEY:random(),APEX_PRIVATE_ISSUE_READER:random(),APEX_PRIVATE_CLOUDFLARE:random(),
     APEX_PRIVATE_DESEC:random(),APEX_PRIVATE_RECOVERY:random(),APEX_PRIVATE_ADMISSION:'disabled',
     APEX_PRIVATE_CHAT:'https://chat.googleapis.com/v1/spaces/test/messages?key=mock&token=mock',
@@ -776,6 +778,8 @@ async function deployableFixture(t){
       const message='sam-apex-observer-profile-v1\n'+nonce+'\n'+profile.custody.access.witness;
       return Buffer.from(await crypto.subtle.sign('Ed25519',observer.privateKey,Buffer.from(message))).toString('hex');
     }}});
+  const managed=accountFlow?await simulatedAccounts(f.manifest.objectId,()=>now):null;
+  if(managed)Object.assign(env,managed.pins);
   const profile=await prepareCustody(env);
   Object.assign(f.manifest,profile);
   const signature=await f.signFirst();
@@ -788,7 +792,7 @@ async function deployableFixture(t){
     return instance;
   };
   const install=(e,clock,seed=input)=>f.install(e,clock,seed);
-  return {...f,signature,start,env,install};
+  return {...f,signature:managed?await managed.sign(signature.body):signature,managed,start,env,install};
 }
 
 test('private provisioning stores fingerprints atomically, starts locked and rejects substitutions after restart',async t=>{
@@ -824,7 +828,7 @@ test('private provisioning stores fingerprints atomically, starts locked and rej
   assert.equal((await started.brokerRequest(await status())).accepted,true);
   assert.equal((await started.brokerRequest(await privateEnvelope(f,{op:'status'},PRIVATE_PATH,'northflank'))).accepted,false);
   for(const overrides of [{APEX_PRIVATE_ADMISSION:'disabled'},{APEX_PRIVATE_DESEC:random()},
-    {APEX_AUDIT_PUBLIC_KEY:random()},{APEX_ADMISSION_NORTHFLANK_KEY:random()}]){
+    {APEX_AUDIT_PUBLIC_KEY:random()},{APEX_OPERATOR_GITHUB_BINDING:random()},{APEX_OPERATOR_GOOGLE_BINDING:random()},{APEX_ADMISSION_NORTHFLANK_KEY:random()}]){
     assert.equal((await (await f.start(overrides)).brokerRequest(await status())).accepted,false);
   }
   await assert.rejects(boundObserver({...env,APEX_REQUEST_SIGNING_PKCS8:'bad'},roles));
@@ -833,19 +837,27 @@ test('private provisioning stores fingerprints atomically, starts locked and rej
   assert.equal((await (await f.start()).brokerRequest(await status())).accepted,false);
 });
 
-test('single owner still needs two signatures and the pinned two-device policy at enrollment and restart',async t=>{
+test('managed account approvals require two signatures and the pinned account policy at enrollment and restart',async t=>{
   t.mock.method(Date,'now',()=>now);
   const f=await deployableFixture(t),{signature,manifest,env}=f;
   const initial=structuredClone(manifest.custody);
-  assert.equal(initial.version,2);
-  assert.equal(initial.operatorPolicy,'single-owner-two-devices-v1');
+  assert.equal(initial.version,3);
+  assert.equal(initial.operatorPolicy,'github-google-managed-v1');
+  assert.deepEqual(initial.accounts,accountContext(env));
+  assert.equal(await f.install(await operators.sign(signature.body)),false);
+  for(const change of [{APEX_OPERATOR_GITHUB_BINDING:random()},{APEX_OPERATOR_GOOGLE_BINDING:random()}]){
+    assert.equal(await f.install(await operators.sign(signature.body,accountContext({...env,...change}))),false);
+  }
+  await assert.rejects(prepareCustody({...env,APEX_OPERATOR_OBJECT_ID:random()}));
+  await assert.rejects(prepareCustody({...env,APEX_OPERATOR_GOOGLE_BINDING:undefined}));
+  await assert.rejects(prepareCustody({...env,APEX_OPERATOR_GOOGLE_BINDING:env.APEX_OPERATOR_GITHUB_BINDING}));
   for(const role of ['approval','verification']){
     const other=role==='approval'?'verification':'approval';
     assert.equal(await f.install({...signature,[role]:signature[other]}),false);
     assert.equal(await f.install({...signature,[role]:undefined}),false);
   }
   await assert.rejects(prepareCustody({...env,APEX_OPERATOR_VERIFIER_PUBLIC_KEY:initial.roles.approval}));
-  for(const policy of [undefined,'single-key','two-person']){
+  for(const policy of [undefined,'single-key','two-person','single-owner-two-devices-v1']){
     if(policy===undefined)delete manifest.custody.operatorPolicy;
     else manifest.custody.operatorPolicy=policy;
     assert.equal(await f.install(signature),false);
@@ -869,10 +881,11 @@ test('a failed pin write rolls back ownership, checkpoints and signing metadata'
   assert.equal(f.kv.list({limit:1}).length,0);
 });
 
-test('dual-signed transfer rotates provider fingerprints without changing signing authorities',async t=>{
+for(const accountFlow of [false,true])test('dual-signed transfer rotates provider fingerprints in both directions, simulated OAuth='+accountFlow,async t=>{
   t.mock.method(Date,'now',()=>now);
-  const f=await deployableFixture(t);
+  const f=await deployableFixture(t,accountFlow);
   assert.equal(await f.install(f.signature),true);
+  assert.equal(await f.install(f.signature),false);
   const ledger=f.kv.get('globalping-budget-v1');
   const {env}=f;
   for(const [from,to] of [['actions','northflank'],['northflank','actions']]){
@@ -888,7 +901,8 @@ test('dual-signed transfer rotates provider fingerprints without changing signin
           baseline:f.values[k],readback:f.values[k],evidence:ev()})),
         ...(activate?{seedDigest:f.seed.manifest.seedDigest}:{}),control:activate?control:null,
         ordinaryCheckpoint:activate?f.seed.manifest.ordinaryCheckpoint:null};
-      return transferCustody(f.storage,await operators.sign(JSON.stringify(b)),e,()=>now,activate?f.input:undefined);
+      const proof=accountFlow?await f.managed.sign(JSON.stringify(b)):await operators.sign(JSON.stringify(b),accountContext(env));
+      return transferCustody(f.storage,proof,e,()=>now,activate?f.input:undefined);
     };
     assert.equal(await transfer('freeze'),true);
     for(const k of stages)env['APEX_PRIVATE_'+k.toUpperCase()]=random();

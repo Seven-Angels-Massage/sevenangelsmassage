@@ -1,12 +1,11 @@
 // Private installation inputs only. These checks prove consistency of the
 // bytes, never scope, revocation, independent administrators or live reachability.
 import {check,digest,exact,same} from './native_inventory.mjs';
-import {sha256} from './operator_handoff.mjs';
+import {sha256,accountContext,operatorPolicy} from './operator_handoff.mjs';
 import {endpoints} from './native_schedule.mjs';
 import {witnessProfile} from './private_witness.mjs';
 import {observerChannel} from './observer_channel.mjs';
-// Signed custody declares one owner and two keys. Hardware separation is checked offline.
-export const operatorPolicy='single-owner-two-devices-v1';
+export {operatorPolicy};
 const stages=['cloudflare','desec','recovery'];
 const valid=s=>typeof s==='string'&&/^[a-f0-9]{64}$/.test(s)&&!/^0+$/.test(s);
 const enc=new TextEncoder();
@@ -54,7 +53,10 @@ export async function prepareCustody(env){
     access.witness=await witnessProfile(config);
     access.witnessKey=config.witness;
   }
-  const custody={version:2,operatorPolicy,roles,access,revision:env.APEX_REVIEWED_REVISION};
+  const accounts=accountContext(env);
+  check(accounts.objectId===env.APEX_PRIVATE_BROKER.idFromName('sam-apex-private-v1').toString());
+  check([accounts.github,accounts.google].every(x=>!Object.values(roles).includes(x)&&!raw.includes(x)));
+  const custody={version:3,operatorPolicy,accounts,roles,access,revision:env.APEX_REVIEWED_REVISION};
   check(typeof custody.revision==='string'&&/^[0-9a-f]{40}$/.test(custody.revision)&&validGrants(grants,custody));
   return {grants,custody};
 }

@@ -3,7 +3,7 @@
 import {createProviderBroker} from './broker_executor.mjs';
 import {finishDispatch} from './broker_dispatch.mjs';
 import {verify,applyVerified,PRIVATE_PATH} from './writer_admission.mjs';
-import {snapshot,verifyHandoff,applyHandoff} from './operator_handoff.mjs';
+import {accountContext,snapshot,verifyHandoff,applyHandoff} from './operator_handoff.mjs';
 
 import {prepareBaseline,requireNativeBaseline} from './initial_baseline.mjs';
 import {same,digest} from './native_inventory.mjs';
@@ -111,15 +111,16 @@ export function bindCustody(storage,{admission,providers,verifyPlan,clock=Date.n
 // No first-use enrollment: a missing or incomplete ledger blocks a handoff.
 export async function transferCustody(storage,envelope,env,clock=Date.now,input){
   const kv=storage.kv;
-  const admitted=await verifyHandoff(envelope,env,kv.get('apex-v1'),clock());
+  const profile=kv.get('native-custody-v1');
+  const admitted=await verifyHandoff(envelope,env,kv.get('apex-v1'),clock(),!!profile);
   if(!admitted)return false;
   const b=admitted.body;
-  const profile=kv.get('native-custody-v1');
   let fingerprint;
   if(profile){
     try{
       fingerprint=await digest(profile);
-      if(profile.version!==2||profile.operatorPolicy!==operatorPolicy||!same(pinnedRoles(env),profile.roles))return false;
+      if(profile.version!==3||profile.operatorPolicy!==operatorPolicy||
+         !same(accountContext(env),profile.accounts)||!same(pinnedRoles(env),profile.roles))return false;
       if(b.op==='activate'){
         if(JSON.parse(env.APEX_WITNESS_PROFILE).authority!==2)return false;
         const grantsFor=field=>Object.fromEntries(stages.map(k=>[k,b.fences[k][field]]));
