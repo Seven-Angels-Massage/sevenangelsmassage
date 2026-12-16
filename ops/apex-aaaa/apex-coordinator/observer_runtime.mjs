@@ -25,9 +25,12 @@ export async function prepareObserver(ctx,env,expected){
   check(env.APEX_OBSERVER_MODE==='prepare'&&await observerIdentity(ctx,env)===expected);
   await isolatedObserver({env,storage:ctx.storage,read:{}});
   const {kv,sql}=ctx.storage;
+  // Removing a one-shot cleanup alarm leaves Cloudflare's metadata table.
+  // Require no outstanding alarm and reject every application schema object.
+  check(await ctx.storage.getAlarm()===null);
   return ctx.storage.transactionSync(()=>{
     check(kv.list({limit:1})[Symbol.iterator]().next().done&&
-      !sql.exec("SELECT name FROM sqlite_schema WHERE name <> '_cf_KV' LIMIT 1").toArray().length);
+      !sql.exec("SELECT name FROM sqlite_schema WHERE type <> 'table' OR name NOT IN ('_cf_KV','_cf_METADATA') LIMIT 1").toArray().length);
     kv.put(storeKey,expected);
     kv.put('observer-claims-v1',{last:0,entries:[]});
     return expected;
