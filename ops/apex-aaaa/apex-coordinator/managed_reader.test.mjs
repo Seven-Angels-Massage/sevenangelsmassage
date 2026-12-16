@@ -82,6 +82,23 @@ test('Dec 16 pair to singleton reversals retain the verified set without extra c
   }
   assert.deepEqual(r.stats(),{reads:16,confirms:0});
 });
+test('four audited reversal windows retain both families at different wake timings',async()=>{
+  // Intervals between provider writes in ms. The upstream answer duration is unknown.
+  for(const duration of [125712,181363,124998,123432]){
+    for(let step=40;step<=95;step+=5)for(let offset=0;offset<40;offset+=5){
+      const r=rotation(),transient={...r.single,AAAA:['2606:4700:130:436c:6f75:6466:6c61:7265']};
+      let t=offset;
+      for(;t*1000<duration;t+=step){
+        const p=await r.tick(t,transient);
+        assert.deepEqual([p.add,p.retire,p.mirror],[[],[],[]]);
+        for(const k of types)assert.deepEqual(p.checkpoint.payload[k].desec_managed,r.steady[k]);
+      }
+      const recovered=await r.tick(t,r.steady);
+      assert.deepEqual([recovered.add,recovered.retire,recovered.mirror],[[],[],[]]);
+      assert.equal(r.stats().confirms,0);
+    }
+  }
+});
 test('persistent singleton must still pass normal checks and overlap before retirement',async()=>{
   const r=rotation();
   for(const t of [0,1,60,120,180,240,241])assert.deepEqual((await r.tick(t)).add,[]);

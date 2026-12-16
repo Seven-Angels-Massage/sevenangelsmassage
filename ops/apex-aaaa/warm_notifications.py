@@ -3,7 +3,7 @@
 The dispatcher uses one-shot Google Chat/Hetrix transports and durable claims.
 An ambiguous send remains held for independent review, never auto-replayed.
 """
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 from urllib.parse import urlencode, urlsplit, urlunsplit
 import json
 import re
@@ -71,18 +71,24 @@ def notice_message(item):
     kind=item["kind"]
     if kind=="monthly":
         return payload["message"]
-    stamp=datetime.fromtimestamp(payload["at"]/1000,timezone.utc)
+    stamp=datetime.fromtimestamp(payload["at"]/1000,timezone(timedelta(hours=8)))
     lines=["Managed apex DNS — recorded observation",
-           f"Zone: {chat.DOMAIN}", f"Recorded: {stamp:%Y-%m-%d %H:%M:%S UTC}",
-           "Historical evidence; does not assert current DNS availability."]
+           f"Zone: {chat.DOMAIN}", f"Recorded: {stamp:%Y-%m-%d %H:%M:%S PHT}",
+           "Historical evidence. Current DNS availability requires a separate check."]
     if kind=="routine":
-        lines+=["Cloudflare API and deSEC API — Verified for this change",f"Operation epoch: {payload['epoch']}"]
-        for family in ("A","AAAA"):
-            for provider in ("cloudflare","desec"):
+        lines += [f"Operation epoch: {payload['epoch']}",
+                  "Authoritative publication unconfirmed by this receipt."]
+        for provider,label in (("cloudflare","Cloudflare"),("desec","deSEC")):
+            changes=[]
+            for family in ("A","AAAA"):
                 d=payload["delta"][family][provider]
                 for action in ("added","removed"):
                     if d[action]:
-                        lines.append(f"{family} {provider} {action}: "+", ".join(d[action]))
+                        changes.append(f"  {family} {action}: "+", ".join(d[action]))
+            if changes:
+                lines += [label+" API — Verified for this change",*changes]
+            else:
+                lines.append(label+" — No managed address changes")
     elif kind=="bunny":
         event=payload["event"]
         label={"published":"Authoritative publication verified","restored":"Authoritative restoration verified",

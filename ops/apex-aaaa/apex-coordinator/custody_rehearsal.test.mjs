@@ -734,20 +734,48 @@ test('interrupted optimized enrollment rolls back at every transaction write',as
 import {prepareCustody,boundObserver} from './native_custody.mjs';
 import {nativeCoordinatorClass} from './native_providers.mjs';
 
+import {enrollmentReview} from './enrollment_review.mjs';
 async function deployableFixture(t){
   const f=await seededFixture(t);
   const pair=async()=>crypto.subtle.generateKey('Ed25519',true,['sign','verify']);
   const pub=async k=>Buffer.from(await crypto.subtle.exportKey('raw',k.publicKey)).toString('hex');
-  const request=await pair(),env=f.installerEnv;
+  const request=await pair(),observer=await pair(),env=f.installerEnv;
+  const ec=await crypto.subtle.generateKey({name:'ECDSA',namedCurve:'P-256'},true,['sign','verify']);
+  const {x,y}=await crypto.subtle.exportKey('jwk',ec.publicKey);
+  const config={authority:2,observer:await pub(observer),witness:await pub(await pair()),
+    jwk:{x,y,kty:'EC',crv:'P-256',use:'sig',kid:'isolated',alg:'ES256'}};
+  const {input}=f;
+  for(const [issue,ip] of [['4','2606:4700:3034::1'],['25','2400:52e0:1500::1']]){
+    input.cloudflare.push({id:issue.padStart(32,'a'),content:ip,name:domain,ttl:900,
+      proxied:false,type:'AAAA',comment:labels[issue].AAAA});
+    input.desec.find(r=>r.type==='AAAA').records.push(ip);
+    if(issue==='4')input.payload.AAAA.desec_managed=[ip];
+    else{
+      input.payload.bunny.published[ip]={failures:0,incident:false};
+      input.payload.bunny.reported_publication.AAAA=[ip];
+    }
+  }
+  for(const rr of input.desec){
+    const payload=input.payload[rr.type];
+    payload.providers={cloudflare:payload.desec_managed,desec:rr.records.slice().sort()};
+  }
+  input.payload.bunny.probe_minutes={};
+  f.seed=await prepareBaseline(input);
+  Object.assign(f.values,f.seed.manifest.baselines);
+  Object.assign(f.manifest,f.seed.manifest,{probeHistory:history()});
   Object.assign(env,{
     APEX_REQUEST_SIGNING_PKCS8:Buffer.from(await crypto.subtle.exportKey('pkcs8',request.privateKey)).toString('base64'),
-    APEX_REQUEST_PUBLIC_KEY:await pub(request),APEX_OBSERVER_PUBLIC_KEY:await pub(await pair()),
+    APEX_REQUEST_PUBLIC_KEY:await pub(request),APEX_OBSERVER_PUBLIC_KEY:config.observer,
+    APEX_WITNESS_PROFILE:JSON.stringify(config),
     APEX_AUDIT_PUBLIC_KEY:await pub(await pair()),APEX_REVIEWED_REVISION:'3'.repeat(40),
     APEX_ACTIONS_WAKE_KEY:random(),APEX_PRIVATE_ISSUE_READER:random(),APEX_PRIVATE_CLOUDFLARE:random(),
     APEX_PRIVATE_DESEC:random(),APEX_PRIVATE_RECOVERY:random(),APEX_PRIVATE_ADMISSION:'disabled',
     APEX_PRIVATE_CHAT:'https://chat.googleapis.com/v1/spaces/test/messages?key=mock&token=mock',
     APEX_PRIVATE_HEARTBEAT:'https://sm.hetrixtools.net/hb/?s=mock',
-    APEX_PRIVATE_OBSERVER:{observe(){assert.fail('unexpected observation');}}});
+    APEX_PRIVATE_OBSERVER:{observe(){assert.fail('unexpected observation');},async attest(nonce){
+      const message='sam-apex-observer-profile-v1\n'+nonce+'\n'+profile.custody.access.witness;
+      return Buffer.from(await crypto.subtle.sign('Ed25519',observer.privateKey,Buffer.from(message))).toString('hex');
+    }}});
   const profile=await prepareCustody(env);
   Object.assign(f.manifest,profile);
   const signature=await f.signFirst();
@@ -759,7 +787,8 @@ async function deployableFixture(t){
     await ready;
     return instance;
   };
-  return {...f,signature,start,env};
+  const install=(e,clock,seed=input)=>f.install(e,clock,seed);
+  return {...f,signature,start,env,install};
 }
 
 test('private provisioning stores fingerprints atomically, starts locked and rejects substitutions after restart',async t=>{
@@ -836,6 +865,11 @@ test('dual-signed transfer rotates provider fingerprints without changing signin
     assert.equal(await transfer('freeze'),true);
     for(const k of stages)env['APEX_PRIVATE_'+k.toUpperCase()]=random();
     const {grants}=await prepareCustody(env);
+    f.reopen();
+    assert.equal(f.state().owner,null);
+    assert.equal(await transfer('activate',grants,{...env,APEX_PRIVATE_ADMISSION:'enabled'}),false);
+    assert.equal(await transfer('activate',grants,{...env,APEX_PRIVATE_OBSERVER:{
+      ...env.APEX_PRIVATE_OBSERVER,attest:async()=> '0'.repeat(128)}}),false);
     assert.equal(await transfer('activate',map(random)),false);
     assert.equal(await transfer('activate',grants,{...env,APEX_OBSERVER_PUBLIC_KEY:random()}),false);
     assert.equal(f.state().owner,null);
@@ -843,7 +877,59 @@ test('dual-signed transfer rotates provider fingerprints without changing signin
     f.reopen();
     assert.equal(f.state().owner,to);
     assert.deepEqual(f.kv.get('native-pins-v1'),{...grants,issues:current.issues});
+    assert.equal(f.kv.get('native-actions-policy-v1').enabled,false);
+    assert.equal((await (await f.start()).brokerRequest(await privateEnvelope(f,{op:'status'},PRIVATE_PATH,from))).accepted,false);
     assert.deepEqual(f.kv.get('globalping-budget-v1'),ledger);
     assert.equal((await (await f.start()).brokerRequest(await privateEnvelope(f,{op:'status'},PRIVATE_PATH,to))).accepted,true);
   }
 });
+
+test('native enrollment digest matches review and consumes the signed probe budget once',async t=>{
+  const f=await deployableFixture(t),{objectId,oldGrants,probeHistory}=f.manifest;
+  const report=await enrollmentReview({env:f.env,input:f.input,objectId,oldGrants,probeHistory,drained:now,clock:()=>now});
+  assert.equal(report.manifestDigest,await sha256(snapshot(f.manifest)));
+  assert.equal(f.kv.list({limit:1}).length,0);
+  assert.equal(await f.install(f.signature),true);
+  f.reopen();
+  assert.equal(await f.install(f.signature),false);
+  assert.deepEqual(Object.values(f.kv.get('globalping-budget-v1').minutes),[report.reserved]);
+  assert.equal(report.reserved,130);
+});
+for(const fault of ['missing ledger','missing checkpoint history','incomplete minute','witness v1','no witness','provider mismatch','rollover']){
+  test('native installer rejects newly signed '+fault+' before any ownership write',async t=>{
+    const f=await deployableFixture(t),{manifest,env}=f;
+    if(fault==='missing ledger')delete manifest.probeHistory;
+    if(fault==='incomplete minute')delete manifest.probeHistory.minutes[Math.floor(now/60000)-2];
+    if(fault==='no witness')delete env.APEX_WITNESS_PROFILE;
+    if(fault==='witness v1'){
+      const cfg=JSON.parse(env.APEX_WITNESS_PROFILE);delete cfg.authority;
+      env.APEX_WITNESS_PROFILE=JSON.stringify(cfg);
+    }
+    if(fault==='missing checkpoint history'){
+      delete f.input.payload.bunny.probe_minutes;
+      Object.assign(manifest,(await prepareBaseline(f.input)).manifest);
+    }
+    if(fault==='provider mismatch'){
+      f.input.payload.A.providers.desec=[];
+      Object.assign(manifest,(await prepareBaseline(f.input)).manifest);
+    }
+    Object.assign(manifest,await prepareCustody(env));
+    const stamp=fault==='rollover'?now-now%60000-1:now;
+    if(fault==='rollover'){
+      const h=manifest.probeHistory;
+      h.at=stamp;
+      const minute=Math.floor(now/60000);
+      delete h.minutes[minute];h.minutes[minute-64]=0;
+    }
+    const signature=await f.signFirst(b=>{
+      b.stamp=b.drain.evidence.at=stamp;
+      for(const k of stages)b.fences[k].evidence.at=b.settlement[k].evidence.at=stamp;
+    });
+    if(fault==='rollover'){
+      const review=await enrollmentReview({env,input:f.input,...manifest,drained:stamp,clock:()=>stamp});
+      assert.equal(review.manifestDigest,await sha256(snapshot(manifest)));
+    }
+    assert.equal(await f.install(signature),false);
+    f.reopen();assert.deepEqual(f.kv.list({limit:1}),[]);
+  });
+}

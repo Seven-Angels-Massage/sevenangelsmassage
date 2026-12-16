@@ -5,9 +5,9 @@ import {finishDispatch} from './broker_dispatch.mjs';
 import {verify,applyVerified,PRIVATE_PATH} from './writer_admission.mjs';
 import {snapshot,verifyHandoff,applyHandoff} from './operator_handoff.mjs';
 
-import {prepareBaseline} from './initial_baseline.mjs';
+import {prepareBaseline,requireNativeBaseline} from './initial_baseline.mjs';
 import {same,digest} from './native_inventory.mjs';
-import {pinnedRoles,validGrants,prepareCustody,boundObserver} from './native_custody.mjs';
+import {pinnedRoles,reviewCustody} from './native_custody.mjs';
 
 const stages=['cloudflare','desec','recovery'];
 const denied=()=>({accepted:false,status:'denied'});
@@ -121,10 +121,11 @@ export async function transferCustody(storage,envelope,env,clock=Date.now,input)
       fingerprint=await digest(profile);
       if(!same(pinnedRoles(env),profile.roles))return false;
       if(b.op==='activate'){
-        const {custody,grants}=await prepareCustody(env);
-        if(!same(profile,custody)||!validGrants(grants,custody)||
-           !stages.every(k=>b.fences[k].newGrant===grants[k]))return false;
-        await boundObserver(env,profile.roles);
+        if(JSON.parse(env.APEX_WITNESS_PROFILE).authority!==2)return false;
+        const grantsFor=field=>Object.fromEntries(stages.map(k=>[k,b.fences[k][field]]));
+        // Require a fresh signed response from the pinned observer on
+        // activation in either direction. Freeze never needs that service.
+        await reviewCustody(env,{custody:profile,grants:grantsFor('newGrant'),oldGrants:grantsFor('oldGrant')});
       }
     }catch{return false;}
   }
@@ -132,6 +133,7 @@ export async function transferCustody(storage,envelope,env,clock=Date.now,input)
   if(b.seedDigest||input!==undefined){
     try{
       seed=await prepareBaseline(input);
+      if(profile)requireNativeBaseline(seed);
       const m=seed.manifest;
       if(b.op!=='activate'||m.seedDigest!==b.seedDigest||!same(m.control,b.control)||
          !same(m.ordinaryCheckpoint,b.ordinaryCheckpoint)||

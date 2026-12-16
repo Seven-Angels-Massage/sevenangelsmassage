@@ -49,3 +49,15 @@ export async function prepareBaseline(input){
   const seedDigest=await digest({sets,payload});
   return {manifest:{baselines,ordinaryCheckpoint,control,seedDigest},sets,payload};
 }
+
+// Require the complete dual-stack checkpoint at every native ownership
+// boundary, including rollback. Never repair drift during a transfer.
+export function requireNativeBaseline(seed){
+  const {control}=seed.manifest;
+  for(const k of types){
+    const saved=seed.payload[k],managed=saved.desec_managed??[];
+    check(same(saved.providers.cloudflare,managed)&&same(saved.providers.desec,seed.sets[k]?.records??[])&&
+      (control['4'].mode==='START'?managed.length>0:managed.length===0));
+    if(control['25'].mode==='START')check(seed.payload.bunny.reported_publication[k]?.length>0);
+  }
+}

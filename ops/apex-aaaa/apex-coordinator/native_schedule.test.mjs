@@ -13,7 +13,12 @@ function context(){
     async call(c){
       commands.push(c.op);
       if(c.op==='notification-list')return {items:[{seq:1,status:'pending',kind:'routine'}]};
-      if(c.op==='notification-get')return {payload:{at:1,delta:{}}};
+      if(c.op==='notification-get'){
+        const delta={};
+        for(const type of ['A','AAAA'])delta[type]={cloudflare:{added:[],removed:[]},desec:{added:[],removed:[]}};
+        delta.A.desec.added=['104.21.65.87'];
+        return {payload:{at:1,epoch:23,delta}};
+      }
       if(c.op==='cycle-record')return {recorded:true,heartbeat:true,minute:1,claim:'y'};
       return {claim:'x',acknowledged:true};
     },
@@ -228,4 +233,23 @@ test('ordinary STOP, pending control and metadata drift never open a recovery or
     assert.equal(commands,0);
     assert.equal(managed,mode==='STOP'?1:0);
   }
+});
+
+test('recorded receipt separates provider changes from publication with no DNS rereads',async()=>{
+  const {input,commands}=context(),requests=[];
+  input.transport=async(url,opts)=>{
+    requests.push([url,opts.method]);
+    if(opts.method==='GET')return new Response();
+    const {text}=JSON.parse(opts.body);
+    assert.match(text,/1970-01-01 08:00:00 PHT/);
+    assert.match(text,/deSEC API — Verified for this change/);
+    assert.match(text,/Cloudflare — No managed address changes/);
+    assert.doesNotMatch(text,/Cloudflare API/);
+    assert.ok(text.includes('A added: 104.21.65.87'));
+    assert.ok(text.includes('Authoritative publication unconfirmed by this receipt.'));
+    return Response.json({name:'spaces/test/messages/abc'});
+  };
+  assert.equal(await deliver(input),true);
+  assert.deepEqual(requests,[[delivery.chat,'POST'],[delivery.heartbeat,'GET']]);
+  assert.deepEqual(commands,['notification-list','notification-get','notification-begin','notification-ack','cycle-record','cycle-ack']);
 });

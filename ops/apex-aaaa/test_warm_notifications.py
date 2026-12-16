@@ -170,3 +170,15 @@ class ReportingTests(TestCase):
             "kind":"https_failure","rrtype":"AAAA","records":["2001:db8::1"],"added":[],"removed":[]}}})
         self.assertIn("Historical evidence",message)
         self.assertIn("Pinned HTTPS eligibility failure",message)
+
+    def test_routine_notice_separates_recorded_api_changes_from_publication(self):
+        delta={k:{p:{"added":[],"removed":[]} for p in ("cloudflare","desec")} for k in ("A","AAAA")}
+        delta["A"]["desec"]["added"]=["104.21.65.87"]
+        payload={"at":1796083200000,"epoch":23,"delta":delta}
+        message=notice_message({"kind":"routine","payload":payload})
+        self.assertIn("PHT",message)
+        self.assertIn("deSEC API — Verified for this change",message)
+        self.assertIn("A added: 104.21.65.87",message)
+        self.assertIn("Cloudflare — No managed address changes",message)
+        self.assertNotIn("Cloudflare API",message)
+        self.assertIn("Authoritative publication unconfirmed by this receipt.",message)

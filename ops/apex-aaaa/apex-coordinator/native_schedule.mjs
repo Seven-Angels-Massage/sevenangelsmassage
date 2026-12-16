@@ -12,6 +12,35 @@ export function endpoints(delivery){
   return {chat,hb};
 }
 
+// Render only the persisted event. A successful API change cannot certify
+// public DNS, and an unchanged provider may have required no API request.
+function recordedNotice(kind,payload){
+  const stamp=new Date(payload.at+8*3600000).toISOString().slice(0,19).replace('T',' ');
+  const lines=['Managed apex DNS — recorded observation','Zone: '+domain,'Recorded: '+stamp+' PHT',
+    'Historical evidence. Current DNS availability requires a separate check.'];
+  if(kind==='routine'){
+    lines.push('Operation epoch: '+payload.epoch,'Authoritative publication unconfirmed by this receipt.');
+    for(const [key,label] of [['cloudflare','Cloudflare'],['desec','deSEC']]){
+      const changes=[];
+      for(const type of ['A','AAAA'])for(const action of ['added','removed']){
+        const ips=payload.delta[type][key][action];
+        if(ips.length)changes.push('  '+type+' '+action+': '+ips.join(', '));
+      }
+      if(changes.length)lines.push(label+' API — Verified for this change',...changes);
+      else lines.push(label+' — No managed address changes');
+    }
+  }else{
+    const e=payload.event,labels={published:'Authoritative publication verified',
+      restored:'Authoritative restoration verified',stop:'Authoritative withdrawal verified',
+      withdraw:'Automatic withdrawal verified',https_failure:'Pinned HTTPS eligibility failure',
+      https_recovery:'Pinned HTTPS eligibility recovery'};
+    check(Object.hasOwn(labels,e.kind));
+    lines.push('Bunny '+e.rrtype+': '+labels[e.kind]);
+    for(const k of ['records','added','removed'])if(e[k].length)lines.push(k+': '+e[k].join(', '));
+  }
+  return lines.join('\n');
+}
+
 export async function deliver({call,transport,delivery,guard,clock,start,cp,control,epoch}){
   const {chat,hb}=endpoints(delivery);
   const {items}=await call({op:'notification-list',after:0});
@@ -19,10 +48,7 @@ export async function deliver({call,transport,delivery,guard,clock,start,cp,cont
     if(status==='held-legacy')continue;
     check(status==='pending'&&['routine','bunny','monthly'].includes(kind));
     const {payload}=await call({op:'notification-get',seq});
-    const text=kind==='monthly'?payload.message:
-      ['SAM managed apex DNS',domain,new Date(payload.at).toISOString(),
-       kind==='routine'?'Cloudflare API and deSEC API — Verified for this change':'Bunny observation',
-       JSON.stringify(kind==='routine'?payload.delta:payload.event)].join('\n');
+    const text=kind==='monthly'?payload.message:recordedNotice(kind,payload);
     check(typeof text==='string'&&text.length>0&&text.length<=12000);
     const {claim}=await call({op:'notification-begin',seq});
     guard();

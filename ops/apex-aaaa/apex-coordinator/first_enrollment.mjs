@@ -4,7 +4,7 @@
 import {initialState,transition} from './state.mjs';
 import {verifyFirstEnrollment} from './operator_handoff.mjs';
 
-import {prepareBaseline} from './initial_baseline.mjs';
+import {prepareBaseline,requireNativeBaseline} from './initial_baseline.mjs';
 import {reviewCustody} from './native_custody.mjs';
 import {same} from './native_inventory.mjs';
 import {routineOperation,importedMinutes} from './routine_store.mjs';
@@ -19,9 +19,12 @@ export async function enrollActions(ctx,env,expected,envelope,clock=Date.now,inp
   let seed,custodyDigest;
   try{
     // Legacy fixture manifests deliberately cannot start the native Worker.
-    if(Object.hasOwn(manifest,'custody'))custodyDigest=await reviewCustody(env,manifest);
-    else if(env.APEX_PRIVATE_ADMISSION!==undefined)return false;
     seed=await prepareBaseline(input);
+    if(Object.hasOwn(manifest,'custody')){
+      if(JSON.parse(env.APEX_WITNESS_PROFILE).authority!==2||!manifest.probeHistory)return false;
+      requireNativeBaseline(seed);
+      custodyDigest=await reviewCustody(env,manifest);
+    }else if(env.APEX_PRIVATE_ADMISSION!==undefined)return false;
     if(!Object.entries(seed.manifest).every(([k,v])=>same(manifest[k],v)))return false;
   }catch{return false;}
   const {storage}=ctx,{kv,sql}=storage;
@@ -32,9 +35,11 @@ export async function enrollActions(ctx,env,expected,envelope,clock=Date.now,inp
     if(sql.exec("SELECT name FROM sqlite_schema WHERE name <> '_cf_KV' LIMIT 1").toArray().length)return false;
     const {control,ordinaryCheckpoint,grants}=manifest;
     const audited=Object.hasOwn(manifest,'probeHistory');
-    const minutes=audited?importedMinutes(manifest.probeHistory,seed.payload.bunny.probe_minutes??{},
+    const minutes=audited?importedMinutes(manifest.probeHistory,seed.payload.bunny.probe_minutes??(custodyDigest?null:{}),
       proof.drained,now):null;
     if(audited&&!minutes)return false;
+    if(custodyDigest&&(now-proof.drained>30000||
+        Math.floor(now/60000)!==Math.floor(manifest.probeHistory.at/60000)))return false;
     let state;
     try{
       state=transition(initialState(),'operator',{op:'activate',epoch:0,owner:'actions',
