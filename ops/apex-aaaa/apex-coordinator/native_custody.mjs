@@ -5,6 +5,7 @@ import {sha256,accountContext,operatorPolicy} from './operator_handoff.mjs';
 import {endpoints} from './native_schedule.mjs';
 import {witnessProfile} from './private_witness.mjs';
 import {observerChannel} from './observer_channel.mjs';
+import {recoveryGrant,recoveryBinding} from './recovery_binding.mjs';
 export {operatorPolicy};
 const stages=['cloudflare','desec','recovery'];
 const valid=s=>typeof s==='string'&&/^[a-f0-9]{64}$/.test(s)&&!/^0+$/.test(s);
@@ -38,12 +39,15 @@ export async function prepareCustody(env){
   const {chat,hb}=endpoints({chat:env.APEX_PRIVATE_CHAT,heartbeat:env.APEX_PRIVATE_HEARTBEAT});
   const secrets={actions:env.APEX_ADMISSION_ACTIONS_KEY,northflank:env.APEX_ADMISSION_NORTHFLANK_KEY,
     wake:env.APEX_ACTIONS_WAKE_KEY,issues:env.APEX_PRIVATE_ISSUE_READER,
-    cloudflare:env.APEX_PRIVATE_CLOUDFLARE,desec:env.APEX_PRIVATE_DESEC,recovery:env.APEX_PRIVATE_RECOVERY};
+    cloudflare:env.APEX_PRIVATE_CLOUDFLARE,desec:env.APEX_PRIVATE_DESEC};
   const raw=Object.values(secrets);
   check(Object.values(roles).every(valid)&&['actions','northflank','wake'].every(k=>valid(secrets[k]))&&
     raw.every(v=>typeof v==='string'&&v.length>=16&&!/\s/.test(v)&&!Object.values(roles).includes(v))&&
     new Set(raw).size===raw.length&&!raw.includes(env.APEX_REQUEST_SIGNING_PKCS8));
-  const grants={},access={chat:await sha256(chat.href),heartbeat:await sha256(hb)};
+  recoveryBinding(env);
+  const pin=env.APEX_RECOVERY_KEY_PIN;
+  check(!raw.includes(pin)&&!Object.values(roles).includes(pin));
+  const grants={recovery:await recoveryGrant(pin)},access={chat:await sha256(chat.href),heartbeat:await sha256(hb)};
   for(const [k,value] of Object.entries(secrets))(stages.includes(k)?grants:access)[k]=await sha256(value);
   // Public pins only. Never install either new private key on the broker.
   check(['SAM_WITNESS_PKCS8','SAM_OBSERVER_PKCS8','SAM_WIF_PKCS8'].every(k=>env[k]===undefined));
@@ -74,6 +78,7 @@ export async function reviewCustody(env,manifest){
   const {grants,custody}=await prepareCustody(env);
   check(same(custody,manifest.custody)&&same(grants,manifest.grants)&&
     validGrants(manifest.oldGrants,custody)&&env.APEX_PRIVATE_ADMISSION==='disabled');
+  check(await recoveryBinding(env).identify()===grants.recovery);
   await boundObserver(env,custody.roles);
   if(custody.access.witness){
     const nonce=Array.from(crypto.getRandomValues(new Uint8Array(32)),x=>x.toString(16).padStart(2,'0')).join('');

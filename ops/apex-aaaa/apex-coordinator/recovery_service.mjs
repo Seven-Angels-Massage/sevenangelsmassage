@@ -1,0 +1,107 @@
+// Private recovery service only. No HTTP listener, token-returning RPC,
+// general signing method or caller-selected URLs. Never bind to a controller.
+import {app,installation,repository,owner,name,path,recoveryGrant} from './recovery_binding.mjs';
+import {check,exact,same,encode,recovery,blobSha} from './native_inventory.mjs';
+const bytes=new TextEncoder();
+const toHex=b=>Array.from(new Uint8Array(b),v=>v.toString(16).padStart(2,'0')).join('');
+const b64=b=>btoa(String.fromCharCode(...new Uint8Array(b))).replaceAll('+','-').replaceAll('/','_').replace(/=+$/,'');
+const part=x=>b64(bytes.encode(JSON.stringify(x)));
+const algorithm='RSASSA-PKCS1-v1_5';
+const permissions={contents:'write',metadata:'read'};
+const base='/app/installations/'+installation;
+const file='/repos/'+name+'/contents/'+path;
+const validRepo=r=>r?.id===repository&&r.full_name===name&&r.owner?.id===owner&&
+  r.private===false&&r.archived===false&&r.disabled===false&&r.fork===false&&r.default_branch==='main';
+const single=rows=>Array.isArray(rows)&&rows.length===1&&validRepo(rows[0]);
+const held=()=>{throw Error('recovery service held');};
+
+export async function recoveryService({key,publicKey,clock=Date.now,send=fetch,allowWrite=false}){
+  check(key?.type==='private'&&!key.extractable&&key.algorithm.name===algorithm&&
+    key.algorithm.hash.name==='SHA-256'&&key.algorithm.modulusLength>=2048&&same(key.usages,['sign'])&&
+    publicKey?.type==='public'&&publicKey.algorithm.name===algorithm);
+  const pin=toHex(await crypto.subtle.digest('SHA-256',await crypto.subtle.exportKey('spki',publicKey)));
+  const id=await recoveryGrant(pin),challenge=bytes.encode('sam-recovery-key-check-v1\n'+crypto.randomUUID());
+  check(await crypto.subtle.verify(algorithm,publicKey,await crypto.subtle.sign(algorithm,key,challenge),challenge));
+  let lease,last=0,closed=false,busy=false;
+  function now(){
+    const n=clock();
+    check(Number.isSafeInteger(n)&&n>0&&n>=last);
+    return last=n;
+  }
+  async function request(route,auth,method='GET',data,status=200){
+    const response=await send('https://api.github.com'+route,{method,redirect:'manual',
+      signal:AbortSignal.timeout(8000),headers:{Authorization:'Bearer '+auth,
+        Accept:'application/vnd.github+json','User-Agent':'SAM-Apex-Recovery-Writer',
+        'Cache-Control':'no-store',...(data?{'Content-Type':'application/json'}:{})},
+      body:data?JSON.stringify(data):undefined});
+    check(!response.redirected&&response.status===status);
+    if(status===204)return;
+    check(!response.headers.get('link'));
+    return response.json();
+  }
+  async function retire(){
+    if(lease&&now()<lease.expires)await request('/installation/token',lease.token,'DELETE',undefined,204);
+    lease=undefined;
+  }
+  async function authorize(){
+    if(lease&&now()+300000<lease.expires)return lease.token;
+    await retire();
+    const start=Math.floor(now()/1000);
+    const payload=part({alg:'RS256',typ:'JWT'})+'.'+part({iat:start-60,exp:start+300,iss:String(app)});
+    const jwt=payload+'.'+b64(await crypto.subtle.sign(algorithm,key,bytes.encode(payload)));
+    const info=await request(base,jwt);
+    check(info.app_id===app&&info.id===installation&&info.account?.id===owner&&
+      info.target_type==='Organization'&&info.suspended_at===null&&
+      info.repository_selection==='selected'&&same(info.permissions,permissions));
+    const result=await request(base+'/access_tokens',jwt,'POST',{repository_ids:[repository],permissions},201);
+    check(typeof result.token==='string'&&result.token.length>=20&&result.token.length<=4096&&!/\s/.test(result.token));
+    const expires=Date.parse(result.expires_at);
+    // Hold even a malformed grant for best-effort revocation on failure.
+    lease={token:result.token,expires:now()+3600000};
+    check(typeof result.expires_at==='string'&&expires>now()+300000&&expires<=now()+3660000&&
+      same(result.permissions,permissions)&&single(result.repositories));
+    const page=await request('/installation/repositories?per_page=2',lease.token);
+    check(page.total_count===1&&single(page.repositories)&&now()+300000<expires);
+    lease.expires=expires;
+    return lease.token;
+  }
+  async function use(grant,operation){
+    check(grant===id&&!closed&&!busy);
+    busy=true;
+    try{return await operation();}
+    catch{
+      closed=true;
+      try{await retire();}catch{}
+      held();
+    }finally{busy=false;}
+  }
+  const rpc=Object.freeze({
+    identify:async()=>{check(!closed);return id;},
+    read:grant=>use(grant,async()=>{
+      const r=await request(file+'?ref=main',await authorize());
+      check(r.type==='file'&&r.path===path&&r.encoding==='base64'&&!r.submodule_git_url&&
+        typeof r.content==='string'&&r.content.length<=140000);
+      const content=r.content.replace(/[\r\n]/g,'');
+      const data=atob(content);
+      check(data.length<=98304&&encode(recovery(JSON.parse(data)))===data&&await blobSha(bytes.encode(data))===r.sha);
+      return {type:'file',path,encoding:'base64',content,sha:r.sha};
+    }),
+    replace:(grant,input)=>use(grant,async()=>{
+      check(allowWrite===true&&exact(input,['sha','content']));
+      const {sha,content}=input;
+      check(typeof sha==='string'&&/^[a-f0-9]{40}$/.test(sha)&&typeof content==='string'&&content.length<=131072);
+      const data=atob(content);
+      check(btoa(data)===content&&encode(recovery(JSON.parse(data)))===data);
+      const expected=await blobSha(bytes.encode(data));
+      check(expected!==sha);
+      const r=await request(file,await authorize(),'PUT',{message:'Update ordinary apex inventory',branch:'main',sha,content});
+      check(r.content?.path===path&&r.content.sha===expected);
+      return {content:{path,sha:expected}};
+    })
+  });
+  // Keep shutdown out of the broker binding. This covers only this instance.
+  return {rpc,async close(){
+    check(!busy);closed=true;
+    try{await retire();}catch{held();}
+  }};
+}

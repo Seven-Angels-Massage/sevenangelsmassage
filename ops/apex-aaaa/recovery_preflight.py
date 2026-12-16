@@ -9,6 +9,8 @@ from hashlib import sha256
 import ordinary_state
 
 REPO = "Seven-Angels-Massage/sam-apex-recovery"
+APP = 6257558
+INSTALLATION = 193850427
 OWNER = 235253333
 REPOSITORY = 1499844047
 REF = "refs/heads/main"
@@ -91,7 +93,8 @@ def review_selection(app_id, installation_id, installation, selected, effective,
         _require(all(type(i) is int and i > 0 for i in (
             app_id, installation_id, installation["app_id"], installation["id"],
             installation["account"]["id"])))
-        _require(installation["app_id"] == app_id and installation["id"] == installation_id and
+        _require(installation["app_id"] == app_id == APP and
+                 installation["id"] == installation_id == INSTALLATION and
                  installation["account"]["id"] == OWNER and installation["suspended_at"] is None and
                  installation["repository_selection"] == "selected" and
                  installation["permissions"] == permissions == PERMISSIONS)

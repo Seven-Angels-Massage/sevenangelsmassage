@@ -775,6 +775,7 @@ test('interrupted optimized enrollment rolls back at every transaction write',as
   }
 });
 
+import {recoveryGrant} from './recovery_binding.mjs';
 import {prepareCustody,boundObserver} from './native_custody.mjs';
 import {nativeCoordinatorClass} from './native_providers.mjs';
 
@@ -815,7 +816,8 @@ async function deployableFixture(t,accountFlow=false){
     APEX_AUDIT_PUBLIC_KEY:await pub(await pair()),APEX_REVIEWED_REVISION:'3'.repeat(40),
     APEX_OPERATOR_OBJECT_ID:f.manifest.objectId,APEX_OPERATOR_ACCESS_BINDING:random(),APEX_OPERATOR_EVIDENCE_BINDING:random(),
     APEX_ACTIONS_WAKE_KEY:random(),APEX_PRIVATE_ISSUE_READER:random(),APEX_PRIVATE_CLOUDFLARE:random(),
-    APEX_PRIVATE_DESEC:random(),APEX_PRIVATE_RECOVERY:random(),APEX_PRIVATE_ADMISSION:'disabled',
+    APEX_PRIVATE_DESEC:random(),APEX_RECOVERY_KEY_PIN:random(),
+    APEX_RECOVERY_SERVICE:{identify:()=>recoveryGrant(env.APEX_RECOVERY_KEY_PIN),read(){assert.fail();},replace(){assert.fail();}},APEX_PRIVATE_ADMISSION:'disabled',
     APEX_PRIVATE_CHAT:'https://chat.googleapis.com/v1/spaces/test/messages?key=mock&token=mock',
     APEX_PRIVATE_HEARTBEAT:'https://sm.hetrixtools.net/hb/?s=mock',
     APEX_PRIVATE_OBSERVER:{observe(){assert.fail('unexpected observation');},async attest(nonce){
@@ -847,6 +849,7 @@ test('private provisioning stores fingerprints atomically, starts locked and rej
   for(const [name,value] of Object.entries({
     APEX_PRIVATE_ISSUE_READER:random(),APEX_ACTIONS_WAKE_KEY:env.APEX_ADMISSION_ACTIONS_KEY,
     APEX_PRIVATE_RECOVERY:env.APEX_PRIVATE_DESEC,APEX_REQUEST_PUBLIC_KEY:random(),
+    APEX_RECOVERY_KEY_PIN:random(),APEX_RECOVERY_SERVICE:{...env.APEX_RECOVERY_SERVICE,identify:random},
     APEX_PRIVATE_ADMISSION:'enabled',APEX_PRIVATE_OBSERVER:null,APEX_REQUEST_SIGNING_PKCS8:'bad',
     APEX_OBSERVER_PUBLIC_KEY:env.APEX_AUDIT_PUBLIC_KEY,APEX_REVIEWED_REVISION:'2'.repeat(40)})){
     const original=env[name];env[name]=value;
@@ -865,7 +868,7 @@ test('private provisioning stores fingerprints atomically, starts locked and rej
   assert.equal(f.kv.get('native-actions-policy-v1').enabled,false);
   const serialized=JSON.stringify(f.kv.list({limit:100}));
   for(const key of ['APEX_REQUEST_SIGNING_PKCS8','APEX_PRIVATE_DESEC','APEX_PRIVATE_CLOUDFLARE',
-    'APEX_PRIVATE_RECOVERY','APEX_PRIVATE_CHAT','APEX_PRIVATE_HEARTBEAT','APEX_PRIVATE_ISSUE_READER',
+    'APEX_RECOVERY_KEY_PIN','APEX_PRIVATE_CHAT','APEX_PRIVATE_HEARTBEAT','APEX_PRIVATE_ISSUE_READER',
     'APEX_ACTIONS_WAKE_KEY','APEX_ADMISSION_ACTIONS_KEY','APEX_ADMISSION_NORTHFLANK_KEY'])
     assert.ok(!serialized.includes(env[key]),key);
   const started=await f.start({APEX_PRIVATE_OBSERVER:undefined});
@@ -976,13 +979,15 @@ for(const accountFlow of [false,true])test('dual-signed transfer rotates provide
     };
     if(accountFlow)await interruptWrites(f,6,()=>transfer('freeze'));
     else assert.equal(await transfer('freeze'),true);
-    for(const k of stages)env['APEX_PRIVATE_'+k.toUpperCase()]=random();
+    for(const k of ['cloudflare','desec'])env['APEX_PRIVATE_'+k.toUpperCase()]=random();
+    env.APEX_RECOVERY_KEY_PIN=random();
     const {grants}=await prepareCustody(env);
     f.reopen();
     assert.equal(f.state().owner,null);
     assert.equal(await transfer('activate',grants,{...env,APEX_PRIVATE_ADMISSION:'enabled'}),false);
     assert.equal(await transfer('activate',grants,{...env,APEX_PRIVATE_OBSERVER:{
       ...env.APEX_PRIVATE_OBSERVER,attest:async()=> '0'.repeat(128)}}),false);
+    assert.equal(await transfer('activate',grants,{...env,APEX_RECOVERY_SERVICE:{...env.APEX_RECOVERY_SERVICE,identify:random}}),false);
     assert.equal(await transfer('activate',map(random)),false);
     assert.equal(await transfer('activate',grants,{...env,APEX_OBSERVER_PUBLIC_KEY:random()}),false);
     assert.equal(f.state().owner,null);

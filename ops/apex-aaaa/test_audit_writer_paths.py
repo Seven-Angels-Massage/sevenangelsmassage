@@ -14,7 +14,7 @@ class Paths(TestCase):
         self.assertEqual(audit('permissions: read-all\njobs: {read: {env: {DESEC_APEX_A_TOKEN: "${{ secrets.DESEC_APEX_OBSERVER_TOKEN }}"}}}'), {})
 
     def test_private_grants_signers_and_controller_keys(self):
-        for name in ('APEX_PRIVATE_RECOVERY', 'APEX_PRIVATE_DESEC', 'APEX_PRIVATE_CLOUDFLARE',
+        for name in ('SAM_RECOVERY_PKCS8', 'APEX_PRIVATE_RECOVERY', 'APEX_PRIVATE_DESEC', 'APEX_PRIVATE_CLOUDFLARE',
                      'APEX_PRIVATE_ISSUE_READER', 'APEX_REQUEST_SIGNING_PKCS8',
                      'APEX_ADMISSION_NORTHFLANK_KEY', 'APEX_OPERATOR_APPROVAL_KEY'):
             src = 'permissions: read-all\njobs: {job: {env: {ALIAS: "${{ secrets.' + name + ' }}"}}}'

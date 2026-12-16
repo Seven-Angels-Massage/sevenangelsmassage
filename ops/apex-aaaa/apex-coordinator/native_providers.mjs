@@ -1,10 +1,10 @@
 import {observerCapabilities} from './observer_runtime.mjs';
+import {recoveryBinding,path} from './recovery_binding.mjs';
 import {prepareCustody,boundObserver} from './native_custody.mjs';
 import {refresh} from './signed_observer.mjs';
 import {scheduledReceiver,settledMirror} from './native_schedule.mjs';
 import {switchReceiver} from './native_actions.mjs';
-// In-process Cloudflare Worker adapters. No executor URL, RPC to another
-// service, controller-owned write token or automatic retry.
+// Recovery is a fixed private binding. No caller-selected URLs or automatic retry.
 import {sha256} from './operator_handoff.mjs';
 import {createPrivateBroker} from './private_broker.mjs';
 import {check,same,encode,digest,inventory,ordinary,view,rrsets,pair,recovery,blobSha,timestamp,types,domain} from './native_inventory.mjs';
@@ -13,8 +13,7 @@ const issueRepo='https://api.github.com/repos/Seven-Angels-Massage/sevenangelsma
 const cf='https://api.cloudflare.com/client/v4/zones/71c82fe983658e4aea213fc38acfe425/dns_records';
 const ds='https://desec.io/api/v1/domains/'+domain+'/rrsets/';
 // Recovery and issue permissions never share a repository or a token.
-const path='ordinary-apex-state.json',branch='main';
-const file='https://api.github.com/repos/Seven-Angels-Massage/sam-apex-recovery/contents/'+path;
+
 const ids={'4':6669544465,'25':6850530419,'32':6871017840};
 const sinks=['cloudflare','desec','recovery'];
 
@@ -39,14 +38,16 @@ export async function desecRequest(storage,clock,send){
   return r;
 }
 
-export async function nativeBroker(storage,{admission,credentials,grants,evidence:local,observer,wakeKey,delivery,clock=Date.now,transport=fetch}){
+export async function nativeBroker(storage,{admission,credentials,grants,recoveryService,evidence:local,observer,wakeKey,delivery,clock=Date.now,transport=fetch}){
   // Grant fingerprints must be independently pinned and scope-audited at
   // enrollment. A credential hash alone cannot attest external permissions.
   const tokens={...credentials},pins={...grants};
-  const keys=[...sinks,'issues'].map(k=>tokens[k]);
+  const direct=['cloudflare','desec','issues'];
+  check(tokens.recovery===undefined&&typeof pins.recovery==='string'&&/^[a-f0-9]{64}$/.test(pins.recovery));
+  const keys=direct.map(k=>tokens[k]);
   check(keys.every(v=>typeof v==='string'&&v.length>=16&&!/\s/.test(v)&&
-    !Object.values(admission).includes(v))&&new Set(keys).size===4);
-  for(const stage of [...sinks,'issues'])check(await sha256(tokens[stage])===pins[stage]);
+    !Object.values(admission).includes(v))&&new Set(keys).size===3);
+  for(const stage of direct)check(await sha256(tokens[stage])===pins[stage]);
   const read=()=>storage.kv.get('apex-v1');
   // Private enrollment only. Never collect for ordinary work or STOP.
   const evidence=async input=>{
@@ -91,7 +92,7 @@ export async function nativeBroker(storage,{admission,credentials,grants,evidenc
   const scope=observerCapabilities(storage,sourceRows,cloud,clock);
   async function mirror(){return rrsets(await api('desec',ds+'?subname='));}
   async function saved(){
-    const r=await api('recovery',file+'?ref='+encodeURIComponent(branch));
+    const r=await recoveryService.read(pins.recovery);
     check(r.type==='file'&&r.path===path&&!r.submodule_git_url&&r.encoding==='base64'&&
       typeof r.content==='string'&&r.content.length<=131072);
     const bytes=Uint8Array.from(atob(r.content),c=>c.charCodeAt(0));
@@ -215,7 +216,7 @@ export async function nativeBroker(storage,{admission,credentials,grants,evidenc
             const data=encode(recovery(target)),content=btoa(data),sha=prior[1];
             const expected=await blobSha(new TextEncoder().encode(data));
             send=async()=>{
-              const r=await api(stage,file,'PUT',{message:'Update ordinary apex inventory',branch,content,sha});
+              const r=await recoveryService.replace(pins.recovery,{content,sha});
               check(r.content?.path===path&&r.content.sha===expected);return r;
             };
           }
@@ -279,7 +280,7 @@ export function nativeCoordinatorClass(DurableObject,localEvidence){
         this.#broker=await nativeBroker(ctx.storage,{admission,observer,grants:pins,wakeKey:env.APEX_ACTIONS_WAKE_KEY,
           delivery:{chat:env.APEX_PRIVATE_CHAT,heartbeat:env.APEX_PRIVATE_HEARTBEAT},
           credentials:{cloudflare:env.APEX_PRIVATE_CLOUDFLARE,desec:env.APEX_PRIVATE_DESEC,
-            recovery:env.APEX_PRIVATE_RECOVERY,issues:env.APEX_PRIVATE_ISSUE_READER},
+            issues:env.APEX_PRIVATE_ISSUE_READER},recoveryService:recoveryBinding(env),
           evidence:input=>localEvidence(ctx.storage,input)});
       });
     }

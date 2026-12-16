@@ -109,7 +109,16 @@ export async function exercise(storage,v,actor,fault='',latency=0,installer){
   }
   let offset=0,scheduledProof;
   const clock=()=>Date.now()+offset;
-  const options={admission,credentials:tokens,grants,transport,clock,
+  const {recovery:fixtureToken,...credentials}=tokens;
+  async function file(grant,data){
+    ok(grant===grants.recovery,'grant mismatch');
+    const response=await transport('https://api.github.com/repos/Seven-Angels-Massage/sam-apex-recovery/contents/ordinary-apex-state.json'+(data?'':'?ref=main'),
+      {method:data?'PUT':'GET',redirect:'manual',headers:{Authorization:'Bearer '+fixtureToken},
+       body:data?JSON.stringify({...data,branch:'main'}):undefined});
+    ok(response.status===200,'file unavailable');
+    return response.json();
+  }
+  const options={admission,credentials,grants,transport,clock,recoveryService:{read:file,replace:file},
     evidence:async input=>{
       if(scheduledProof&&input.kind==='routine'&&state().last?.kind==='ordinary-normal'){
         await recordObservation(storage,input,scheduledProof,clock);

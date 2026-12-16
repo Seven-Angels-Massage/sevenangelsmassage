@@ -681,3 +681,52 @@ cache or ephemeral filesystem as the authoritative record.
 Run python -m unittest test_independent_observer test_emergency_git
 test_emergency_audit test_baseline_preflight as one command from
 ops/apex-aaaa. All Git test remotes are disposable local bare repositories.
+
+### Isolated operational identities on the draft
+
+Provisioning and a live test each require separate authorization. Keep
+admission disabled and the recovery update lock intact during qualification.
+
+- Keep the approval and verification services in separate deployments with
+  separate private stores and independent access to evidence. The installer
+  in account_custody.mjs creates one non-extractable Ed25519 key per empty
+  role store. Record only its public pin outside the store. Never expose
+  installRole or a generic sign operation. Verify a cold reopen on the
+  actual host with the reviewed pin before accepting either signer. If the
+  storage backend cannot persist the handle securely, stop. No replacement
+  key on restart or fallback to an exported key. Keep administrators and
+  code deployment permissions in the custody review.
+- Use ownerSession for the Access review and verificationSession only on
+  the independent evidence service. The second service obtains its own
+  observations. No signer, private app key, grant installer or token issuer
+  belongs in GitHub Actions, Northflank, the Google witness or the broker.
+- SAM Apex Recovery Writer uses app 6257558 and installation 193850427.
+  Verify the full installation selection independently of any narrowed token
+  at every turnover. It must still include only repository 1499844047.
+  Stop on any change to the approved permissions, key, rules or selection.
+  Qualify the GitHub-issued RSA key inside a separate private service.
+  Use a non-extractable signing handle and pin the SHA-256 of its public
+  SPKI DER as APEX_RECOVERY_KEY_PIN. Do not copy private key material or
+  lease data to the broker. Restrict APEX_RECOVERY_SERVICE to the broker's
+  private binding and expose only identify, read and replace from the RPC
+  object in recovery_service.mjs. Identity readback checks consistency
+  within the trusted binding. It cannot establish real GitHub access.
+- The broker rejects the old static recovery token and pins the derived
+  app grant. The service requests a token restricted to this repository and
+  permissions. It checks the effective list, caches only in memory and
+  renews on demand in the final five minutes. No idle polling. Require a
+  singleton owner for the lease. Unknown responses hold the service. A
+  failed write must go through journal reconciliation, never repeat the PUT.
+  File replacement requires both service-side allowWrite and a separately
+  approved GitHub exception. The service defaults to read only.
+- For rollback, stop admissions, drain operations, disable the old issuer
+  and close its known lease. Independently verify old app key revocation
+  and denial or expiry of every outstanding lease, including any lost on
+  restart. A successful close is insufficient evidence. Freeze and compare
+  the inventory and both provider sets. Reconcile any drift before switching.
+  A new owner requires a distinct key pin and fresh grants. Do not remove
+  the update lock or grant history and tag bypasses to recover from a hold.
+
+The automated tests use temporary keys, cloned storage and simulated GitHub
+responses. A live witness, hosted key persistence, real installation scope,
+actual denial of retired grants and live rollback need independent proof.

@@ -14,7 +14,7 @@ export async function isolatedObserver({env,storage,read,clock=Date.now,send=fet
   const config=JSON.parse(env.APEX_WITNESS_PROFILE);
   check(env.APEX_OBSERVER_PUBLIC_KEY===config.observer&&
     ['APEX_REQUEST_SIGNING_PKCS8','SAM_WITNESS_PKCS8','APEX_PRIVATE_CLOUDFLARE','APEX_PRIVATE_DESEC',
-     'APEX_PRIVATE_RECOVERY','APEX_ADMISSION_ACTIONS_KEY','APEX_ADMISSION_NORTHFLANK_KEY',
+     'APEX_PRIVATE_RECOVERY','APEX_RECOVERY_SERVICE','SAM_RECOVERY_PKCS8','APEX_ADMISSION_ACTIONS_KEY','APEX_ADMISSION_NORTHFLANK_KEY',
      'APEX_ACTIONS_WAKE_KEY','APEX_PRIVATE_CHAT','APEX_PRIVATE_HEARTBEAT'].every(n=>env[n]===undefined));
   const pins={observer:config.observer,broker:env.APEX_REQUEST_PUBLIC_KEY,audit:env.APEX_AUDIT_PUBLIC_KEY};
   check(!Object.values(pins).includes(config.witness));

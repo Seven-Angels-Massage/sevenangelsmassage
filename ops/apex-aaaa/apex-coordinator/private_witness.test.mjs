@@ -4,6 +4,7 @@ import {createServer} from 'node:http';
 import {generateKeyPairSync,randomBytes,verify,sign} from 'node:crypto';
 import {handler,signedWitness,publicV4,provision} from '../cloud-run-witness/probe.cjs';
 import {isolatedObserver} from './observer_binding.mjs';
+import {recoveryGrant} from './recovery_binding.mjs';
 import {prepareCustody,reviewCustody,boundObserver} from './native_custody.mjs';
 import {refresh} from './signed_observer.mjs';
 import {domain,protectedA} from './native_inventory.mjs';
@@ -141,7 +142,8 @@ async function scenario(t,fault='',owner='actions'){
     APEX_REQUEST_SIGNING_PKCS8:der(broker),APEX_PRIVATE_OBSERVER:binding,APEX_REVIEWED_REVISION:'1'.repeat(40),
     APEX_OPERATOR_ACCESS_BINDING:random(),APEX_OPERATOR_EVIDENCE_BINDING:random(),
     APEX_ADMISSION_ACTIONS_KEY:random(),APEX_ADMISSION_NORTHFLANK_KEY:random(),APEX_ACTIONS_WAKE_KEY:random(),
-    APEX_PRIVATE_ISSUE_READER:random(),APEX_PRIVATE_CLOUDFLARE:random(),APEX_PRIVATE_RECOVERY:random(),APEX_PRIVATE_DESEC:random(),
+    APEX_PRIVATE_ISSUE_READER:random(),APEX_PRIVATE_CLOUDFLARE:random(),APEX_RECOVERY_KEY_PIN:random(),
+    APEX_RECOVERY_SERVICE:{identify:()=>recoveryGrant(env.APEX_RECOVERY_KEY_PIN),read(){assert.fail();},replace(){assert.fail();}},APEX_PRIVATE_DESEC:random(),
     APEX_PRIVATE_CHAT:'https://chat.googleapis.com/v1/spaces/mock/messages?key=mock&token=mock',
     APEX_PRIVATE_HEARTBEAT:'https://sm.hetrixtools.net/hb/?s=mock'};
   if(fault==='broker-key')env.SAM_WIF_PKCS8=der(identity);
