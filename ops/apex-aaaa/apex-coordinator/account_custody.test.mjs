@@ -6,6 +6,9 @@ import {accessBinding,evidenceBinding} from './account_approval.mjs';
 import {pairApprovals} from './account_pair.mjs';
 import {signedBytes,accountContext,sha256} from './operator_handoff.mjs';
 
+import {installWrapped,openWrapped,wrappedOwnerSession,wrappedVerificationSession} from './wrapped_custody.mjs';
+const wrappingKey=()=>crypto.subtle.generateKey({name:'AES-GCM',length:256},false,['wrapKey','unwrapKey']);
+
 function store(map=new Map(),alarm=null){
   return {map,get:async k=>structuredClone(map.get(k)),transaction:async fn=>{
     const staged=structuredClone(map);
@@ -13,15 +16,17 @@ function store(map=new Map(),alarm=null){
     for(const [k,v] of staged)map.set(k,v);
   }};
 }
-async function setup(){
+async function setup(sealed=false){
   const f=await simulatedAccounts();
   const {cfg,verifier}=f;
   const a=store(),b=store();
-  verifier.approvalPin=cfg.pin=await installRole(a,'approval',cfg.objectId);
-  verifier.pin=await installRole(b,'verification',cfg.objectId);
+  const create=sealed?installWrapped:installRole;
+  const one=await wrappingKey(),two=await wrappingKey();
+  verifier.approvalPin=cfg.pin=await create(a,'approval',cfg.objectId,one);
+  verifier.pin=await create(b,'verification',cfg.objectId,two);
   cfg.bindings.APEX_OPERATOR_ACCESS_BINDING=await accessBinding(cfg);
   cfg.bindings.APEX_OPERATOR_EVIDENCE_BINDING=await evidenceBinding(verifier);
-  return {...f,a,b};
+  return {...f,a,b,one,two};
 }
 test('no overwrite, pending alarm, unexpected data, missing key or swapped role',async()=>{
   const {a,b,cfg,verifier}=await setup();
@@ -37,15 +42,16 @@ test('no overwrite, pending alarm, unexpected data, missing key or swapped role'
   row.handle=[...b.map.values()][0].handle;
   await assert.rejects(ownerSession(a,cfg,{review:async()=>{},observe:async()=>{}}));
 });
-test('reopened independent role stores require Access and fresh matching evidence',async()=>{
-  const {a,b,cfg,verifier,ctx,observe}=await setup();
+for(const sealed of [false,true])test('reopened independent role stores require Access and fresh matching evidence, wrapped='+sealed,async()=>{
+  const {a,b,cfg,verifier,ctx,observe,one,two}=await setup(sealed);
+  const owner=sealed?wrappedOwnerSession:ownerSession,verifierHost=sealed?wrappedVerificationSession:verificationSession;
   const body=JSON.stringify({version:1,scope:'apex-a-aaaa-only',op:'enroll-actions',from:'actions',to:'actions',
     stamp:Date.now(),nonce:random().slice(0,32),manifestDigest:random()});
-  const proof=accepted=>verificationSession(store(structuredClone(b.map)),verifier,
-    {review:async()=>({body,source:verifier.source,accepted})});
+  const proof=accepted=>verifierHost(store(structuredClone(b.map)),verifier,
+    {kek:two,review:async()=>({body,source:verifier.source,accepted})});
   let result;
   const pair=await pairApprovals(body,async envelope=>{result=envelope;return true;});
-  const flow=await ownerSession(store(structuredClone(a.map)),cfg,{observe,review:async()=>body,
+  const flow=await owner(store(structuredClone(a.map)),cfg,{kek:one,observe,review:async()=>body,
     deliver:async owner=>{
       await assert.rejects((await proof(false))(owner));
       const verify=await proof(true),other=await verify(owner);
@@ -65,5 +71,25 @@ test('reopened independent role stores require Access and fresh matching evidenc
     const key=await crypto.subtle.importKey('raw',Buffer.from(pin,'hex'),'Ed25519',false,['verify']);
     const data=signedBytes(role,await sha256(body),accountContext(cfg.bindings));
     assert.ok(await crypto.subtle.verify('Ed25519',key,Buffer.from(result[role],'hex'),Buffer.from(data)));
+  }
+});
+
+test('wrapped key storage rejects wrong identity, changed ciphertext and key replacement',async()=>{
+  const {a,cfg,one,two}=await setup(true);
+  const read=(store,key)=>openWrapped(store,'approval',cfg.objectId,cfg.pin,key);
+  const key=await read(a,one);
+  assert.equal(key.extractable,false);
+  await assert.rejects(crypto.subtle.exportKey('pkcs8',key));
+  await assert.rejects(read(a,two));
+  await assert.rejects(installWrapped(a,'approval',cfg.objectId,one));
+  await assert.rejects(openWrapped(a,'verification',cfg.objectId,cfg.pin,one));
+  await assert.rejects(openWrapped(a,'approval',random(),cfg.pin,one));
+  await assert.rejects(openWrapped(a,'approval',cfg.objectId,random(),one));
+  for(const field of ['data','iv']){
+    const copy=store(structuredClone(a.map)),row=[...copy.map.values()][0];
+    assert.equal(Object.hasOwn(row,'handle'),false);
+    if(field==='data')new Uint8Array(row.data)[1]^=1;
+    else row.iv[1]^=1;
+    await assert.rejects(read(copy,one));
   }
 });

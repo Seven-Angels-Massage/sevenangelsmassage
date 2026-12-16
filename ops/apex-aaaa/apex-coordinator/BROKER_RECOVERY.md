@@ -690,7 +690,9 @@ admission disabled and the recovery update lock intact during qualification.
 - Keep the approval and verification services in separate deployments with
   separate private stores and independent access to evidence. The installer
   in account_custody.mjs creates one non-extractable Ed25519 key per empty
-  role store. Record only its public pin outside the store. Never expose
+  role store. This direct-storage path is incompatible with Cloudflare
+  Durable Objects. Use it only where CryptoKey storage was independently
+  verified. Record only its public pin outside the store. Never expose
   installRole or a generic sign operation. Verify a cold reopen on the
   actual host with the reviewed pin before accepting either signer. If the
   storage backend cannot persist the handle securely, stop. No replacement
@@ -730,3 +732,27 @@ admission disabled and the recovery update lock intact during qualification.
 The automated tests use temporary keys, cloned storage and simulated GitHub
 responses. A live witness, hosted key persistence, real installation scope,
 actual denial of retired grants and live rollback need independent proof.
+
+### Cloudflare signer storage qualification, December 17, 2026
+
+Both isolated objects rejected persistence of a CryptoKey with DataCloneError.
+Do not deploy account_custody.mjs as a Durable Object signer. No automatic
+fallback is allowed. The separate wrapped_custody.mjs candidate has different
+custody requirements and needs explicit review before real provisioning.
+
+The candidate generates an initially extractable Ed25519 key inside the
+installer so WebCrypto can wrap it directly with AES-256-GCM. Only ciphertext,
+a fresh IV and public metadata are stored. The role, target broker ID and
+public signing pin are authenticated. Every reopen checks the independent
+pin, imports a non-extractable signing handle and verifies a random challenge.
+Use wrappedOwnerSession and wrappedVerificationSession on different hosts.
+Keep each wrapping key outside its store, outside the broker and outside the
+other role's administration. Never expose installWrapped or openWrapped by RPC.
+A party controlling a wrapping key and the ciphertext could recover the key.
+Require independent custody, rotation and disaster recovery evidence first.
+
+A single private qualification Worker used two disposable wrapping keys and
+two test objects. Each object confirmed a new instance after restart, verified
+a signature and rejected the wrong role and key. Test keys were discarded.
+This checks storage compatibility only. Separate host administration, real
+key recovery and production authority have not been demonstrated.
