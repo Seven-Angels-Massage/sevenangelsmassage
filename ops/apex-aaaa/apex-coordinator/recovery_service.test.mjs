@@ -1,4 +1,6 @@
 import {test} from 'node:test';
+import {createHash,generateKeyPairSync} from 'node:crypto';
+import {qualifyImportedRecovery} from './recovery_import.mjs';
 import assert from 'node:assert/strict';
 import {recoveryService,qualifyRecoveryRead} from './recovery_service.mjs';
 import {app,installation,repository,owner,name,path} from './recovery_binding.mjs';
@@ -10,8 +12,8 @@ const raw=s=>new TextEncoder().encode(s);
 const data=encode({version:3,phase:'active',records:[],retired:[],closed_at:null});
 const sha=await blobSha(raw(data)),permissions={contents:'write',metadata:'read'};
 const content=btoa(encode({...JSON.parse(data),phase:'paused',closed_at:'2026-12-17T00:00:00Z'}));
-async function trial(fault='',enabled=false){
-  let now=1800000000000,count=0,token,revoked=false,expires;
+async function trial(fault='',enabled=false,issuer=pair,start=1800000000000){
+  let now=start,count=0,token,revoked=false,expires;
   const scope=enabled?permissions:{contents:'read',metadata:'read'};
   const calls=[],repo={id:repository,full_name:name,owner:{id:owner},default_branch:'main',
     archived:false,disabled:false,private:false,fork:false};
@@ -21,7 +23,7 @@ async function trial(fault='',enabled=false){
     calls.push(method+' '+route);
     if(route.startsWith('/app/')){
       const [h,b,s]=headers.Authorization.slice(7).split('.');
-      assert.ok(await crypto.subtle.verify('RSASSA-PKCS1-v1_5',pair.publicKey,Buffer.from(s,'base64url'),raw(h+'.'+b)));
+      assert.ok(await crypto.subtle.verify('RSASSA-PKCS1-v1_5',issuer.publicKey,Buffer.from(s,'base64url'),raw(h+'.'+b)));
       const claims=JSON.parse(Buffer.from(b,'base64url'));
       assert.equal(claims.iss,String(app));
       assert.ok(claims.iat<=now/1000&&claims.exp>now/1000&&claims.exp<=now/1000+600);
@@ -62,10 +64,10 @@ async function trial(fault='',enabled=false){
     if(fault==='lost')throw Error(token);
     return Response.json({content:{path,sha:fault==='mismatch'?sha:await blobSha(raw(atob(content)))}});
   };
-  const {rpc,close}=await recoveryService({key:pair.privateKey,publicKey:pair.publicKey,clock:()=>now,send,allowWrite:enabled});
+  const {rpc,close}=await recoveryService({key:issuer.privateKey,publicKey:issuer.publicKey,clock:()=>now,send,allowWrite:enabled});
   const grant=await rpc.identify();
-  return {rpc,grant,calls,close,options:{key:pair.privateKey,publicKey:pair.publicKey,send,clock:()=>now,
-    expectedPin:Buffer.from(await crypto.subtle.digest('SHA-256',await crypto.subtle.exportKey('spki',pair.publicKey))).toString('hex'),
+  return {rpc,grant,calls,close,options:{key:issuer.privateKey,publicKey:issuer.publicKey,send,clock:()=>now,
+    expectedPin:Buffer.from(await crypto.subtle.digest('SHA-256',await crypto.subtle.exportKey('spki',issuer.publicKey))).toString('hex'),
     expectedBlob:sha},advance:ms=>now+=ms,count:()=>count};
 }
 test('only the pinned file crosses the binding and the stable grant survives early renewal',async()=>{
@@ -167,4 +169,48 @@ test('local expiry cannot override a token still accepted by GitHub',async()=>{
   await assert.rejects(t.rpc.read(t.grant));
   assert.equal(t.count(),1);
   assert.equal(t.calls.at(-1),'GET /installation/repositories?per_page=2');
+});
+
+function importFixture(bits=2048){
+  const {privateKey,publicKey}=generateKeyPairSync('rsa',{modulusLength:bits});
+  const alg={name:'RSASSA-PKCS1-v1_5',hash:'SHA-256'};
+  const fingerprint=createHash('sha256').update(publicKey.export({format:'der',type:'spki'})).digest('base64');
+  return {review:{app,installation,repository,blob:sha,fingerprint},
+    pem:()=>Buffer.from(privateKey.export({format:'pem',type:'pkcs1'})),
+    issuer:{publicKey:publicKey.toCryptoKey(alg,true,['verify']),privateKey:privateKey.toCryptoKey(alg,false,['sign'])}};
+}
+test('isolated import consumes its input before I/O and returns only a read receipt',async t=>{
+  const f=importFixture(),pem=f.pem();
+  const mock=await trial('',false,f.issuer,Date.now());
+  t.mock.method(globalThis,'fetch',async(...args)=>{
+    assert.ok(pem.every(v=>v===0));
+    return mock.options.send(...args);
+  });
+  const result=await qualifyImportedRecovery(pem,f.review);
+  assert.deepEqual(result,{repository,sha,contents:'read',cycles:2});
+  assert.equal(mock.count(),2);
+  assert.equal(mock.calls.filter(x=>x.startsWith('DELETE')).length,2);
+  assert.equal(mock.calls.filter(x=>x.startsWith('PUT')).length,0);
+});
+test('bad key, fingerprint, selection or injected privileges fail before any request',async t=>{
+  const f=importFixture(),weak=importFixture(1024);
+  const fetch=t.mock.method(globalThis,'fetch',async()=>assert.fail('unexpected request'));
+  const held={message:'Recovery import or qualification held'};
+  for(const [pem,review] of [
+    [weak.pem(),weak.review],[Buffer.alloc(1500,65),f.review],
+    [Buffer.concat([f.pem(),f.pem()]),f.review],[Buffer.concat([f.pem(),Buffer.from('extra')]),f.review],
+    ...[{fingerprint:weak.review.fingerprint},{app:1},{installation:2},{repository:3},{allowWrite:true},
+      {blob:'0'.repeat(40)},{fingerprint:undefined}].map(edit=>[f.pem(),{...f.review,...edit}])
+  ]){
+    await assert.rejects(qualifyImportedRecovery(pem,review),held);
+    assert.ok(pem.every(v=>v===0));
+  }
+  assert.equal(fetch.mock.callCount(),0);
+});
+test('import never exposes upstream errors and holds if a retired grant remains active',async t=>{
+  const f=importFixture(),mock=await trial('alive',false,f.issuer,Date.now());
+  t.mock.method(globalThis,'fetch',mock.options.send);
+  await assert.rejects(qualifyImportedRecovery(f.pem(),f.review),{message:'Recovery import or qualification held'});
+  assert.equal(mock.count(),1);
+  assert.equal(mock.calls.at(-1),'GET /installation/repositories?per_page=2');
 });

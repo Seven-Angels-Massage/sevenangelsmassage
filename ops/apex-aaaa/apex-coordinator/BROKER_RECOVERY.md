@@ -795,3 +795,41 @@ leases before retrying, including leases lost across crashes. Reissuance
 does not prove timed renewal. Verify actual renewal separately before use.
 Keep the update lock, operator admission and provider execution closed
 throughout qualification. No automatic switch or branch exception is allowed.
+
+### One-time import check in the isolated recovery issuer
+
+Use recovery_import.mjs only within a trusted Node 24 recovery issuer process
+during an approved, read-only qualification. No listener, browser redirect,
+vault, enrollment or key creation is included. This code is separate from
+the DNS broker, signers, witness, application builds and operator devices.
+
+1. Verify the complete GitHub installation selection and its permissions,
+   ensure no inherited administrator can change the rules, verify the lock
+   and compare the protected main blob with the incumbent branch. Keep
+   all writes disabled. An unsigned browser payload is insufficient.
+2. Compare the reviewed app, installation and repository IDs with the pinned
+   constants. Obtain the public SHA-256 fingerprint in standard padded base64
+   from an independent reviewer of the GitHub key page. A newly registered app
+   requires a reviewed revision of the pins and preflight checks. Never learn
+   the expected fingerprint or repository ID from the incoming secret.
+3. A separate protected source must supply a single disposable Buffer containing
+   GitHub's PKCS#1 PEM key. The host calls qualifyImportedRecovery with that
+   buffer and a trusted record containing app, installation, repository,
+   fingerprint and blob. Do not accept an HTTP request, a filesystem path,
+   a command-line argument or an environment variable as that record or key.
+   Never copy private material through chat, a repository or a workflow.
+4. The function clears the input Buffer before the first network operation,
+   including on parse failure. This cannot erase copies in the source, the
+   runtime or native memory. End the short-lived process after the check.
+   Non-extractable WebCrypto usage is defense in depth. Control of the host
+   or its deployment still confers signing authority.
+5. Require both scoped reads and denial cycles. The receipt describes a test
+   only. On any uncertainty, stop, account for possible outstanding tokens
+   and verify retirement separately before proceeding. Do not replay a
+   request that may have issued a token. Timed renewal, actual vault custody
+   and supervised credential turnover still require independent evidence.
+
+For a later supervised window, check the signed witness immediately in the
+receiving service. With authority v2 the result must be under five seconds
+old, complete in under twelve seconds and match the original request within
+thirty seconds. Never turn a prior diagnostic result into an enrollment grant.
