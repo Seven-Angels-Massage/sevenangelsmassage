@@ -94,3 +94,19 @@ class RuntimeTests(TestCase):
         self.discover.return_value={"A":["8.8.8.8"]}
         self.assertEqual(self.runtime.tick().status,"held-eligibility")
         self.assertEqual(self.fixture.wire.calls,[])
+
+class RetainedFamilyTests(TestCase):
+    def test_verified_checkpoint_does_not_erase_a_family_hold(self):
+        from warm_routine import Prepared
+        f=RuntimeTests()
+        f.setUp()
+        plan=Mock()
+        plan.return_value=Prepared({},None,None,{},{"generation":3},2,f.fixture.controls,("AAAA",))
+        plan.durable.rpc.return_value={"epoch":2,"control":f.fixture.controls,
+                    "checkpoint":{"generation":4,"savedAt":120000}}
+        f.runtime.managed_plan=plan
+        result=f.runtime.tick()
+        self.assertEqual(result.status,"routine-checkpoint-verified")
+        self.assertEqual(result.held_families,("AAAA",))
+        self.assertNotIn("held_families",result.cycle)
+        self.assertEqual(f.fixture.wire.calls,[])

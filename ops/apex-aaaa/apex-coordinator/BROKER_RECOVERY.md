@@ -702,7 +702,7 @@ admission disabled and the recovery update lock intact during qualification.
   the independent evidence service. The second service obtains its own
   observations. No signer, private app key, grant installer or token issuer
   belongs in GitHub Actions, Northflank, the Google witness or the broker.
-- SAM Apex Recovery Writer uses app 6257558 and installation 193850427.
+- SAM Apex Recovery Vault uses app 6264634 and installation 194116681.
   Verify the full installation selection independently of any narrowed token
   at every turnover. It must still include only repository 1499844047.
   Stop on any change to the approved permissions, key, rules or selection.
@@ -886,3 +886,28 @@ and review this trust boundary before selecting durable production custody.
 
 Do not treat a local fixture, a storage test or registration success as
 permission to activate the broker or to transfer writing authority.
+
+### Vault installation and partial recovery review, 17 December 2026
+
+The selected installation for recovery is now SAM Apex Recovery Vault
+6264634 / 194116681 on repository 1499844047 only. Reject the old app,
+the old installation and mixed pairs. Both branch protections remain
+required. Installation and a matching copy grant no production authority.
+
+The offline issuer adapter in recovery_sealed_review.mjs has no route,
+schedule or broker binding. It requires a separately reviewed fingerprint,
+blob and short window. It consumes a durable one-shot claim before decrypting.
+It attempts two read-only leases sequentially, verifying the selected
+inventory and retiring each grant before proceeding. On a lost response,
+leave the claim held and independently establish denial or expiration.
+Never reset that claim to retry automatically. This is a Node qualification
+fixture. Verify the actual host crypto and storage interfaces before any
+supervised use. Keep the intake disabled and keep credentials on the host.
+
+The resident control loop distinguishes a retained managed family from a
+failed run. A settled checkpoint can attest controller progress while the
+local readiness endpoint remains unavailable for a family on hold. No
+recovery event is emitted on partial evidence. Clear an incident only on
+a complete subsequent cycle with its own accepted heartbeat. Do not infer
+an outage or public DNS publication from a heartbeat. Manual switch timing,
+the running Actions workflow and provider reads are unchanged.

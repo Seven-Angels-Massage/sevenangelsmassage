@@ -115,6 +115,7 @@ class Prepared:
     durable: dict | None = None
     epoch: int | None = None
     control: dict | None = None
+    held_families: tuple[str, ...] = ()
 
     def __iter__(self):
         yield self.before
@@ -241,12 +242,15 @@ class ManagedPlanner:
                 if not previous or previous[0] != evidence or not 45 <= stamp-previous[1] <= 150:
                     self.pending_pair = (evidence, stamp)
                     raise dns.ControllerError("Managed pair held: repeat discovery required")
+        # A settled provider inventory can still contain a retained family.
+        # Keep this local observation separate from the durable write proof.
+        held = tuple(k for k in ("A","AAAA") if decisions[k]["action"] == "hold")
         checkpoints={"A":ar[1],"AAAA":vr.get("checkpoint",saved["AAAA"]),"bunny":saved["bunny"]}
         durable=self.durable.prepared(loaded,checkpoints,alerts) if loaded else None
         epoch=loaded["epoch"] if loaded else None
         # No read of deSEC solely to recreate an unchanged checkpoint.
         def unchanged():
-            return Prepared(before, inventory.initial, None, checkpoints,durable,epoch,deepcopy(control)) if loaded else None
+            return Prepared(before, inventory.initial, None, checkpoints,durable,epoch,deepcopy(control),held) if loaded else None
         if target == live and inventory.initial is None:
             return unchanged()
         current = inventory.pair()
@@ -261,4 +265,4 @@ class ManagedPlanner:
         batch = {"deletes":[{"id":before[ip][0]} for ip in sorted(live.keys()-target.keys())],
                  "posts":[target[ip] for ip in sorted(target.keys()-live.keys())]}
         return Prepared(before, initial, apex_switch.Plan(batch,target,targets),
-                        checkpoints,durable,epoch,deepcopy(control))
+                        checkpoints,durable,epoch,deepcopy(control),held)

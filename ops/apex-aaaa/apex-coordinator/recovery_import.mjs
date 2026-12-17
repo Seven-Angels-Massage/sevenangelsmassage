@@ -38,9 +38,22 @@ function consume(pem,review){
 // The host verifies full selection, recovery lock, pin and fresh checkpoint
 // independently. Neither review nor transport may originate with a controller.
 // No key or token is returned. The receipt never grants write authority.
-export async function qualifyImportedRecovery(pem,review){
+export async function qualifyImportedRecovery(pem,review,window){
   try{
     const inputs=consume(pem,review);
+    // Enforce the sealed host deadline again immediately before each
+    // issuance. Never prevent retirement or the denial check on timeout.
+    if(window!==undefined){
+      const {from,until}=window;
+      check(Number.isSafeInteger(from)&&Number.isSafeInteger(until)&&until>from&&until-from<=300000);
+      inputs.send=(url,options)=>{
+        if(options.method==='POST'){
+          const now=Date.now();
+          check(now>=from&&now<until);
+        }
+        return fetch(url,options);
+      };
+    }
     return await qualifyRecoveryRead(inputs);
   }catch{
     throw Error('Recovery import or qualification held');

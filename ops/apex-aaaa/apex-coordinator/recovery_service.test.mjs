@@ -199,7 +199,7 @@ test('bad key, fingerprint, selection or injected privileges fail before any req
   for(const [pem,review] of [
     [weak.pem(),weak.review],[Buffer.alloc(1500,65),f.review],
     [Buffer.concat([f.pem(),f.pem()]),f.review],[Buffer.concat([f.pem(),Buffer.from('extra')]),f.review],
-    ...[{fingerprint:weak.review.fingerprint},{app:1},{installation:2},{repository:3},{allowWrite:true},
+    ...[{app:6257558,installation:193850427},{fingerprint:weak.review.fingerprint},{app:1},{installation:2},{repository:3},{allowWrite:true},
       {blob:'0'.repeat(40)},{fingerprint:undefined}].map(edit=>[f.pem(),{...f.review,...edit}])
   ]){
     await assert.rejects(qualifyImportedRecovery(pem,review),held);
@@ -213,4 +213,80 @@ test('import never exposes upstream errors and holds if a retired grant remains 
   await assert.rejects(qualifyImportedRecovery(f.pem(),f.review),{message:'Recovery import or qualification held'});
   assert.equal(mock.count(),1);
   assert.equal(mock.calls.at(-1),'GET /installation/repositories?per_page=2');
+});
+
+test('approved vault identity only, no legacy installation fallback',async()=>{
+  assert.deepEqual([app,installation,repository,owner],[6264634,194116681,1499844047,235253333]);
+  for(const old of [{app_id:6257558},{id:193850427}]){
+    const m=await trial();
+    const send=async(...args)=>{
+      const res=await m.options.send(...args);
+      return Response.json({...await res.json(),...old});
+    };
+    await assert.rejects(qualifyRecoveryRead({...m.options,send}));
+    assert.deepEqual(m.calls,['GET /app/installations/194116681']);
+  }
+});
+
+import {qualifySealedRecovery} from './recovery_sealed_review.mjs';
+async function sealedTrial(t,fault=''){
+  const f=importFixture(),m=await trial(fault,false,f.issuer,Date.now());
+  t.mock.method(globalThis,'fetch',m.options.send);
+  const raw=crypto.getRandomValues(new Uint8Array(32));
+  const key=await crypto.subtle.importKey('raw',raw,'AES-GCM',false,['encrypt']);
+  const env={MODE:'read-trial',ORIGIN:'https://sam-apex-recovery-intake.sevenangelsmassage.workers.dev',
+    AUD:'1'.repeat(64),WRAP:Buffer.from(raw).toString('base64')};
+  const review={...f.review,from:Date.now()-1000,until:Date.now()+60000};
+  const metadata={id:app,owner,pin:review.fingerprint},iv=crypto.getRandomValues(new Uint8Array(12));
+  const additionalData=rawText(JSON.stringify(['vault',env.ORIGIN,env.AUD,metadata]));
+  function rawText(s){return new TextEncoder().encode(s)}
+  const pem=f.pem(),data=await crypto.subtle.encrypt({name:'AES-GCM',iv,additionalData},key,pem);
+  pem.fill(0);raw.fill(0);
+  const rows=new Map([['status',{phase:'sealed',id:app,pin:review.fingerprint}],['vault',{metadata,iv,data}]]);
+  const db={get:async k=>structuredClone(rows.get(k)),put:async(k,v)=>{assert.equal(k,'vault-read-trial-v1');rows.set(k,v)},
+    transaction:async fn=>fn(db)};
+  return {m,db,env,review,rows,run:()=>qualifySealedRecovery(db,env,review)};
+}
+test('sealed review confirms two read-only leases, consumes the attempt, never changes the vault',async t=>{
+  const f=await sealedTrial(t),before=structuredClone(f.rows.get('vault'));
+  const receipt=await f.run();
+  assert.deepEqual(receipt,{repository,sha,contents:'read',cycles:2});
+  await assert.rejects(f.run());
+  assert.deepEqual(f.rows.get('vault'),before);
+  assert.equal(f.m.count(),2);
+  assert.equal(f.m.calls.filter(c=>c.startsWith('DELETE')).length,2);
+  assert.ok(!f.m.calls.some(c=>c.startsWith('PUT')));
+});
+test('sealed review rejects stale approvals, changed identity, wrong context and tampering before issuance',async t=>{
+  const f=await sealedTrial(t);
+  for(const diff of [{app:6257558},{installation:193850427},{repository:1},{allowWrite:true},
+    {until:Date.now()-1},{from:Date.now()+5000},{fingerprint:'a'.repeat(43)+'='}]){
+    await assert.rejects(qualifySealedRecovery(f.db,f.env,{...f.review,...diff}));
+  }
+  await assert.rejects(qualifySealedRecovery(f.db,{...f.env,MODE:'register'},f.review));
+  assert.equal(f.rows.size,2);
+  new Uint8Array(f.rows.get('vault').data)[0]^=1;
+  await assert.rejects(f.run());
+  assert.equal(f.m.calls.length,0);
+  assert.equal(f.rows.get('vault-read-trial-v1').state,'claimed');
+});
+test('sealed review holds after lost retirement, restart cannot repeat issuance',async t=>{
+  const f=await sealedTrial(t,'lost-delete');
+  for(let attempt=0;attempt<2;attempt++)await assert.rejects(f.run(),{message:'Sealed recovery review held'});
+  assert.equal(f.m.count(),1);
+  assert.equal(f.rows.get('vault-read-trial-v1').state,'claimed');
+});
+test('deadline between sessions allows retirement but denies a second lease',async t=>{
+  const f=importFixture(),start=Date.now(),m=await trial('',false,f.issuer,start);
+  let now=start;
+  t.mock.method(Date,'now',()=>now);
+  t.mock.method(globalThis,'fetch',async(...args)=>{
+    const response=await m.options.send(...args);
+    if(args[1].method==='POST')now=start+10000;
+    return response;
+  });
+  await assert.rejects(qualifyImportedRecovery(f.pem(),f.review,{from:start,until:start+10000}));
+  assert.equal(m.count(),1);
+  assert.equal(m.calls.filter(c=>c.startsWith('DELETE')).length,1);
+  assert.ok(m.calls.some(c=>c==='GET /installation/repositories?per_page=2'));
 });

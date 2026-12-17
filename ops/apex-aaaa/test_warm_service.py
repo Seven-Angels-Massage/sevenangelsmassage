@@ -414,3 +414,29 @@ class ScheduledHealthTests(TestCase):
             with patch.object(server,"server_address",("0.0.0.0",server.server_port)):
                 self.assertEqual(get("/ready"),404)
         svc.rpc.assert_not_called()
+
+class DualStackIncidentTests(TestCase):
+    def test_replay_paired_failures_then_partial_recovery(self):
+        # Manila 21:16:47 -> 21:21:53 and 22:19:45 -> 22:22:28.
+        for gap in (306,163):
+            now=0
+            h=warm_service.CycleHealth(lambda:now)
+            h.finish(h.begin(),warm_runtime.Outcome("held"))
+            self.assertIsNone(h.transition())
+            now=gap
+            self.assertEqual(h.transition(),"cycle-scheduler-stale")
+            for families,expected in [(("A","AAAA"),"dual-stack-held"),
+                                      (("AAAA",),"ipv6-held"),(("A",),"ipv4-held")]:
+                ticket=h.begin()
+                h.finish(ticket,warm_runtime.Outcome("routine-checkpoint-verified",
+                    cycle={"epoch":3},held_families=families))
+                h.receipt(ticket,"acknowledged")
+                self.assertEqual(h.status(),expected)
+                self.assertIsNone(h.transition())
+                now+=60
+            ticket=h.begin()
+            h.finish(ticket,warm_runtime.Outcome("routine-verified",cycle={"epoch":3}))
+            self.assertIsNone(h.transition())
+            h.receipt(ticket,"acknowledged")
+            self.assertEqual(h.transition(),"cycle-recovered")
+            self.assertIsNone(h.transition())

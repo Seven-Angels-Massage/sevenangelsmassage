@@ -9,8 +9,8 @@ from hashlib import sha256
 import ordinary_state
 
 REPO = "Seven-Angels-Massage/sam-apex-recovery"
-APP = 6257558
-INSTALLATION = 193850427
+APP = 6264634
+INSTALLATION = 194116681
 OWNER = 235253333
 REPOSITORY = 1499844047
 REF = "refs/heads/main"

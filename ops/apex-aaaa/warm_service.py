@@ -37,6 +37,7 @@ class CycleHealth:
         self.ticket=0
         self.standby=False
         self.incident=None
+        self.held_families=()
 
     def begin(self):
         with self.lock:
@@ -57,6 +58,11 @@ class CycleHealth:
             self.standby=outcome.status=="standby"
             if outcome.status in VERIFIED and outcome.cycle:
                 self.verified=self.started
+                # Keep a safe, acknowledged inventory heartbeat distinct
+                # from full DNS readiness. A repeated hold cannot recover it.
+                self.held_families=outcome.held_families
+                if self.held_families or self.incident is not None:
+                    self.acknowledged=None
             else:
                 self.verified=self.acknowledged=None
 
@@ -69,7 +75,7 @@ class CycleHealth:
             if ticket!=self.ticket:
                 return
             # A late response must not advance the evidence clock.
-            if (result=="acknowledged" and self.verified==self.started and
+            if (result=="acknowledged" and not self.held_families and self.verified==self.started and
                     self.started is not None and 0<=self.clock()-self.started<POLL):
                 self.acknowledged=self.started
             else:
@@ -84,6 +90,9 @@ class CycleHealth:
             return "standby"
         if self.verified is None or not 0<=now-self.verified<=FRESH_SECONDS:
             return "verification-pending"
+        if self.held_families:
+            return {("A",):"ipv4-held",("AAAA",):"ipv6-held"}.get(
+                self.held_families,"dual-stack-held")
         if self.acknowledged is None or not 0<=now-self.acknowledged<=FRESH_SECONDS:
             return "heartbeat-pending"
         return "ready"

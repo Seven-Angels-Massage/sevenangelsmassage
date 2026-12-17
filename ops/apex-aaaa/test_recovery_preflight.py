@@ -76,15 +76,15 @@ class RecoveryReview(TestCase):
 
     def test_narrow_token_cannot_mask_an_overbroad_installation_or_vice_versa(self):
         perms=dict(metadata="read",contents="write")
-        app=dict(id=193850427,app_id=6257558,account=dict(id=235253333),suspended_at=None,
+        app=dict(id=194116681,app_id=6264634,account=dict(id=235253333),suspended_at=None,
                  repository_selection="selected",permissions=perms.copy())
         selected=dict(total_count=1,repositories=[self.repo])
         effective=deepcopy(selected)
         def review():
-            return audit.review_selection(6257558,193850427,app,selected,effective,perms)
+            return audit.review_selection(6264634,194116681,app,selected,effective,perms)
         self.assertEqual(review(),1499844047)
         with self.assertRaises(ValueError):
-            audit.review_selection(23,12,dict(app,id=12,app_id=23),selected,effective,perms)
+            audit.review_selection(6257558,193850427,dict(app,id=193850427,app_id=6257558),selected,effective,perms)
         for obj,key,val in [(app,"repository_selection","all"),(app,"suspended_at","now"),
                 (app,"app_id",24),(app,"id",13),(app,"permissions",dict(perms,administration="write")),
                 (perms,"contents","read"),(selected,"total_count",2),(effective,"total_count",2),

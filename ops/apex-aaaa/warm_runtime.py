@@ -27,6 +27,7 @@ class Outcome:
     elapsed: float = 0.0
     report: warm_reporting.Work | None = None
     cycle: dict | None = None
+    held_families: tuple[str, ...] = ()
 
 
 class Runtime:
@@ -61,14 +62,15 @@ class Runtime:
             def result(status, issue=None, mode=None):
                 return Outcome(status, issue, mode, self.clock()-began)
 
-            def verified_cycle(status):
+            def verified_cycle(status, proposal):
                 # Capture exact durable proof while still holding the runtime
                 # lock. Heartbeat admission independently rechecks it.
                 value = self.managed_plan.durable.rpc({"op":"checkpoint-get"})
                 cp = value["checkpoint"]
                 proof = {"epoch":value["epoch"],"control":value["control"],
                          "generation":cp["generation"],"saved_at":cp["savedAt"]}
-                return Outcome(status, elapsed=self.clock()-began, cycle=proof)
+                return Outcome(status, elapsed=self.clock()-began, cycle=proof,
+                               held_families=proposal.held_families)
 
             states = self.read_states()
             control = warm_admission.validated_vector(states)
@@ -125,12 +127,12 @@ class Runtime:
                         if isinstance(proposal,warm_routine.Prepared) and proposal.durable is not None:
                             if plan is None:
                                 self.managed_plan.durable.save_nochange(proposal,control)
-                                return verified_cycle("routine-checkpoint-verified")
+                                return verified_cycle("routine-checkpoint-verified", proposal)
                             opts={"routine_checkpoint":proposal.durable,"expected_epoch":proposal.epoch}
                         _, complete = self.reserved.managed_normal(
                             before, initial, plan, expected_control=control, **opts)
                         if complete and opts:
-                            return verified_cycle("routine-verified")
+                            return verified_cycle("routine-verified", proposal)
                         return result("routine-verified" if complete else "held-unsettled")
                 return result("ordinary-verified", 32) if ordinary_complete else result("idle")
             # STOPs never invoke expensive managed DNS/HTTPS discovery and

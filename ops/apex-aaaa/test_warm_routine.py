@@ -123,3 +123,13 @@ class PlannerTests(TestCase):
                 with self.assertRaisesRegex(dns.ControllerError,"repeat discovery"):
                     self.degraded()
         self.assertEqual(self.fixture.wire.calls,[])
+
+    def test_checkpoint_retains_ipv6_hold_when_ipv4_is_healthy(self):
+        durable = self.planner.durable = Mock()
+        durable.load.return_value = {"payload":self.saved,"epoch":9}
+        durable.prepared.return_value = {"generation":3}
+        held = self.degraded()
+        self.assertEqual(held.held_families,("AAAA",))
+        self.assertIsNone(held.plan)
+        self.assertEqual(self.prepare().held_families,())
+        self.assertEqual(self.fixture.wire.calls,[])
