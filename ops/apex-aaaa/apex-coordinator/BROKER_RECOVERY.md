@@ -984,3 +984,46 @@ The resident fixture loads managed probe processes before its startup
 inspection. The startup adapter reads all three issue revisions on both
 sides of the checkpoint comparison. This extra issue read is confined to
 startup. Do not add it to manual commands or routine reconciliation.
+
+### Regional observer and witness rotation rehearsal
+
+The regional profile is opt-in and restricted to private qualification.
+Keep the broker disabled. No infrastructure or accounts are created here.
+
+1. Run regionalHost in a separate credential-free Worker with only its
+   APEX_REGIONAL_STORE namespace and APEX_REVIEWED_REVISION. Expose only
+   lookup over private object RPC. Bind that namespace to the observer.
+   Pin the ID of sam-apex-recursive-enam-v1 independently. The enam hint
+   requests initial placement. It cannot prove a physical location.
+   Refuse drift, stale replies or disagreement with signed authority.
+   Never query another region to find a matching answer.
+2. Add deployment to the authority 2 witness profile. Pin resolver (object
+   ID), revision (reviewed source SHA), release (full Cloud Run revision)
+   and version (positive integer). This changes the observer installation
+   digest and broker custody manifest. Use separate isolated test storage.
+   Never reset old replay claims or reinstall over an existing object.
+3. For the private witness use SAM_WITNESS_VERSION, the two public pins and
+   the enabled dual and authority flags. Mount only the matching numeric
+   secret version as 48-byte Ed25519 PKCS8 DER at /var/run/sam-witness/N,
+   replacing N with that version. Verify the service account, mount mapping,
+   runtime environment allowlist and private invoker policy independently.
+   The signer loads once per process. Its signed receipt binds K_REVISION,
+   the configured version and a process UUID. A receipt proves key use.
+   It cannot certify IAM scope, underlying hardware or old-key denial.
+4. In the isolated broker, reviewRegionalEnrollment takes the existing
+   enrollmentReview inputs, private baseline pins, one-use recovery reader,
+   control reader, readHistory and expected manifestDigest and history
+   digests from independent review. Use the same validated checkpoint and
+   stage the observer binding with its own read-only context. Supply a
+   complete ordered array of version, release and witness public pin records
+   for one secret. Only a separately pinned empty array permits first use.
+   Permit exact current rechecks or a higher version with a new key and
+   release. Preserve retired pins. Never reset history to roll back.
+5. Two parallel signed challenges must identify distinct processes before
+   the single inventory read. If both reach one process, hold. After verified
+   retirement require a third fresh signed observation. Recheck the disabled
+   broker manifest, history, reservation minute and controls within the same
+   30 seconds from drain. Keep this work off manual START and STOP.
+   The receipt and proposed history digest are for review only. No installer
+   consumes them. Independently verify retirement, rollback, account
+   separation and approvals before any supervised change to trusted pins.

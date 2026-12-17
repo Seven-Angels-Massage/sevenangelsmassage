@@ -1,3 +1,5 @@
+import {reviewRegionalEnrollment} from './regional_enrollment.mjs';
+import {observerIdentity,prepareObserver,observerRuntime} from './observer_runtime.mjs';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {createServer} from 'node:http';
@@ -31,10 +33,12 @@ async function scenario(t,fault='',owner='actions'){
   const identity=generateKeyPairSync('ec',{namedCurve:'P-256'});
   const jwk={...identity.publicKey.export({format:'jwk'}),kid:'qualification',alg:'ES256',use:'sig'};
   const v2=fault.startsWith('authority');
-  const config={observer:raw(observer),witness:raw(witness),jwk,...(v2?{authority:2}:{})};
+  const regional=fault.startsWith('authority-regional');
+  const deployment=regional?{resolver:random(),revision:'1'.repeat(40),release:'sam-apex-ipv6-witness-test',version:2}:undefined;
+  const config={...(regional?{deployment}:{}),observer:raw(observer),witness:raw(witness),jwk,...(v2?{authority:2}:{})};
   const common={APEX_REQUEST_PUBLIC_KEY:raw(broker),APEX_OBSERVER_PUBLIC_KEY:raw(observer),
     APEX_AUDIT_PUBLIC_KEY:raw(audit),APEX_WITNESS_PROFILE:JSON.stringify(config)};
-  const witnessFn=signedWitness({observer:raw(observer),signer:witness.privateKey,pin:raw(witness),now:clock,
+  const witnessFn=signedWitness({deployment,observer:raw(observer),signer:witness.privateKey,pin:raw(witness),now:clock,
     authoritative:async mode=>{
       lookups++;
       assert.equal(mode,'start');
@@ -100,7 +104,7 @@ async function scenario(t,fault='',owner='actions'){
     assert.equal(url,service+'/v1/cloudflare');
     assert.equal(opts.headers.authorization,'Bearer synthetic-identity-token');
     assert.deepEqual(Object.keys(JSON.parse(body.body)),v2?['request','at','mode']:['request','at']);
-    posts++;
+    const post=++posts;
     if(fault==='service-redirect')return Response.redirect('https://example.invalid/',307);
     if(fault==='request')body.signature='0'.repeat(128);
     const deliver=()=>fetch(local,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body)});
@@ -108,6 +112,17 @@ async function scenario(t,fault='',owner='actions'){
     const res=await deliver();
     if(!res.ok)return res;
     const proof=await res.json();
+    if(regional){
+      // The local HTTP server has one process. Sign a second process
+      // identity in the fixture, or simulate an old / misconfigured replica.
+      const result=JSON.parse(proof.body);
+      if(post===2&&fault!=='authority-regional-single')result.replica.instance=crypto.randomUUID();
+      if(post===2&&fault==='authority-regional-version')result.replica.version--;
+      if(post===2&&fault==='authority-regional-release')result.replica.release+='-old';
+      if(post===3&&fault==='authority-regional-final')delete result.replica;
+      proof.body=JSON.stringify(result);
+      proof.signature=sign(null,Buffer.from('sam-apex-witness-result-v1\n'+proof.body),witness.privateKey).toString('hex');
+    }
     if(fault==='tamper')proof.body+=' ';
     if(fault==='stale')now+=5001;
     if(fault==='substitution'||fault==='wrong-peer'){
@@ -138,7 +153,27 @@ async function scenario(t,fault='',owner='actions'){
   const observerEnv={...common,SAM_OBSERVER_PKCS8:der(observer),SAM_WIF_PKCS8:der(identity)};
   if(fault==='writer')observerEnv.APEX_PRIVATE_DESEC='synthetic';
   if(fault==='key')observerEnv.SAM_OBSERVER_PKCS8=der(audit);
-  const binding=await isolatedObserver({env:observerEnv,storage:database(),read,clock,send});
+  let binding;
+  if(regional){
+    const id=random(),ctx={id:{toString:()=>id,equals:x=>x===ctx.id},storage:database()};
+    ctx.storage.getAlarm=async()=>null;
+    ctx.storage.kv.list=()=>[];
+    ctx.storage.sql={exec:()=>({toArray:()=>[]})};
+    const local={...observerEnv,APEX_OBSERVER_STORE:{idFromName:()=>ctx.id},
+      APEX_OBSERVER_MODE:'prepare',APEX_REVIEWED_REVISION:deployment.revision,
+      APEX_REGIONAL_STORE:{idFromName:()=>deployment.resolver,get(){return {lookup(q){
+        discovery++;
+        const answers=structuredClone(desired);
+        if(fault==='authority-regional-drift')answers.AAAA=['2606:4700::1'];
+        return {...q,finished:clock(),answers};
+      }};}}};
+    await prepareObserver(ctx,local,await observerIdentity(ctx,local));
+    local.APEX_OBSERVER_MODE='enabled';
+    await assert.rejects(observerRuntime(ctx,{...local,APEX_REGIONAL_STORE:undefined}));
+    await assert.rejects(observerRuntime(ctx,{...local,APEX_PRIVATE_CHAT:'fixture'}));
+    const runtime=await observerRuntime(ctx,local,{clock,send});
+    binding={attest:runtime.attest,observe:(m,c)=>runtime.observe(m,c,read.context,read.sourceReady,()=>assert.fail())};
+  }else binding=await isolatedObserver({env:observerEnv,storage:database(),read,clock,send});
   const objectId=random();
   const env={...common,APEX_OPERATOR_OBJECT_ID:objectId,APEX_PRIVATE_BROKER:{idFromName:()=>objectId},...(await temporaryOperators()).pins,APEX_PRIVATE_ADMISSION:'disabled',
     APEX_REQUEST_SIGNING_PKCS8:der(broker),APEX_PRIVATE_OBSERVER:binding,APEX_REVIEWED_REVISION:'1'.repeat(40),
@@ -180,6 +215,7 @@ async function scenario(t,fault='',owner='actions'){
   // Only the synthetic observer clock advances during the stale evidence test.
   const input={kind:'switch',issue:'4',mode:'START',epoch,before,initial,control};
   const execute=()=>refresh(storage,input,client,clock);
+  let reads=0;
   async function stage(change=()=>{}){
     const managed=structuredClone(desired);
     if(fault==='authority-drift')managed.AAAA=[desired.AAAA[0].slice(0,-1)+'8'];
@@ -192,6 +228,7 @@ async function scenario(t,fault='',owner='actions'){
       desec.push({type,domain,subname:'',ttl:900,touched:'fixture',records:sets[type]});
       payload[type]={desec_managed:managed[type],providers:{cloudflare:managed[type],desec:sets[type]}};
     }
+    if(regional)payload.bunny.probe_minutes={};
     cp.payload=payload;
     const saved={version:3,phase:'paused',records:[],retired:[],closed_at:control['32'].revision};
     const data={control,cloudflare,desec,payload,saved};
@@ -199,20 +236,36 @@ async function scenario(t,fault='',owner='actions'){
     const blob=await blobSha(new TextEncoder().encode(encode(saved)));
     const pins={baseline,blob,admission:'disabled',epoch,generation:cp.generation,
       recoveryPin:env.APEX_RECOVERY_KEY_PIN,profile:config};
-    let reads=0;
+
     const reader={identify:()=>recoveryGrant(pins.recoveryPin),async read(id){
       assert.equal(id,await recoveryGrant(env.APEX_RECOVERY_KEY_PIN));
       assert.equal(++reads,1);
       return {type:'file',encoding:'base64',path:'ordinary-apex-state.json',content:btoa(encode(saved)),sha:blob};
     },replace(){assert.fail();}};
     const opts={input:data,pins,reader,observer:client,readControls:()=>structuredClone(control),clock};
+    if(regional){
+      const t=Math.floor(now/60000);
+      const probeHistory={scope:'globalping-all-reservations-v1',at:now,receipt:random(),
+        minutes:Object.fromEntries(Array.from({length:64},(_,i)=>[t-i,i===0?130:0]))};
+      const prior=[{version:1,release:deployment.release+'-old',witness:random()}];
+      const options={env,input:data,objectId,oldGrants,probeHistory,drained:now,clock};
+      const {manifestDigest}=await enrollmentReview(options);
+      const batch={...options,reader,pins,readControls:opts.readControls,readHistory:()=>prior,
+        expected:{manifestDigest,history:await digest(prior)}};
+      change(batch);
+      const result=await reviewRegionalEnrollment(batch);
+      assert.equal(reads,1);
+      assert.equal(result.proposedHistory,await digest([...prior,{version:deployment.version,
+        release:deployment.release,witness:config.witness}]));
+      return result;
+    }
     change(opts);
     const result=await reviewPrivateBaseline(opts);
     assert.equal(reads,1);
     assert.equal(storage.kv.get('native-eligibility-v1:4'),undefined);
     return result;
   }
-  return {execute,review,stage,stats:()=>({lookups,curls,discovery,source,posts,auth}),replay:()=>replay(),
+  return {execute,review,stage,reads:()=>reads,stats:()=>({lookups,curls,discovery,source,posts,auth}),replay:()=>replay(),
     proof:()=>storage.kv.get('native-eligibility-v1:4')};
 }
 for(const actor of ['actions','northflank'])test(actor+' signed broker to dual-stack witness and back',async t=>{
@@ -291,3 +344,43 @@ for(const fault of ['authority-round','authority-drift'])test('reject signed evi
   await assert.rejects(f.stage(),/Private baseline review held/);
   assert.equal(f.stats().posts,1);
 });
+
+test('regional enrollment binds two preflight replicas, one retired read and fresh evidence to the disabled review',async t=>{
+  const f=await scenario(t,'authority-regional');
+  const r=await f.stage();
+  assert.equal(r.admission,'disabled');
+  assert.equal(r.installed,false);
+  assert.equal(r.owner,'actions');
+  assert.equal(r.reserved,130);
+  assert.match(r.receipt,/^[a-f0-9]{64}$/);
+  assert.equal(f.stats().discovery,3);
+  assert.equal(f.stats().posts,3);
+  assert.equal(f.proof(),undefined);
+});
+for(const fault of ['single','drift','version','release','final']){
+  test('hold regional review on '+fault+' without retry',async t=>{
+    const f=await scenario(t,'authority-regional-'+fault);
+    await assert.rejects(f.stage(),/^Error: Regional enrollment review held$/);
+    assert.equal(f.reads(),fault==='final'?1:0);
+    assert.equal(f.stats().posts,fault==='final'?3:2);
+  });
+}
+for(const [name,change,reads] of [
+  ['extra credential',b=>b.env.SAM_RECOVERY_PKCS8=random(),0],
+  ['unknown binding',b=>b.env.EXTRA=random(),0],
+  ['admission',b=>b.env.APEX_PRIVATE_ADMISSION='enabled',0],
+  ['revision',b=>b.env.APEX_REVIEWED_REVISION='a'.repeat(40),0],
+  ['manifest',b=>b.expected.manifestDigest=random(),0],
+  ['history',b=>b.expected.history=random(),0],
+  ['clock',b=>{const now=b.clock();b.clock=()=>now+30000;},0],
+  ['history drift',b=>{const h=b.readHistory;let n=0;b.readHistory=()=>++n===1?h():[];},0],
+  ['post-read grant drift',b=>{const read=b.reader.read;b.reader.read=async g=>{
+    const file=await read(g);b.env.APEX_PRIVATE_DESEC=random();return file;
+  };},1],
+]){
+  test('regional enrollment refuses '+name,async t=>{
+    const f=await scenario(t,'authority-regional');
+    await assert.rejects(f.stage(change),/^Error: Regional enrollment review held$/);
+    assert.equal(f.reads(),reads);
+  });
+}

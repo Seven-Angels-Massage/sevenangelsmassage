@@ -183,7 +183,7 @@ function authorityLookup(mode) {
   return authorityReaders().observe(mode,AbortSignal.timeout(9500),directDNS);
 }
 
-function signedWitness({observer, signer, pin, authoritative, lookup=bothFamilies, run=execFile, now=Date.now}) {
+function signedWitness({observer, signer, pin, deployment, authoritative, lookup=bothFamilies, run=execFile, now=Date.now}) {
   const crypto = require("node:crypto");
   ensure(/^[0-9a-f]{64}$/.test(observer) && /^[0-9a-f]{64}$/.test(pin) && observer !== pin);
   const peer = crypto.createPublicKey({key:{kty:"OKP",crv:"Ed25519",x:Buffer.from(observer,"hex").toString("base64url")},format:"jwk"});
@@ -191,6 +191,7 @@ function signedWitness({observer, signer, pin, authoritative, lookup=bothFamilie
     crypto.createPublicKey(signer).export({format:"jwk"}).x === Buffer.from(pin,"hex").toString("base64url"));
   // Per-instance duplicate suppression only. The observer's durable claim
   // remains authoritative across instance restarts.
+  const replica=deployment?{release:deployment.release,version:deployment.version,instance}:undefined;
   const seen = new Map();
   return async envelope => {
     const {body,signature} = envelope;
@@ -198,7 +199,7 @@ function signedWitness({observer, signer, pin, authoritative, lookup=bothFamilie
       /^[a-f0-9]{128}$/.test(signature) && Object.keys(envelope).length === 2);
     ensure(crypto.verify(null,Buffer.from("sam-apex-witness-request-v1\n"+body),peer,Buffer.from(signature,"hex")));
     const {request,at,mode} = JSON.parse(body);
-    ensure(mode===undefined || (authoritative && ["start","publication"].includes(mode)));
+    ensure((!replica&&mode===undefined) || (authoritative && ["start","publication"].includes(mode)));
     ensure(typeof request === "string" && /^[a-f0-9]{64}$/.test(request) && Number.isSafeInteger(at) &&
       body === JSON.stringify({request,at,mode}));
     const started=now();
@@ -213,13 +214,36 @@ function signedWitness({observer, signer, pin, authoritative, lookup=bothFamilie
     const finished=now();
     ensure(finished >= started && finished-started < 12000 && finished-at < 30000 &&
       results.every(r=>r.passed && r.forced_http.passed));
-    const answer=JSON.stringify({request,at,started,finished,A,AAAA,results,...(mode?{authority:rows.authority}:{})});
+    const answer=JSON.stringify({request,at,started,finished,A,AAAA,results,replica,...(mode?{authority:rows.authority}:{})});
     ensure(Buffer.byteLength(answer) <= 32768);
     return {body:answer,signature:crypto.sign(null,Buffer.from("sam-apex-witness-result-v1\n"+answer),signer).toString("hex")};
   };
 }
 
+// A numeric secret mount and its public pin belong only to this service.
+// Read once per process. Never resolve a moving alias or fall back to an
+// environment key when the volume is missing or the version is wrong.
+function mountedWitness(env,read=require("node:fs").readFileSync) {
+  const allowed=["SAM_DUAL_WITNESS","SAM_AUTHORITY_DNS","SAM_OBSERVER_PIN","SAM_WITNESS_PIN",
+    "SAM_WITNESS_VERSION","SAM_PROBE_SOURCE","K_SERVICE","K_CONFIGURATION","K_REVISION","PORT",
+    "PATH","HOME","HOSTNAME","PWD","LANG","NODE_VERSION","YARN_VERSION","TZ","SHLVL","_"];
+  let der;
+  try {
+    ensure(Object.keys(env).every(k=>allowed.includes(k)));
+    const version=Number(env.SAM_WITNESS_VERSION),release=env.K_REVISION;
+    ensure(env.SAM_DUAL_WITNESS==="enabled"&&env.SAM_AUTHORITY_DNS==="enabled"&&
+      Number.isSafeInteger(version)&&version>0&&String(version)===env.SAM_WITNESS_VERSION&&
+      env.K_SERVICE==="sam-apex-ipv6-witness"&&typeof release==="string"&&/^sam-apex-ipv6-witness-[a-z0-9-]{1,40}[a-z0-9]$/.test(release));
+    der=read("/var/run/sam-witness/"+version);
+    ensure(Buffer.isBuffer(der)&&der.length===48&&der.subarray(0,16).toString("hex")==="302e020100300506032b657004220420");
+    const signer=require("node:crypto").createPrivateKey({key:der,format:"der",type:"pkcs8"});
+    return signedWitness({authoritative:authorityLookup,observer:env.SAM_OBSERVER_PIN,pin:env.SAM_WITNESS_PIN,
+      signer,deployment:{release,version}});
+  } catch {throw Error("witness configuration held");}
+  finally {if(Buffer.isBuffer(der))der.fill(0);}
+}
 function provision(env) {
+  if (env.SAM_WITNESS_VERSION!==undefined) return mountedWitness(env);
   if (env.SAM_DUAL_WITNESS !== "enabled") return null;
   const {createPrivateKey} = require("node:crypto");
   const der = Buffer.from(env.SAM_WITNESS_PKCS8,"base64");
@@ -278,7 +302,7 @@ if ((require.main === module && process.argv[2] !== "--dns-only") || process.env
   http.createServer(handler(managedProbe,discover,provision(process.env))).listen(Number(process.env.PORT || "8080"), "0.0.0.0");
 }
 
-module.exports = { publicV4, signedWitness, provision, publicV6, parseHeaders, probe, managedProbe, handler };
+module.exports = { publicV4, signedWitness, mountedWitness, provision, publicV6, parseHeaders, probe, managedProbe, handler };
 
 // Explicit operator diagnostic. No account access, HTTP handler or writer.
 // Exercise only fixed public DNS questions, without invoking the live service.

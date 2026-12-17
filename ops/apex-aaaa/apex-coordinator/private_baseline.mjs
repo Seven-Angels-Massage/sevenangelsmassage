@@ -34,26 +34,42 @@ export async function reviewPrivateBaseline({input,pins,reader,observer,readCont
     const grant=await recoveryGrant(review.recoveryPin);
     check(same(await readControls(),data.control)&&await reader.identify()===grant);
     current();
+    const sample=inventory(data.cloudflare),initial=seed.sets;
+    async function observe(){
+      const q={nonce:hex(crypto.getRandomValues(new Uint8Array(32))),at:current(),owner:'actions',
+        epoch:review.epoch,generation:review.generation,checkpoint:await digest(seed.payload),
+        control:await digest(['4','25','32'].map(k=>[k,data.control[k]])),
+        source:await digest(sample),initial:await digest(initial),scope:'4'};
+      const response=await observer.exchange(structuredClone(q),()=>false,initial,sample);
+      const result=await verifyObservation(review.profile.observer,q,response,current());
+      check(result.witnessProfile===profile&&result.sourceReady===true&&exact(result.desired,types));
+      for(const k of types){
+        const expected=seed.payload[k].desec_managed;
+        check(same(result.desired[k],expected)&&expected.every(ip=>same(result.verified[ip],
+          {issue:'4',dns:true,https:true,redirect:true,quarantined:false})));
+      }
+      if(review.profile.deployment)check(typeof result.replica==='string'&&
+        /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(result.replica));
+      return {response,replica:result.replica};
+    }
+    // Challenge two instances concurrently before spending the single
+    // recovery read. Never retry for a more favorable placement or answer.
+    let preflight;
+    if(review.profile.deployment){
+      const probes=await Promise.allSettled([observe(),observe()]);
+      check(probes.every(p=>p.status==='fulfilled')&&probes[0].value.replica!==probes[1].value.replica);
+      preflight=await digest(probes.map(p=>p.value.response));
+      check(same(await readControls(),data.control));
+      current();
+    }
     // The private reader returns only after revocation and denial are verified.
     // Sequence this before the witness to keep the signed result fresh.
     const file=await reader.read(grant);
     check(exact(file,['type','path','encoding','content','sha'])&&file.type==='file'&&
       file.path===path&&file.encoding==='base64'&&file.sha===review.blob&&file.content===btoa(content));
-    const sample=inventory(data.cloudflare),initial=seed.sets;
-    const q={nonce:hex(crypto.getRandomValues(new Uint8Array(32))),at:current(),owner:'actions',
-      epoch:review.epoch,generation:review.generation,checkpoint:await digest(seed.payload),
-      control:await digest(['4','25','32'].map(k=>[k,data.control[k]])),
-      source:await digest(sample),initial:await digest(initial),scope:'4'};
-    const response=await observer.exchange(structuredClone(q),()=>false,initial,sample);
-    const result=await verifyObservation(review.profile.observer,q,response,current());
-    check(result.witnessProfile===profile&&result.sourceReady===true&&exact(result.desired,types));
-    for(const k of types){
-      const expected=seed.payload[k].desec_managed;
-      check(same(result.desired[k],expected)&&expected.every(ip=>same(result.verified[ip],
-        {issue:'4',dns:true,https:true,redirect:true,quarantined:false})));
-    }
+    const {response}=await observe();
     check(same(await readControls(),data.control));
-    const proof=await digest(response);
+    const proof=await digest(preflight?{preflight,response}:response);
     const finished=current();
     return Object.freeze({baseline:review.baseline,proof,finished,admission:'disabled',installed:false});
   }catch{throw Error('Private baseline review held');}

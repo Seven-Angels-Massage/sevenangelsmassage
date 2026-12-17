@@ -2,19 +2,23 @@ import {routineHeadroom} from './routine_store.mjs';
 // Run in a separate credential scope. Only this named object stores replay
 // claims. No script can pass in a URL, reader implementation or storage key.
 import {isolatedObserver} from './observer_binding.mjs';
-import {managedReader} from './managed_reader.mjs';
+import {regionalResolver} from './regional_observer.mjs';
 import {check,digest,domain,same} from './native_inventory.mjs';
 import {witnessProfile} from './private_witness.mjs';
 
 const storeKey='observer-installation-v2';
 export const objectName='sam-apex-observer-v2';
-const allowed=new Set(['APEX_OBSERVER_STORE','APEX_WITNESS_PROFILE','APEX_OBSERVER_PUBLIC_KEY',
+const allowed=new Set(['APEX_REGIONAL_STORE','APEX_OBSERVER_STORE','APEX_WITNESS_PROFILE','APEX_OBSERVER_PUBLIC_KEY',
   'APEX_REQUEST_PUBLIC_KEY','APEX_AUDIT_PUBLIC_KEY','SAM_OBSERVER_PKCS8','SAM_WIF_PKCS8',
   'APEX_REVIEWED_REVISION','APEX_OBSERVER_MODE']);
 export async function observerIdentity(ctx,env){
   check(ctx.id.equals(env.APEX_OBSERVER_STORE.idFromName(objectName))&&
     Object.keys(env).every(k=>allowed.has(k))&&/^[a-f0-9]{40}$/.test(env.APEX_REVIEWED_REVISION));
   const config=JSON.parse(env.APEX_WITNESS_PROFILE);
+  if(config.deployment){
+    regionalResolver(env,config.deployment);
+    check(config.deployment.resolver!==ctx.id.toString());
+  }else check(env.APEX_REGIONAL_STORE===undefined);
   const roles=[config.observer,config.witness,env.APEX_REQUEST_PUBLIC_KEY,env.APEX_AUDIT_PUBLIC_KEY];
   check(config.authority===2&&config.observer===env.APEX_OBSERVER_PUBLIC_KEY&&new Set(roles).size===4&&
     roles.every(k=>typeof k==='string'&&/^[0-9a-f]{64}$/.test(k)&&!/^0+$/.test(k)));
@@ -61,9 +65,9 @@ export async function observerRuntime(ctx,env,{send=fetch,clock=Date.now,delay}=
       };
       // Functions travel over the private RPC binding only. Signals stay
       // local, and the authority of each callback ends with this exchange.
-      const read=managedReader({observations:kv,context:()=>context(),sourceReady:()=>ready(),
-        confirmChange:()=>confirm(),send:bounded,clock,delay});
-      const receiver=await isolatedObserver({env,read,storage:ctx.storage,clock,send:bounded});
+      const read={observations:kv,context:()=>context(),sourceReady:()=>ready(),
+        confirmChange:()=>confirm(),send:bounded,clock,delay};
+      const receiver=await isolatedObserver({env,managed:read,storage:ctx.storage,clock,send:bounded});
       const reply=await receiver.observe(message,charge);
       guard();return reply;
     }

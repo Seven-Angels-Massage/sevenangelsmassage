@@ -245,12 +245,15 @@ export async function asyncObserver({storage,key,pins,read,clock=Date.now,witnes
           tail=op;
           return op;
         }
-        const corroborate=witness?(discover=>witness.confirm({request:hash,at:q.at,signal},discover)):null;
+        let replica;
+        const corroborate=witness?(discover=>witness.confirm({request:hash,at:q.at,signal},discover,
+          id=>{check(!replica);replica=id;})):null;
         const publication=witness?async()=>{
           const expected=Object.fromEntries(types.map(k=>[k,initial[k]?.records??[]]));
           await witness.confirm({request:await sha256('publication:'+hash),at:q.at,signal,publication:true},()=>expected);
         }:null;
         const result=await evidence(read,q,initial,sample,control,cp,spend,signal,corroborate,publication);
+        if(replica)result.replica=replica;
         if(witness)result.witnessProfile=witness.profile;
         open=false;
         await tail;

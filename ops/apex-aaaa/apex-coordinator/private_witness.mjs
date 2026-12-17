@@ -1,6 +1,7 @@
 // Draft only. Closed service address, separate observer-side identity.
 // No downloaded Google service account key, DNS writer or generic proxy.
 // These proposed pool/provider and principal names are NOT provisioned by code.
+import {validateDeployment} from './regional_observer.mjs';
 import {check,exact,digest,types,domain,address,family,same} from './native_inventory.mjs';
 
 const service='https://sam-apex-ipv6-witness-796339105798.us-central1.run.app';
@@ -24,7 +25,9 @@ const algorithm={name:'ECDSA',hash:'SHA-256'};
 
 export async function witnessProfile(config){
   const direct=config.authority===2;
-  check(exact(config,['observer','witness','jwk',...(direct?['authority']:[])]));
+  const d=config.deployment;
+  if(d){check(direct);validateDeployment(d);}
+  check(exact(config,['observer','witness','jwk',...(direct?['authority']:[]),...(d?['deployment']:[])]));
   const {observer,witness,jwk}=config;
   binary(observer,32);binary(witness,32);
   check(observer!==witness&&exact(jwk,['kty','crv','x','y','kid','alg','use'])&&
@@ -32,7 +35,7 @@ export async function witnessProfile(config){
     [jwk.x,jwk.y].every(v=>typeof v==='string'&&/^[\w-]{43}$/.test(v))&&
     typeof jwk.kid==='string'&&/^[\w-]{1,64}$/.test(jwk.kid));
   await crypto.subtle.importKey('jwk',jwk,{name:'ECDSA',namedCurve:'P-256'},false,['verify']);
-  return digest({version:direct?2:1,endpoint,provider,issuer,subject,invoker,audience,observer,witness,jwk});
+  return digest({version:d?3:direct?2:1,...(d?{deployment:d}:{}),endpoint,provider,issuer,subject,invoker,audience,observer,witness,jwk});
 }
 
 async function post(send,url,body,signal,token){
@@ -121,7 +124,7 @@ export async function privateWitness({config,identityKey,key,clock=Date.now,send
     const signature=await crypto.subtle.sign(alg,privateKey,nonce);
     check(await crypto.subtle.verify(alg,publicKey,signature,nonce));
   }
-  return Object.freeze({profile,async confirm({request,at,signal,publication=false},discover){
+  return Object.freeze({profile,async confirm({request,at,signal,publication=false},discover,recordReplica){
     const mode=pins.authority===2?(publication?'publication':'start'):undefined;
     check(!publication||mode==='publication');
     binary(request,32);
@@ -158,8 +161,18 @@ export async function privateWitness({config,identityKey,key,clock=Date.now,send
     try{
       const [result,expected]=await Promise.race([cancel,Promise.all([collect(),discover(controller.signal)])]);
       check(!controller.signal.aborted&&clock()>=start);
+      let instance;
+      if(pins.deployment){
+        const {release,version}=pins.deployment;
+        const receipt=result.replica;
+        check(exact(receipt,['release','version','instance'])&&receipt.release===release&&receipt.version===version&&
+          typeof receipt.instance==='string'&&/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(receipt.instance));
+        instance=receipt.instance;
+        delete result.replica;
+      }
       const confirmed=validate(result,request,at,clock(),mode);
       check(same(expected,confirmed));
+      if(instance&&!publication)recordReplica(instance);
       return confirmed;
     }catch{throw Error('independent dual-stack evidence held');}
     finally{clearTimeout(timer);signal.removeEventListener('abort',stop);stop();}
