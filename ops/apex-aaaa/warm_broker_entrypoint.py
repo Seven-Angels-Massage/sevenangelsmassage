@@ -105,6 +105,9 @@ def inspect_startup(rpc, *, actor, read_states, expected_epoch, expected_ordinar
         # signed evidence and an acknowledged heartbeat is still required.
         check(digest(state) == digest(rpc({"op": "checkpoint-get"})))
         check(digest(before) == digest(rpc({"op": "status"})))
+        # Issue edits can precede the broker's next wake. A stable broker
+        # alone does not rule out a newly requested STOP during boot.
+        check(validated_vector(read_states()) == controls)
         check(0 <= clock() - start <= 30)
         return StartupReceipt(actor, expected_epoch, cp["generation"], expected_ordinary, digest(cp))
     except Exception:

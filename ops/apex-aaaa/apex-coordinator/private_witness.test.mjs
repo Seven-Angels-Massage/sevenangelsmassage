@@ -7,7 +7,9 @@ import {isolatedObserver} from './observer_binding.mjs';
 import {recoveryGrant} from './recovery_binding.mjs';
 import {prepareCustody,reviewCustody,boundObserver} from './native_custody.mjs';
 import {refresh} from './signed_observer.mjs';
-import {domain,protectedA} from './native_inventory.mjs';
+import {prepareBaseline} from './initial_baseline.mjs';
+import {reviewPrivateBaseline} from './private_baseline.mjs';
+import {blobSha,digest,domain,encode,labels,protectedA} from './native_inventory.mjs';
 import {enrollmentReview} from './enrollment_review.mjs';
 import {temporaryOperators} from './operator_test_keys.mjs';
 
@@ -178,7 +180,39 @@ async function scenario(t,fault='',owner='actions'){
   // Only the synthetic observer clock advances during the stale evidence test.
   const input={kind:'switch',issue:'4',mode:'START',epoch,before,initial,control};
   const execute=()=>refresh(storage,input,client,clock);
-  return {execute,review,stats:()=>({lookups,curls,discovery,source,posts,auth}),replay:()=>replay(),
+  async function stage(change=()=>{}){
+    const managed=structuredClone(desired);
+    if(fault==='authority-drift')managed.AAAA=[desired.AAAA[0].slice(0,-1)+'8'];
+    const sets={A:[...managed.A,protectedA].sort(),AAAA:[...managed.AAAA]};
+    const cloudflare=Object.values(before).map(([id,r])=>({...r,id}));
+    const desec=[],payload={bunny:{eligibility_version:3,published:{},reported_publication:{}},alerts:[]};
+    for(const type of ['A','AAAA']){
+      for(const content of managed[type])cloudflare.push({type,name:domain,content,ttl:900,proxied:false,
+        id:random().slice(0,32),comment:labels['4'][type]});
+      desec.push({type,domain,subname:'',ttl:900,touched:'fixture',records:sets[type]});
+      payload[type]={desec_managed:managed[type],providers:{cloudflare:managed[type],desec:sets[type]}};
+    }
+    cp.payload=payload;
+    const saved={version:3,phase:'paused',records:[],retired:[],closed_at:control['32'].revision};
+    const data={control,cloudflare,desec,payload,saved};
+    const baseline=await digest((await prepareBaseline(data)).manifest);
+    const blob=await blobSha(new TextEncoder().encode(encode(saved)));
+    const pins={baseline,blob,admission:'disabled',epoch,generation:cp.generation,
+      recoveryPin:env.APEX_RECOVERY_KEY_PIN,profile:config};
+    let reads=0;
+    const reader={identify:()=>recoveryGrant(pins.recoveryPin),async read(id){
+      assert.equal(id,await recoveryGrant(env.APEX_RECOVERY_KEY_PIN));
+      assert.equal(++reads,1);
+      return {type:'file',encoding:'base64',path:'ordinary-apex-state.json',content:btoa(encode(saved)),sha:blob};
+    },replace(){assert.fail();}};
+    const opts={input:data,pins,reader,observer:client,readControls:()=>structuredClone(control),clock};
+    change(opts);
+    const result=await reviewPrivateBaseline(opts);
+    assert.equal(reads,1);
+    assert.equal(storage.kv.get('native-eligibility-v1:4'),undefined);
+    return result;
+  }
+  return {execute,review,stage,stats:()=>({lookups,curls,discovery,source,posts,auth}),replay:()=>replay(),
     proof:()=>storage.kv.get('native-eligibility-v1:4')};
 }
 for(const actor of ['actions','northflank'])test(actor+' signed broker to dual-stack witness and back',async t=>{
@@ -222,5 +256,38 @@ test('v2 signs exact authoritative rounds and review cannot enroll or install',a
 for(const fault of ['authority-name','authority-round'])test('hold on signed '+fault,async t=>{
   const f=await scenario(t,fault);
   await assert.rejects(f.execute());
+  assert.equal(f.stats().posts,1);
+});
+
+test('private review binds a retired inventory read to signed v2 dual-stack evidence without admission',async t=>{
+  const f=await scenario(t,'authority');
+  const result=await f.stage();
+  assert.deepEqual(Object.keys(result).sort(),['admission','baseline','finished','installed','proof']);
+  assert.equal(result.installed,false);
+  assert.equal(result.admission,'disabled');
+  assert.match(result.proof,/^[0-9a-f]{64}$/);
+  assert.equal(f.stats().posts,1);
+  assert.equal((await f.replay()).status,403);
+});
+for(const [label,change,posts] of [
+  ['active',o=>o.pins.admission='enabled',0],
+  ['baseline',o=>o.pins.baseline=random(),0],
+  ['mismatched blob',o=>o.pins.blob='0'.repeat(40),0],
+  ['unretired',o=>o.reader.read=async()=>{throw Error('private details');},0],
+  ['wrong file',o=>{const read=o.reader.read;o.reader.read=async id=>({...await read(id),content:''});},0],
+  ['tampered proof',o=>{const exchange=o.observer.exchange;o.observer.exchange=async(...args)=>
+    ({...await exchange(...args),signature:'0'.repeat(128)});},1],
+  ['scope change',o=>{let n=0;const read=o.readControls;o.readControls=()=>++n===1?read():{};},1],
+  ['expired',o=>{const start=o.clock();let n=0;o.clock=()=>start+(++n>2?30000:0);},0],
+]){
+  test('hold private baseline on '+label,async t=>{
+    const f=await scenario(t,'authority');
+    await assert.rejects(f.stage(change),/^Error: Private baseline review held$/);
+    assert.equal(f.stats().posts,posts);
+  });
+}
+for(const fault of ['authority-round','authority-drift'])test('reject signed evidence on '+fault+' during private review',async t=>{
+  const f=await scenario(t,fault);
+  await assert.rejects(f.stage(),/Private baseline review held/);
   assert.equal(f.stats().posts,1);
 });

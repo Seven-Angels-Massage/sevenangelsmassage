@@ -89,13 +89,15 @@ def main(argv=None):
         # The shadow has its own synthetic seed. Never use this self-derived
         # expectation in the private installer, which requires external pins.
         seed = fixture.co.state()
+        imports = time.monotonic()
+        fixture.components.prewarm()
+        print("MANAGED_IMPORT_SECONDS", round(time.monotonic()-imports, 3), flush=True)
+        # The slots can take tens of seconds to load on a small instance.
+        # Sample admission after imports, before running any command.
         boot = inspect_startup(fixture.rpc, actor=fixture.actor, read_states=fixture.states,
                                expected_epoch=seed["epoch"],
                                expected_ordinary=seed["ordinaryCheckpoint"]["digest"])
         print("RESIDENT_BROKER_BOOT_VERIFIED", boot.epoch, boot.generation, flush=True)
-        imports = time.monotonic()
-        fixture.components.prewarm()
-        print("MANAGED_IMPORT_SECONDS", round(time.monotonic()-imports, 3), flush=True)
         if args.full_regression:
             fixture.test_all_six_through_runtime_with_signed_shadow_reports()
         print("RESIDENT_SHADOW_STARTUP", "full" if args.full_regression else "light", flush=True)

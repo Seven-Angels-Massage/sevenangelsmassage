@@ -79,3 +79,17 @@ class StartupTests(unittest.TestCase):
         for seq in [[30,29],[0,31]]:
             with self.assertRaises(ValueError):
                 self.simulate(lambda _:None,clock=iter(seq).__next__)
+
+    def test_stop_before_broker_wake_prevents_startup(self):
+        original = self.options["read_states"]()
+        for issue in (4, 25, 32):
+            with self.subTest(issue=issue):
+                changed = deepcopy(original)
+                row = changed[issue]
+                self.assertEqual(row.state, "open")
+                stamp = "2030-01-01T00:00:00Z"
+                changed[issue] = type(row)("closed", closed_at=stamp, updated_at=stamp)
+                states = iter((original, changed))
+                with self.assertRaisesRegex(ValueError, "Controller startup held"):
+                    self.simulate(lambda _: None, read_states=lambda: next(states))
+                self.assertIsNone(next(states, None))

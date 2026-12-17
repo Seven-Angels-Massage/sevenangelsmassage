@@ -959,3 +959,28 @@ Production enrollment requires independently provisioned signing hosts and
 policy evidence, fresh signed dual-stack results, an approved exclusive writer
 and supervised turnover. Retain the current controller until those checks
 and explicit approvals are complete. No real switch is part of this build.
+
+### Combined private baseline rehearsal
+
+Use reviewPrivateBaseline in private_baseline.mjs only in an isolated
+installer with admission disabled. Pass the validated snapshot used by
+prepareBaseline. Independently pin its manifest digest, recovery key pin,
+Git blob, authority v2 profile, staged Actions epoch and checkpoint generation.
+Supply a fresh pinned issue reader, a one-use privateRecoveryReader and an
+authenticated observer channel. The observer needs a separate read-only
+copy of the staged context and its own source checks. Never seed a production
+object for this review. Keep all signing keys on their respective hosts.
+
+The review checks all three controls, reads the exact ordinary inventory
+once and awaits the reader's retirement proof before requesting signed
+Cloudflare A and AAAA evidence. It checks the issue revisions again and
+withholds the result on drift or after 30 seconds. No Bunny probe debit,
+DNS write, enrollment or grant transfer is available. A failed review can
+consume the one-use read and observer nonce. Preserve both claims and
+investigate before issuing a new review. A successful digest is an audit
+reference only. Repeat the actual checks with fresh evidence at enrollment.
+
+The resident fixture loads managed probe processes before its startup
+inspection. The startup adapter reads all three issue revisions on both
+sides of the checkpoint comparison. This extra issue read is confined to
+startup. Do not add it to manual commands or routine reconciliation.
