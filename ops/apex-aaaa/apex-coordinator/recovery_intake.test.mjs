@@ -137,3 +137,30 @@ test('no preview origin, forged header or cross-audience fallback',async t=>{
   assert.equal((await f.run('/',{},{access:{aud:random(),getIdentity:async()=>f.actor}})).status,403);
   assert.equal(f.calls.length,0);
 });
+test('lost manifest after passkey can be replaced once only in its original session',async t=>{
+  const f=await fixture(t),old=await f.begin();
+  assert.match(await (await f.run()).text(),/Replace unsubmitted review/);
+  assert.equal((await f.run('/',{headers:{cookie:''}})).status,409);
+  const oldUser=f.actor.user_uuid;f.actor.user_uuid=random();
+  assert.equal((await f.post('/resume')).status,409);f.actor.user_uuid=oldUser;
+  const forms=await Promise.all([f.post('/resume'),f.post('/resume')]);
+  assert.deepEqual(forms.map(r=>r.status).sort(),[200,409]);
+  const body=await forms.find(r=>r.status===200).text();
+  assert.equal((await f.run(old)).status,409);
+  assert.equal(f.calls.length,0);
+  const state=body.match(/state=([a-f0-9]{64})/)[1];
+  assert.equal((await f.run(old.replace(/state=.*/,'state='+state))).status,303);
+  assert.equal((await f.post('/resume')).status,403);
+  assert.equal(f.calls.length,1);
+});
+test('no replacement on expired, claimed or untested handoff',async t=>{
+  const f=await fixture(t);
+  assert.equal((await f.run()).status,200);
+  assert.equal((await f.post('/resume')).status,409);
+  const old=await f.begin(),status=f.rows.get('status'),until=status.until;
+  status.until=0;assert.equal((await f.post('/resume')).status,409);
+  status.until=until;f.set(()=>Response.json({},{status:503}));
+  assert.equal((await f.run(old)).status,409);
+  assert.equal((await f.post('/resume')).status,409);
+  assert.equal(f.calls.length,1);
+});

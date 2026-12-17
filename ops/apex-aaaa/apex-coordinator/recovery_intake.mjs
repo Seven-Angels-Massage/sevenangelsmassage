@@ -46,13 +46,16 @@ export default {async fetch(req,env,ctx){
       typeof identity.user_uuid==='string'&&/^[a-z0-9-]{16,64}$/i.test(identity.user_uuid));
     const actor=await hash(identity.user_uuid+'\n'+env.OWNER+'\n'+env.AUD);
     const data={actor};
-    if(req.method==='GET'&&u.pathname==='/'&&!u.search)data.op='home';
+    if(req.method==='GET'&&u.pathname==='/'&&!u.search){
+      data.op='home';
+      try{data.sid=session(req);}catch{data.sid=null;}
+    }
     else if(req.method==='GET'&&u.pathname==='/finish'&&env.MODE==='register'){
       const q=u.searchParams;
       check([...q].length===2&&valid(q.get('state'))&&/^[A-Za-z0-9_-]{16,160}$/.test(q.get('code')??''));
       Object.assign(data,{op:'finish',state:q.get('state'),code:q.get('code'),sid:session(req)});
     }else{
-      check(req.method==='POST'&&['/test','/verify','/begin'].includes(u.pathname)&&!u.search&&
+      check(req.method==='POST'&&['/test','/verify','/begin','/resume'].includes(u.pathname)&&!u.search&&
         req.headers.get('Origin')===env.ORIGIN&&req.headers.get('Content-Type')==='application/x-www-form-urlencoded'&&
         Number(req.headers.get('Content-Length'))===69);
       const sid=session(req);
@@ -126,6 +129,14 @@ export class RecoveryIntake {
               '<p>App ID '+status.id+'</p><p>Public fingerprint <code>'+escape(status.pin)+'</code></p>');
           }finally{plain.fill(0);}
         }
+        if(status?.phase==='pending'){
+          // Reauthentication at GitHub can discard the manifest POST. Only
+          // the original browser may explicitly invalidate it once.
+          check(env.MODE==='register'&&valid(sid)&&status.sessionHash===await hash(actor+sid)&&
+            !status.resumed&&Date.now()<status.until&&await db.get('vault')===undefined);
+          return page('<p>Only continue if GitHub lost the form before you created the app.</p>'+
+            form('resume','Replace unsubmitted review',sid));
+        }
         if(status?.phase==='ready')return ready(hex(random(32)),env);
         check(status===undefined||status.phase==='test');
         const id=hex(random(32));
@@ -154,16 +165,20 @@ export class RecoveryIntake {
       }
       check(env.MODE==='register');
       const sessionHash=await hash(actor+sid);
-      if(op==='begin'){
+      if(op==='begin'||op==='resume'){
         const value=hex(random(32)),digest=await hash(value),until=Math.min(Date.now()+900000,Number(env.UNTIL));
         await db.transaction(async tx=>{
-          check((await tx.get('status'))?.phase==='ready'&&await tx.get('vault')===undefined);
-          await tx.put('status',{phase:'pending',digest,sessionHash,until});
+          const prior=await tx.get('status');
+          check(await tx.get('vault')===undefined);
+          if(op==='resume')check(prior?.phase==='pending'&&!prior.resumed&&
+            prior.sessionHash===sessionHash&&Date.now()<prior.until);
+          else check(prior?.phase==='ready');
+          await tx.put('status',{phase:'pending',digest,sessionHash,until,resumed:op==='resume'});
         });
         return page('<h2>'+appName+'</h2><p>Private app for '+org+'. GitHub will send the key directly to this service.</p>'+
           '<p>Requested permissions are Contents read and write and Metadata read. Installation is a separate decision. Leave the app name unchanged.</p>'+
           '<form method="post" action="'+register+'?state='+value+'"><input type="hidden" name="manifest" value="'+
-          escape(JSON.stringify(manifest(env.ORIGIN)))+'"><button>Continue to GitHub</button></form>');
+          escape(JSON.stringify(manifest(env.ORIGIN)))+'"><button>Continue to GitHub</button></form>',200,setCookie(sid,1200));
       }
       check(op==='finish'&&valid(state)&&/^[A-Za-z0-9_-]{16,160}$/.test(code));
       const digest=await hash(state);
