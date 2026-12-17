@@ -3,7 +3,7 @@
 // disposable, exclusively owned Buffer. Do not bind this module to a broker.
 import {createHash,createPrivateKey,createPublicKey} from 'node:crypto';
 import {app,installation,repository} from './recovery_binding.mjs';
-import {qualifyRecoveryRead} from './recovery_service.mjs';
+import {qualifyRecoveryRead,recoveryService} from './recovery_service.mjs';
 import {check,exact} from './native_inventory.mjs';
 
 const algorithm={name:'RSASSA-PKCS1-v1_5',hash:'SHA-256'};
@@ -58,4 +58,20 @@ export async function qualifyImportedRecovery(pem,review,window){
   }catch{
     throw Error('Recovery import or qualification held');
   }
+}
+
+// Only for a trusted, private issuer. No handle or installer crosses the
+// service binding. No controller-supplied transport, URL, key or privilege.
+export async function importedReader(pem,review,until){
+  const credentials=consume(pem,review);
+  const start=Date.now();
+  check(Number.isSafeInteger(until)&&until>start&&until-start<=300000);
+  const send=(url,options)=>{
+    if(options.method==='POST'){
+      const now=Date.now();
+      check(now>=start&&now<until);
+    }
+    return fetch(url,options);
+  };
+  return recoveryService({...credentials,send,allowWrite:false});
 }

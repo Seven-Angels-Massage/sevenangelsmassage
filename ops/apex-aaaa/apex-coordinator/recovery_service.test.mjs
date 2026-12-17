@@ -40,7 +40,7 @@ async function trial(fault='',enabled=false,issuer=pair,start=1800000000000){
       token='qualification-only-token-'+(++count);
       return Response.json({token,expires_at:new Date(now+(fault==='expired'?0:3600000)).toISOString(),
         permissions:fault==='broad'?{...permissions,workflows:'write'}:fault==='write'?permissions:scope,
-        repositories:[fault==='substitute'?{...repo,id:1}:repo]},{status:201});
+        repositories:[fault==='substitute'?{...repo,id:1}:repo]},{status:201,headers:fault==='grant-link'?{link:'next'}:{}});
     }
     assert.equal(headers.Authorization,'Bearer '+token);
     if(route==='/installation/token'){
@@ -49,7 +49,8 @@ async function trial(fault='',enabled=false,issuer=pair,start=1800000000000){
       if(fault==='lost-delete')throw Error(token);
       return new Response(null,{status:fault==='revoke'?403:204});
     }
-    if(route==='/installation/repositories?per_page=2'){
+    if(route.startsWith('/installation/repositories?')){
+      assert.equal(route,'/installation/repositories?per_page='+((revoked||now>=expires)?1:2));
       if((revoked||now>=expires)&&fault!=='alive')return new Response(null,{status:fault==='unclear'?403:401});
       return Response.json({total_count:fault==='more'?2:1,repositories:[repo]},
         {headers:fault==='pagination'?{link:'next'}:{}});
@@ -64,10 +65,10 @@ async function trial(fault='',enabled=false,issuer=pair,start=1800000000000){
     if(fault==='lost')throw Error(token);
     return Response.json({content:{path,sha:fault==='mismatch'?sha:await blobSha(raw(atob(content)))}});
   };
-  const {rpc,close}=await recoveryService({key:issuer.privateKey,publicKey:issuer.publicKey,clock:()=>now,send,allowWrite:enabled});
+  const {rpc,close}=await recoveryService({key:issuer.privateKey,publicKey:issuer.publicKey,clock:()=>now,send,settle:async()=>{},allowWrite:enabled});
   const grant=await rpc.identify();
   return {rpc,grant,calls,close,options:{key:issuer.privateKey,publicKey:issuer.publicKey,send,clock:()=>now,
-    expectedPin:Buffer.from(await crypto.subtle.digest('SHA-256',await crypto.subtle.exportKey('spki',issuer.publicKey))).toString('hex'),
+    settle:async()=>{},expectedPin:Buffer.from(await crypto.subtle.digest('SHA-256',await crypto.subtle.exportKey('spki',issuer.publicKey))).toString('hex'),
     expectedBlob:sha},advance:ms=>now+=ms,count:()=>count};
 }
 test('only the pinned file crosses the binding and the stable grant survives early renewal',async()=>{
@@ -135,11 +136,11 @@ test('qualification requests read only, checks two fresh sessions and confirms d
   assert.deepEqual(await qualifyRecoveryRead({...t.options,allowWrite:true}),{repository,sha,contents:'read',cycles:2});
   const cycle=['GET /app/installations/'+installation,'POST /app/installations/'+installation+'/access_tokens',
     'GET /installation/repositories?per_page=2','GET /repos/'+name+'/contents/'+path+'?ref=main',
-    'DELETE /installation/token','GET /installation/repositories?per_page=2'];
+    'DELETE /installation/token','GET /installation/repositories?per_page=1'];
   assert.deepEqual(t.calls,[...cycle,...cycle]);
   assert.equal(t.count(),2);
 });
-for(const fault of ['write','alive','unclear','lost-delete','revoke','inventory','pin']){
+for(const fault of ['grant-link','write','alive','unclear','lost-delete','revoke','inventory','pin']){
   test('read qualification stops on '+fault+' without a second grant',async()=>{
     const t=await trial(fault);
     if(fault==='inventory')t.options.expectedBlob='1'.repeat(40);
@@ -168,7 +169,7 @@ test('local expiry cannot override a token still accepted by GitHub',async()=>{
   t.advance(3601000);
   await assert.rejects(t.rpc.read(t.grant));
   assert.equal(t.count(),1);
-  assert.equal(t.calls.at(-1),'GET /installation/repositories?per_page=2');
+  assert.equal(t.calls.at(-1),'GET /installation/repositories?per_page=1');
 });
 
 function importFixture(bits=2048){
@@ -212,7 +213,7 @@ test('import never exposes upstream errors and holds if a retired grant remains 
   t.mock.method(globalThis,'fetch',mock.options.send);
   await assert.rejects(qualifyImportedRecovery(f.pem(),f.review),{message:'Recovery import or qualification held'});
   assert.equal(mock.count(),1);
-  assert.equal(mock.calls.at(-1),'GET /installation/repositories?per_page=2');
+  assert.equal(mock.calls.at(-1),'GET /installation/repositories?per_page=1');
 });
 
 test('approved vault identity only, no legacy installation fallback',async()=>{
@@ -243,7 +244,7 @@ async function sealedTrial(t,fault=''){
   const pem=f.pem(),data=await crypto.subtle.encrypt({name:'AES-GCM',iv,additionalData},key,pem);
   pem.fill(0);raw.fill(0);
   const rows=new Map([['status',{phase:'sealed',id:app,pin:review.fingerprint}],['vault',{metadata,iv,data}]]);
-  const db={get:async k=>structuredClone(rows.get(k)),put:async(k,v)=>{assert.equal(k,'vault-read-trial-v1');rows.set(k,v)},
+  const db={get:async k=>structuredClone(rows.get(k)),put:async(k,v)=>{assert.ok(['vault-read-trial-v1','vault-private-read-v1'].includes(k));rows.set(k,v)},
     transaction:async fn=>fn(db)};
   return {m,db,env,review,rows,run:()=>qualifySealedRecovery(db,env,review)};
 }
@@ -288,5 +289,53 @@ test('deadline between sessions allows retirement but denies a second lease',asy
   await assert.rejects(qualifyImportedRecovery(f.pem(),f.review,{from:start,until:start+10000}));
   assert.equal(m.count(),1);
   assert.equal(m.calls.filter(c=>c.startsWith('DELETE')).length,1);
-  assert.ok(m.calls.some(c=>c==='GET /installation/repositories?per_page=2'));
+  assert.ok(m.calls.some(c=>c==='GET /installation/repositories?per_page=1'));
+});
+
+import {privateRecoveryReader} from './recovery_sealed_review.mjs';
+import {recoveryBinding} from './recovery_binding.mjs';
+async function privateTrial(t,fault){
+  const f=await sealedTrial(t,fault);
+  f.env.MODE='private-read';
+  const checks=[['installation',200],['issue',201],['scope',200],['file',200],['retire',204],['denial',401]]
+    .map(([phase,status])=>({phase,status}));
+  f.rows.set('vault-read-trial-v2',{state:'verified',at:f.review.from-1000,checks:[...checks,...checks],
+    receipt:{repository,contents:'read',cycles:2,sha}});
+  f.start=async()=>recoveryBinding({APEX_RECOVERY_SERVICE:await privateRecoveryReader(f.db,f.env,f.review)});
+  return f;
+}
+test('private binding returns only the pinned inventory after retirement and never grants writes',async t=>{
+  const f=await privateTrial(t),reader=await f.start();
+  const grant=await reader.identify();
+  await assert.rejects(reader.replace(grant,{sha,content}));
+  await assert.rejects(reader.read('unknown'));
+  assert.equal(f.m.count(),0);
+  const pending=reader.read(grant);
+  await assert.rejects(reader.read(grant));
+  assert.deepEqual(await pending,{type:'file',path,sha,content:btoa(data),encoding:'base64'});
+  assert.equal(f.m.calls.at(-1),'GET /installation/repositories?per_page=1');
+  assert.equal(f.rows.get('vault-private-read-v1').state,'retired');
+  await assert.rejects((await f.start()).read(grant));
+  assert.equal(f.m.count(),1);
+});
+for(const fault of ['lost-delete','alive','unclear','grant-link','write']){
+  test('private read refuses replay after '+fault,async t=>{
+    const f=await privateTrial(t,fault);
+    for(let i=0;i<2;i++){
+      const reader=await f.start();
+      await assert.rejects(async()=>reader.read(await reader.identify()));
+    }
+    assert.equal(f.rows.get('vault-private-read-v1').state,'claimed');
+    assert.equal(f.m.count(),1);
+    assert.equal(f.m.calls.filter(v=>v.startsWith('DELETE')).length,1);
+  });
+}
+test('a partial or stale qualification cannot open a private lease',async t=>{
+  const f=await privateTrial(t),row=f.rows.get('vault-read-trial-v2');
+  for(const patch of [{state:'claimed'},{checks:row.checks.slice(1)},{receipt:{...row.receipt,sha:'a'.repeat(40)}}]){
+    f.rows.set('vault-read-trial-v2',{...row,...patch});
+    const reader=await f.start();
+    await assert.rejects(reader.identify());
+  }
+  assert.equal(f.m.calls.length,0);
 });

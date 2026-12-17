@@ -4,7 +4,7 @@ import {once} from 'node:events';
 import assert from 'node:assert/strict';
 import {approvalHost,verificationHost} from './signing_hosts.mjs';
 import {simulatedAccounts,random} from './account_test_fixture.mjs';
-import {pairApprovals} from './account_pair.mjs';
+import {signingChannel} from './signing_channel.mjs';
 import {accountContext,signedBytes,sha256} from './operator_handoff.mjs';
 import {accessBinding,evidenceBinding} from './account_approval.mjs';
 
@@ -34,13 +34,18 @@ test('one role per process, no signing secrets cross either channel', {timeout:1
   const body=JSON.stringify({version:1,scope:'apex-a-aaaa-only',op:'enroll-actions',from:'actions',to:'actions',
     stamp:Date.now(),nonce:random().slice(0,32),manifestDigest:random()});
   let delivered;
-  const pair=await pairApprovals(body,async x=>{delivered=x;return true;});
+  const pins={...cfg.bindings,APEX_OPERATOR_APPROVAL_PUBLIC_KEY:owner.pin,APEX_OPERATOR_VERIFIER_PUBLIC_KEY:peer.pin};
+  const rows=new Map(),journal={transaction:fn=>fn(rowsAdapter(rows))};
+  const channel=()=>signingChannel({pins,review:async()=>body,peer:{verify:p=>b.call(p)},journal,
+    submit:async x=>{delivered=x;return true;}});
+
   assert.deepEqual(await b.call({settings:verifier,body}),{ready:true});
   const proof=await a.call({settings:cfg,controls,body});
-  assert.ok(await pair.approval(proof));
-  assert.equal(delivered,undefined);
-  const confirmation=await b.call(proof);
-  assert.ok(await pair.verification(confirmation));
+  assert.equal(await channel().deliver({...proof,digest:random()}),false);
+  assert.equal(rows.size,0);
+  assert.ok(await channel().deliver(proof));
+  assert.equal(await channel().deliver(proof),false);
+  assert.deepEqual([...rows.values()],[{digest:proof.digest,state:'submitted'}]);
   assert.equal(delivered.body,body);
   for(const [role,pin] of [['approval',owner.pin],['verification',peer.pin]]){
     const key=await crypto.subtle.importKey('raw',Buffer.from(pin,'hex'),'Ed25519',false,['verify']);
@@ -67,3 +72,33 @@ test('mixed bindings, installation privileges and cross-role settings rejected b
   }
   assert.equal(reads,0);
 });
+
+function rowsAdapter(rows){
+  return {get:k=>rows.get(k),put:(k,v)=>rows.set(k,structuredClone(v))};
+}
+for(const fault of ['lost','drift','stale','wrong-peer','missing-peer']){
+  test('coordinator holds across restart after '+fault,async()=>{
+    const a=await simulatedAccounts(),stamp=Date.now();
+    const body=JSON.stringify({version:1,scope:'apex-a-aaaa-only',op:'enroll-actions',from:'actions',to:'actions',
+      stamp,nonce:random().slice(0,32),manifestDigest:random()});
+    const envelope=await a.sign(body),digest=await sha256(body);
+    const proof={role:'approval',digest,signature:envelope.approval};
+    let submitted=0,lookups=0,now=stamp;
+    const rows=new Map(),journal={transaction:fn=>fn(rowsAdapter(rows))};
+    const launch=()=>signingChannel({pins:a.pins,clock:()=>now,journal,
+      review:async()=>fault==='drift'&&lookups?body+' ':body,
+      peer:{async verify(){
+        lookups++;
+        if(fault==='missing-peer')throw Error('disconnected');
+        if(fault==='stale')now+=31000;
+        return {role:'verification',digest,signature:fault==='wrong-peer'?proof.signature:envelope.verification};
+      }},
+      submit:async()=>{submitted++;throw Error('lost response');}});
+    assert.equal(await launch().deliver(proof),false);
+    now=stamp;
+    assert.equal(await launch().deliver(proof),false);
+    assert.equal(lookups,1);
+    assert.equal(submitted,fault==='lost'?1:0);
+    assert.deepEqual([...rows.values()],[{digest,state:'claimed'}]);
+  });
+}

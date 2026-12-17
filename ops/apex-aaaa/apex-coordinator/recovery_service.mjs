@@ -16,7 +16,8 @@ const validRepo=r=>r?.id===repository&&r.full_name===name&&r.owner?.id===owner&&
 const single=rows=>Array.isArray(rows)&&rows.length===1&&validRepo(rows[0]);
 const held=()=>{throw Error('recovery service held');};
 
-export async function recoveryService({key,publicKey,clock=Date.now,send=fetch,allowWrite=false}){
+export async function recoveryService({key,publicKey,clock=Date.now,send=fetch,allowWrite=false,
+    settle=()=>new Promise(resolve=>setTimeout(resolve,5000))}){
   check(typeof allowWrite==='boolean');
   const permissions=allowWrite?installed:readScope;
   check(key?.type==='private'&&!key.extractable&&key.algorithm.name===algorithm&&
@@ -32,15 +33,18 @@ export async function recoveryService({key,publicKey,clock=Date.now,send=fetch,a
     return last=n;
   }
   async function request(route,auth,method='GET',data,status=200){
-    const response=await send('https://api.github.com'+route,{method,redirect:'manual',
+    const response=await send('https://api.github.com'+route,{method,redirect:'manual',cache:'no-store',
       signal:AbortSignal.timeout(8000),headers:{Authorization:'Bearer '+auth,
         Accept:'application/vnd.github+json','User-Agent':'SAM-Apex-Recovery-Writer',
         'Cache-Control':'no-store',...(data?{'Content-Type':'application/json'}:{})},
       body:data?JSON.stringify(data):undefined});
     check(!response.redirected&&response.status===status);
     if(status===204||status===401)return;
+    const body=await response.json();
+    // Capture a returned token for retirement even when the grant is malformed.
+    if(method==='POST'&&response.headers.get('link'))return {token:body?.token};
     check(!response.headers.get('link'));
-    return response.json();
+    return body;
   }
   async function retire(){
     if(!lease)return;
@@ -52,7 +56,9 @@ export async function recoveryService({key,publicKey,clock=Date.now,send=fetch,a
     try{expired=now()>=previous.expires;}catch{invalid=true;}
     if(!expired)await request('/installation/token',previous.token,'DELETE',undefined,204);
     // Confirm denial on a token-only endpoint even after local expiry.
-    await request('/installation/repositories?per_page=2',previous.token,'GET',undefined,401);
+    // Keep the proof separate from the earlier scope GET. No POST/DELETE retries.
+    if(!expired)await settle();
+    await request('/installation/repositories?per_page=1',previous.token,'GET',undefined,401);
     check(!invalid);
   }
   async function authorize(){
@@ -121,11 +127,11 @@ export async function recoveryService({key,publicKey,clock=Date.now,send=fetch,a
 // Installer-side qualification only. Always request read scope. The caller
 // supplies the independently reviewed public key pin and checkpoint blob.
 // Never return the service, file, JWT, key or access token to a controller.
-export async function qualifyRecoveryRead({key,publicKey,expectedPin,expectedBlob,send,clock}){
+export async function qualifyRecoveryRead({key,publicKey,expectedPin,expectedBlob,send,clock,settle}){
   check(typeof expectedBlob==='string'&&/^[a-f0-9]{40}$/.test(expectedBlob));
   const grant=await recoveryGrant(expectedPin);
   for(let i=0;i<2;i++){
-    const {rpc,close}=await recoveryService({key,publicKey,send,clock,allowWrite:false});
+    const {rpc,close}=await recoveryService({key,publicKey,send,clock,settle,allowWrite:false});
     try{
       check(await rpc.identify()===grant);
       const file=await rpc.read(grant);

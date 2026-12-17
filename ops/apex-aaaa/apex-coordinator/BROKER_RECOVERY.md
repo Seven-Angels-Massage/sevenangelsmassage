@@ -911,3 +911,51 @@ recovery event is emitted on partial evidence. Clear an incident only on
 a complete subsequent cycle with its own accepted heartbeat. Do not infer
 an outage or public DNS publication from a heartbeat. Manual switch timing,
 the running Actions workflow and provider reads are unchanged.
+
+### Private startup and Northflank release review, 18 December 2026
+
+This draft does not activate a writer. The intake, issuer, private signing
+coordinator, key holders, broker and resident controller have separate duties.
+
+1. Supply each signing host with one read-only store and an unwrap-only key.
+   Route the approval host's deliver callback over a private channel to
+   signingChannel.deliver. Supply the channel with public pins, its own
+   independently selected review, the private verificationHost binding, a
+   persistent transaction journal and the broker submission callback. No
+   keys or provider credentials belong in the journal. The channel verifies
+   both proofs and claims the nonce before asking the second service to sign.
+   A lost response leaves the nonce consumed. Reconcile broker state before
+   reviewing a new request. Never reuse a nonce or clear a claim to retry.
+2. Construct privateRecoveryReader only on the sealed storage host using
+   private-read mode and an independently reviewed, short-lived manifest.
+   Require the verified two-cycle v2 receipt for the exact blob. Its 12
+   phase/status checks include both 204 revocations followed by 401 denials.
+   The earlier v1 claim remains intact. The private reader exposes identify,
+   one pinned read and a refusing replace method. It verifies retirement
+   before returning data. A stale blob or an unresolved lease blocks a new
+   read. Requalify a changed baseline before use. Never bind this staging
+   reader as an active recovery writer. The five-second proof interval is
+   part of retirement and must not be added to manual transfer commands.
+3. Use stage_private in the trusted startup adapter with the private HTTPS
+   origin, actor-specific admission key, fresh pinned-issue reader, expected
+   epoch, ordinary inventory digest and independent checkpoint digest. It
+   authenticates status and checkpoint requests only. Missing, changing or
+   incomplete state holds startup. Its receipt does not prove a new signed
+   IPv6 witness observation, a heartbeat or permission to dispatch. Default
+   command-line startup stays disabled. Only the isolated resident fixture
+   uses its own synthetic seed to exercise the same startup checks.
+4. The warm-image job reviews four runs on the exact local image before the
+   existing publication gate. The shadow entry point is loopback-only.
+   A successful review does not publish a package or deploy a service.
+   Review the candidate registry manifest against the qualified local config
+   ID after a separately authorized publication. Capture the existing
+   Northflank service manifest before a change. Use compare_manifests with
+   trusted registry and service receipts, retain the distinct digest-pinned
+   rollback reference and never infer a registry digest from a local ID.
+   Keep the free profile at one instance, 0.1 CPU and 256 MB. No production
+   credentials, DNS permissions or live issue events belong on that shadow.
+
+Production enrollment requires independently provisioned signing hosts and
+policy evidence, fresh signed dual-stack results, an approved exclusive writer
+and supervised turnover. Retain the current controller until those checks
+and explicit approvals are complete. No real switch is part of this build.

@@ -215,6 +215,12 @@ jobs:
             fi
           done
 
+      - name: Review resident boot, rollback inputs and free-tier limits without publishing
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker image inspect sam-apex-resident-ci | python3 ops/apex-aaaa/northflank_release.py "$(git rev-parse HEAD)" .
+
       - name: Stage one explicitly authorized immutable image for release
         id: resident_release
         if: >-

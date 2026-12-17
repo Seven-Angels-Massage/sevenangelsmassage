@@ -6,6 +6,13 @@ configuration, test credentials, network route or automatic enrollment.
 """
 from dataclasses import dataclass
 import sys
+import re
+from copy import deepcopy
+from time import monotonic
+
+from warm_admission import PrivateBrokerRPC, validated_vector
+from warm_checkpoint import validated
+from warm_provider_adapters import digest
 
 from warm_broker import BrokerReserved, read_only
 from warm_checkpoint import Durable
@@ -58,9 +65,71 @@ def assemble(*, actor, rpc, providers, read_states, read_controls, probes,
     return Components(durable, planner, runner, runtime, reporter, probes, rpc, actor)
 
 
+@dataclass(frozen=True)
+class StartupReceipt:
+    actor: str
+    epoch: int
+    generation: int
+    ordinary_digest: str
+    checkpoint_digest: str
+
+
+def inspect_startup(rpc, *, actor, read_states, expected_epoch, expected_ordinary,
+                    clock=monotonic):
+    """Check one cold start, before opening a listener. Never seed, wake or dispatch."""
+    def check(ok):
+        if not ok:
+            raise ValueError("Controller startup held")
+
+    try:
+        start = clock()
+        check(actor in ("actions", "northflank") and type(expected_epoch) is int
+              and expected_epoch > 0 and isinstance(expected_ordinary, str)
+              and re.fullmatch("[a-f0-9]{64}", expected_ordinary) and expected_ordinary != "0"*64)
+        before = deepcopy(rpc({"op": "status"}))
+        check(type(before["version"]) is int and before["version"] == 1 and before["owner"] == actor
+              and type(before["epoch"]) is int and before["epoch"] == expected_epoch
+              and before["active"] is None
+              and before["ordinaryCheckpoint"]["digest"] == expected_ordinary)
+        controls = validated_vector(read_states())
+        check(before["observed"] == before["applied"] == controls)
+        state = deepcopy(rpc({"op": "checkpoint-get"}))
+        cp = state["checkpoint"]
+        check(state["active"] is False and type(state["epoch"]) is int
+              and state["epoch"] == expected_epoch and state["control"] == controls
+              and cp["control"] == controls and type(cp["generation"]) is int
+              and cp["generation"] > 0 and type(cp["epoch"]) is int
+              and 0 < cp["epoch"] <= expected_epoch)
+        validated(cp["payload"])
+        # This receipt only attests cold-start consistency. A cycle with fresh
+        # signed evidence and an acknowledged heartbeat is still required.
+        check(digest(state) == digest(rpc({"op": "checkpoint-get"})))
+        check(digest(before) == digest(rpc({"op": "status"})))
+        check(0 <= clock() - start <= 30)
+        return StartupReceipt(actor, expected_epoch, cp["generation"], expected_ordinary, digest(cp))
+    except Exception:
+        raise ValueError("Controller startup held") from None
+
+
+def stage_private(*, origin, actor, admission_key, read_states, expected_epoch,
+                  expected_ordinary, expected_checkpoint):
+    """Trusted deployment adapter. No environment/HTTP selection of host or keys.
+
+    Only a receipt escapes. Even a matching checkpoint cannot start a writer.
+    The installer supplies the origin and pins independently of the broker.
+    """
+    if not isinstance(expected_checkpoint, str) or not re.fullmatch("[a-f0-9]{64}", expected_checkpoint):
+        raise ValueError("Controller startup held")
+    rpc = PrivateBrokerRPC(origin, actor=actor, key=admission_key)
+    receipt = inspect_startup(rpc, actor=actor, read_states=read_states,
+                              expected_epoch=expected_epoch, expected_ordinary=expected_ordinary)
+    if receipt.checkpoint_digest != expected_checkpoint:
+        raise ValueError("Controller startup held")
+    return receipt
+
+
 def main(argv=None):
-    # Even old direct-writer credentials and --serve-enrolled cannot activate
-    # this candidate. A later reviewed change must provide the qualified RPC.
+    # The image has no production installer or activation path.
     print("Broker candidate not enrolled; live execution disabled.", file=sys.stderr)
     return 2
 

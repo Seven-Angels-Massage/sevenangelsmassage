@@ -18,6 +18,7 @@ from resident_broker import ResidentTransport
 import broker_integration_shadow as core
 from publication_watch import BackgroundSample
 from warm_service import Server
+from warm_broker_entrypoint import inspect_startup
 
 
 class ResidentCoordinator(LocalCoordinator):
@@ -85,6 +86,13 @@ def main(argv=None):
     try:
         started = time.monotonic()
         fixture.setUp()
+        # The shadow has its own synthetic seed. Never use this self-derived
+        # expectation in the private installer, which requires external pins.
+        seed = fixture.co.state()
+        boot = inspect_startup(fixture.rpc, actor=fixture.actor, read_states=fixture.states,
+                               expected_epoch=seed["epoch"],
+                               expected_ordinary=seed["ordinaryCheckpoint"]["digest"])
+        print("RESIDENT_BROKER_BOOT_VERIFIED", boot.epoch, boot.generation, flush=True)
         imports = time.monotonic()
         fixture.components.prewarm()
         print("MANAGED_IMPORT_SECONDS", round(time.monotonic()-imports, 3), flush=True)
