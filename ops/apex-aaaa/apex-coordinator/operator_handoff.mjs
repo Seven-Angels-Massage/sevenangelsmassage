@@ -58,13 +58,20 @@ function settled(x,stage,now) {
 function afterBarriers(body,s){
   return body.settlement[s].evidence.at>=Math.max(body.fences[s].evidence.at,body.drain.evidence.at);
 }
+// Distinct signed operation for rotating a single incumbent's grants.
+// Never infer maintenance from a missing or mismatched successor.
+export function actionsMaintenance(body){
+  return body?.purpose==='actions-maintenance-v1'&&body.from==='actions'&&body.to==='actions'&&
+    ['freeze','activate'].includes(body.op);
+}
 function valid(body,state,now){
+  const maintenance=actionsMaintenance(body);
   const seeded=body&&Object.hasOwn(body,'seedDigest');
   if(seeded&&(body.op!=='activate'||!hash(body.seedDigest)))return false;
-  if(!exact(body,['version','scope','op','epoch','stateDigest','from','to','stamp','nonce','drain','fences','settlement','control','ordinaryCheckpoint',...(seeded?['seedDigest']:[])])||
+  if(!exact(body,['version','scope','op','epoch','stateDigest','from','to','stamp','nonce','drain','fences','settlement','control','ordinaryCheckpoint',...(maintenance?['purpose']:[]),...(seeded?['seedDigest']:[])])||
     body.version!==1||!scope(body.scope)||!['freeze','recover','activate'].includes(body.op)||
     body.epoch!==state.epoch||!hash(body.stateDigest)||!WRITERS.includes(body.from)||!WRITERS.includes(body.to)||
-    body.from===body.to||!stamp(body.stamp,now)||typeof body.nonce!=='string'||!NONCE.test(body.nonce)||
+    (body.from===body.to&&!maintenance)||!stamp(body.stamp,now)||typeof body.nonce!=='string'||!NONCE.test(body.nonce)||
     !drain(body.drain,body.from,now)||!exact(body.fences,SINKS)||!exact(body.settlement,SINKS))return false;
   if(body.op==='freeze'&&!(state.owner===body.from&&state.active===null))return false;
   if(body.op==='recover'&&!(state.owner===body.from&&state.active?.actor===body.from&&state.active.epoch===state.epoch&&providerStagesClear(state.active)))return false;
@@ -112,7 +119,7 @@ async function authenticate(envelope,env,native=false){
 export async function verifyHandoff(envelope,env,state,now=Date.now(),native=false){
   try{
     const {body,digest}=await authenticate(envelope,env,native),before=snapshot(state);
-    if(!valid(body,state,now)||body.stateDigest!==await sha256(before))return null;
+    if((actionsMaintenance(body)&&!native)||!valid(body,state,now)||body.stateDigest!==await sha256(before))return null;
     // Returned only to trusted internal caller; never accept admitted objects
     // from an RPC. Recheck snapshot and freshness inside durable transaction.
     return {body,before,digest};
@@ -123,6 +130,7 @@ export function applyHandoff(current,ledger,admitted,now=Date.now()){
   if(!admitted||!ledger||!Number.isSafeInteger(ledger.lastNow)||now<ledger.lastNow||
      !Array.isArray(ledger.entries)||ledger.entries.length>LIMIT||
      snapshot(current)!==admitted.before||!valid(admitted.body,current,now))return deny;
+  if(actionsMaintenance(admitted.body)&&(!ledger.regional||!ledger.nativeBaseline||!hash(ledger.custodyDigest)))return deny;
   const b=admitted.body,live=ledger.entries.filter(x=>x.until>=now);
   // A later grant enrollment must match the exact prior frozen handoff,
   // previous credential identifiers and independent fresh readbacks.

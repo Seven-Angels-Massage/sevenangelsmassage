@@ -11,7 +11,7 @@ const hex=data=>Array.from(data,x=>x.toString(16).padStart(2,'0')).join('');
 // The caller supplies the validated managed payload, independent review pins,
 // a one-use privateRecoveryReader, and the authenticated observer channel.
 // The observer independently reads the same staged context at both ends.
-export async function reviewPrivateBaseline({input,pins,reader,observer,readControls,clock=Date.now}){
+export async function reviewPrivateBaseline({input,pins,reader,observer,readControls,owner='actions',clock=Date.now}){
   try{
     const start=clock();
     let last=start;
@@ -22,7 +22,7 @@ export async function reviewPrivateBaseline({input,pins,reader,observer,readCont
     }
     const data=structuredClone(input),review=structuredClone(pins);
     check(exact(review,['admission','baseline','blob','recoveryPin','profile','epoch','generation'])&&
-      review.admission==='disabled'&&review.profile.authority===2&&
+      ['actions','northflank'].includes(owner)&&review.admission==='disabled'&&review.profile.authority===2&&
       [start,review.epoch,review.generation].every(v=>Number.isSafeInteger(v)&&v>0)&&
       observer.pin===review.profile.observer&&data.control['4'].mode==='START');
     const profile=await witnessProfile(review.profile);
@@ -36,7 +36,7 @@ export async function reviewPrivateBaseline({input,pins,reader,observer,readCont
     current();
     const sample=inventory(data.cloudflare),initial=seed.sets;
     async function observe(){
-      const q={nonce:hex(crypto.getRandomValues(new Uint8Array(32))),at:current(),owner:'actions',
+      const q={nonce:hex(crypto.getRandomValues(new Uint8Array(32))),at:current(),owner,
         epoch:review.epoch,generation:review.generation,checkpoint:await digest(seed.payload),
         control:await digest(['4','25','32'].map(k=>[k,data.control[k]])),
         source:await digest(sample),initial:await digest(initial),scope:'4'};

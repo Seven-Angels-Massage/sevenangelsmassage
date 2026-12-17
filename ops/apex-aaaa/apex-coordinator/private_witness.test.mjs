@@ -1,3 +1,6 @@
+import {enrollActions} from './first_enrollment.mjs';
+import {transferCustody} from './private_custody.mjs';
+import {sha256,snapshot} from './operator_handoff.mjs';
 import {reviewRegionalEnrollment} from './regional_enrollment.mjs';
 import {observerIdentity,prepareObserver,observerRuntime} from './observer_runtime.mjs';
 import {test} from 'node:test';
@@ -116,7 +119,7 @@ async function scenario(t,fault='',owner='actions'){
       // The local HTTP server has one process. Sign a second process
       // identity in the fixture, or simulate an old / misconfigured replica.
       const result=JSON.parse(proof.body);
-      if(post===2&&fault!=='authority-regional-single')result.replica.instance=crypto.randomUUID();
+      if(post%3===2&&fault!=='authority-regional-single')result.replica.instance=crypto.randomUUID();
       if(post===2&&fault==='authority-regional-version')result.replica.version--;
       if(post===2&&fault==='authority-regional-release')result.replica.release+='-old';
       if(post===3&&fault==='authority-regional-final')delete result.replica;
@@ -134,7 +137,8 @@ async function scenario(t,fault='',owner='actions'){
     }
     return Response.json(proof);
   };
-  const storage=database(),epoch=1;
+  const storage=database();
+  let epoch=1;
   const initial={A:{records:[protectedA],ttl:900,touched:'fixture'},AAAA:null};
   const before={[protectedA]:['1'.repeat(32),{content:protectedA,type:'A',name:domain,ttl:900,proxied:false}]};
   const applied=Object.fromEntries(['4','25','32'].map(k=>[k,{mode:'STOP',revision:'2026-01-01T00:00:00Z'}]));
@@ -174,8 +178,8 @@ async function scenario(t,fault='',owner='actions'){
     const runtime=await observerRuntime(ctx,local,{clock,send});
     binding={attest:runtime.attest,observe:(m,c)=>runtime.observe(m,c,read.context,read.sourceReady,()=>assert.fail())};
   }else binding=await isolatedObserver({env:observerEnv,storage:database(),read,clock,send});
-  const objectId=random();
-  const env={...common,APEX_OPERATOR_OBJECT_ID:objectId,APEX_PRIVATE_BROKER:{idFromName:()=>objectId},...(await temporaryOperators()).pins,APEX_PRIVATE_ADMISSION:'disabled',
+  const objectId=random(),operators=await temporaryOperators();
+  const env={...common,APEX_OPERATOR_OBJECT_ID:objectId,APEX_PRIVATE_BROKER:{idFromName:()=>objectId},...operators.pins,APEX_PRIVATE_ADMISSION:'disabled',
     APEX_REQUEST_SIGNING_PKCS8:der(broker),APEX_PRIVATE_OBSERVER:binding,APEX_REVIEWED_REVISION:'1'.repeat(40),
     APEX_OPERATOR_ACCESS_BINDING:random(),APEX_OPERATOR_EVIDENCE_BINDING:random(),
     APEX_ADMISSION_ACTIONS_KEY:random(),APEX_ADMISSION_NORTHFLANK_KEY:random(),APEX_ACTIONS_WAKE_KEY:random(),
@@ -216,7 +220,7 @@ async function scenario(t,fault='',owner='actions'){
   const input={kind:'switch',issue:'4',mode:'START',epoch,before,initial,control};
   const execute=()=>refresh(storage,input,client,clock);
   let reads=0;
-  async function stage(change=()=>{}){
+  async function stage(change=()=>{},install){
     const managed=structuredClone(desired);
     if(fault==='authority-drift')managed.AAAA=[desired.AAAA[0].slice(0,-1)+'8'];
     const sets={A:[...managed.A,protectedA].sort(),AAAA:[...managed.AAAA]};
@@ -252,6 +256,10 @@ async function scenario(t,fault='',owner='actions'){
       const {manifestDigest}=await enrollmentReview(options);
       const batch={...options,reader,pins,readControls:opts.readControls,readHistory:()=>prior,
         expected:{manifestDigest,history:await digest(prior)}};
+      if(install){
+        const manifest={...(await prepareBaseline(data)).manifest,objectId,grants,custody,oldGrants,probeHistory};
+        return install({batch,manifest,operators,prior,advance:(to,n)=>{owner=to;epoch=n;},tick:n=>now+=n});
+      }
       change(batch);
       const result=await reviewRegionalEnrollment(batch);
       assert.equal(reads,1);
@@ -384,3 +392,149 @@ for(const [name,change,reads] of [
     assert.equal(f.reads(),reads);
   });
 }
+
+async function regionalInstallation(t){
+  const scenarioUnderTest=await scenario(t,'authority-regional');
+  return scenarioUnderTest.stage(undefined,async({batch,manifest,operators,prior,advance,tick})=>{
+    const {env,input,clock,pins,reader,readControls,readHistory,expected,objectId}=batch;
+    const storage=database(),{kv}=storage;
+    storage.getAlarm=async()=>null;
+    storage.sql={exec:()=>({toArray:()=>[]})};
+    kv.list=()=>kv.get('apex-v1')?[['apex-v1',{}]]:[];
+    const ctx={storage,id:{equals:id=>id===objectId,toString:()=>objectId}};
+    const state=()=>kv.get('apex-v1'),ledger=()=>kv.get('operator-ledger-v1');
+    const map=fn=>Object.fromEntries(['cloudflare','desec','recovery'].map(k=>[k,fn(k)]));
+    const evidence=()=>({at:clock(),receipt:random()});
+    const {control,ordinaryCheckpoint,seedDigest,baselines,custody}=manifest;
+    async function signOp(op,from,to,oldGrants,grants,edit){
+      const first=op==='enroll-actions',activate=op==='activate';
+      const body={version:1,scope:'apex-a-aaaa-only',op,from,to,...(!first&&from===to?{purpose:'actions-maintenance-v1'}:{}),stamp:clock(),nonce:random().slice(0,32),
+        drain:{writer:from,schedulerDisabled:true,runningJobs:0,activeProcesses:0,clientRequests:0,evidence:evidence()},
+        fences:map(k=>({scope:'apex-a-aaaa-only',oldGrant:oldGrants[k],oldGrantDenied:true,
+          newGrant:grants?.[k]??null,newGrantScoped:!!grants,evidence:evidence()})),
+        settlement:map(k=>({stage:'not-in-plan',terminal:true,pending:0,disposition:'settled',
+          baseline:baselines[k],readback:baselines[k],evidence:evidence()})),
+        ...(first?{manifestDigest:expected.manifestDigest}:{epoch:state().epoch,
+          stateDigest:await sha256(snapshot(state())),control:activate?control:null,
+          ordinaryCheckpoint:activate?ordinaryCheckpoint:null,...(activate?{seedDigest}:{})})};
+      if(edit)edit(body);
+      return operators.sign(JSON.stringify(body),custody.accounts);
+    }
+    const first=await signOp('enroll-actions','actions','actions',manifest.oldGrants,manifest.grants);
+    const dependencies={pins,reader,readControls,readHistory,expected};
+    const install=(r=dependencies)=>enrollActions(ctx,env,manifest,first,clock,input,r);
+    const {version,release}=pins.profile.deployment;
+    const history=[...prior,{version,release,witness:pins.profile.witness}];
+    async function freeze(to,edit){
+      const from=state().owner,old=ledger().enrolled.grants;
+      const frozen=await signOp('freeze',from,to,old,undefined,edit);
+      if(edit)return transferCustody(storage,frozen,env,clock);
+      assert.equal(await transferCustody(storage,frozen,env,clock),true);
+      assert.equal(state().owner,null);
+      for(const k of ['APEX_PRIVATE_CLOUDFLARE','APEX_PRIVATE_DESEC','APEX_RECOVERY_KEY_PIN'])env[k]=random();
+      const {grants}=await prepareCustody(env);
+      const auth=await signOp('activate',from,to,old,grants);
+      const next=state().epoch+1,pin=env.APEX_RECOVERY_KEY_PIN;
+      advance(to,next);
+      let used=false;
+      const regional={readControls,readHistory:()=>history,pins:{...pins,epoch:next,recoveryPin:pin},
+        reader:{identify:()=>recoveryGrant(pin),async read(id){
+          assert.equal(id,await recoveryGrant(pin));assert.equal(used,false);used=true;
+          return {type:'file',encoding:'base64',path:'ordinary-apex-state.json',
+            content:btoa(encode(input.saved)),sha:pins.blob};
+        }}};
+      return {regional,used:()=>used,activate:(r=regional)=>transferCustody(storage,auth,env,clock,input,r)};
+    }
+    return {kv,storage,install,freeze,ledger,state,tick,dependencies,history,reads:scenarioUnderTest.reads};
+  });
+}
+test('regional enrollment and reverse transfer collect fresh evidence for each owner with policy off',async t=>{
+  const f=await regionalInstallation(t);
+  assert.equal(await f.install(),true);
+  assert.equal(await f.install(),false);
+  assert.equal(f.reads(),1);
+  assert.equal(f.state().owner,'actions');
+  const budget=f.kv.get('globalping-budget-v1'),receipts=new Set();
+  for(const actor of ['actions','northflank','actions']){
+    if(receipts.size){
+      const move=await f.freeze(actor);
+      assert.equal(await move.activate(),true);
+      assert.equal(move.used(),true);
+      assert.equal(await move.activate(),false);
+    }
+    assert.equal(f.state().owner,actor);
+    const proof=f.ledger().regional;
+    assert.equal(proof.authorization,f.state().handoff.evidence);
+    assert.equal(proof.history,await digest(f.history));
+    receipts.add(proof.receipt);
+    assert.equal(f.kv.get('native-actions-policy-v1').enabled,false);
+    assert.deepEqual(f.kv.get('globalping-budget-v1'),budget);
+  }
+  assert.equal(receipts.size,3);
+});
+for(const [name,alter,reads] of [
+  ['absent',()=>null,0],['historical receipt',()=>({receipt:random()}),0],
+  ['manifest drift',d=>({...d,expected:{...d.expected,manifestDigest:random()}}),0],
+  ['clock override',d=>({...d,clock:Date.now}),0],
+  ['alarm before', (d,f)=>{f.storage.getAlarm=async()=>1;return d;},0],
+  ['alarm during', (d,f)=>{let n=0;f.storage.getAlarm=async()=>n++?1:null;return d;},1],
+  ['deadline at commit',(d,f)=>{let n=0;f.storage.getAlarm=async()=>{if(n++)f.tick(30000);return null;};return d;},1],
+  ['unretired',d=>({...d,reader:{...d.reader,async read(){throw Error('lease held');}}}),0]
+])test('regional install leaves owner and ledger absent on '+name,async t=>{
+  const f=await regionalInstallation(t);
+  assert.equal(await f.install(alter(f.dependencies,f)),false);
+  assert.equal(f.reads(),reads);
+  assert.equal(f.state(),undefined);assert.equal(f.ledger(),undefined);
+  assert.equal(f.kv.get('globalping-budget-v1'),undefined);
+});
+for(const [name,alter,used] of [
+  ['missing evidence',()=>null,false],['old epoch',r=>({...r,pins:{...r.pins,epoch:1}}),false],
+  ['rotation reset',r=>({...r,readHistory:()=>[]}),false],
+  ['unverified recovery',r=>({...r,reader:{...r.reader,async read(){throw Error();}}}),false],
+  ['drift after read',r=>{const read=r.reader.read;r.reader.read=async g=>{
+    const file=await read(g);return {...file,sha:random()};
+  };return r;},true],
+  ['late result',(r,f)=>{const read=r.reader.read;r.reader.read=async g=>{
+    const file=await read(g);f.tick(30000);return file;
+  };return r;},true]
+])test('regional rollback remains frozen on '+name,async t=>{
+  const f=await regionalInstallation(t);
+  assert.equal(await f.install(),true);
+  assert.equal(await (await f.freeze('northflank')).activate(),true);
+  const move=await f.freeze('actions'),before=f.ledger();
+  assert.equal(await move.activate(alter(move.regional,f)),false);
+  assert.equal(move.used(),used);
+  assert.equal(f.state().owner,null);assert.deepEqual(f.ledger(),before);
+  assert.equal(f.kv.get('native-actions-policy-v1').enabled,false);
+});
+test('supervised Actions maintenance returns to Actions with fresh grants and no standby promotion',async t=>{
+  const f=await regionalInstallation(t);
+  assert.equal(await f.install(),true);
+  const old=f.ledger().enrolled.grants;
+  const move=await f.freeze('actions');
+  assert.equal(f.state().owner,null);
+  assert.equal(await move.activate(null),false);
+  assert.equal(f.state().owner,null);
+  assert.equal(await move.activate(),true);
+  assert.equal(f.state().owner,'actions');
+  assert.equal(f.state().epoch,3);
+  for(const [sink,grant] of Object.entries(old)){
+    assert.ok(f.kv.get('retired-grant-v1:'+grant));
+    assert.notEqual(f.ledger().enrolled.grants[sink],grant);
+  }
+  assert.equal(f.kv.get('native-actions-policy-v1').enabled,false);
+  assert.equal(await move.activate(),false);
+});
+for(const [label,edit] of [
+  ['implicit maintenance',b=>delete b.purpose],
+  ['unknown purpose',b=>b.purpose='other'],
+  ['different successor',b=>b.to='northflank'],
+  ['undrained automation',b=>b.drain.runningJobs=1],
+  ['unconfirmed prior grant',b=>b.fences.desec.oldGrantDenied=false]
+])test('Actions maintenance refuses '+label,async t=>{
+  const f=await regionalInstallation(t);
+  assert.equal(await f.install(),true);
+  const ledger=f.ledger();
+  assert.equal(await f.freeze('actions',edit),false);
+  assert.equal(f.state().owner,'actions');assert.deepEqual(f.ledger(),ledger);
+});

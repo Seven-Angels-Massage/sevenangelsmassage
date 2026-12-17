@@ -7,6 +7,7 @@ import {accountContext,snapshot,verifyHandoff,applyHandoff} from './operator_han
 
 import {prepareBaseline,requireNativeBaseline} from './initial_baseline.mjs';
 import {same,digest} from './native_inventory.mjs';
+import {reviewRegionalTransfer} from './regional_enrollment.mjs';
 import {operatorPolicy,pinnedRoles,reviewCustody} from './native_custody.mjs';
 
 const stages=['cloudflare','desec','recovery'];
@@ -109,20 +110,22 @@ export function bindCustody(storage,{admission,providers,verifyPlan,clock=Date.n
 
 // Private operator only, never exposed on the controller dispatch interface.
 // No first-use enrollment: a missing or incomplete ledger blocks a handoff.
-export async function transferCustody(storage,envelope,env,clock=Date.now,input){
+export async function transferCustody(storage,envelope,env,clock=Date.now,input,regional){
   const kv=storage.kv;
   const profile=kv.get('native-custody-v1');
   const admitted=await verifyHandoff(envelope,env,kv.get('apex-v1'),clock(),!!profile);
   if(!admitted)return false;
   const b=admitted.body;
-  let fingerprint;
+  let fingerprint,requiresReview=false,proof,beforeLedger,beforeCheckpoint;
   if(profile){
     try{
       fingerprint=await digest(profile);
       if(profile.version!==4||profile.operatorPolicy!==operatorPolicy||
          !same(accountContext(env),profile.accounts)||!same(pinnedRoles(env),profile.roles))return false;
       if(b.op==='activate'){
-        if(JSON.parse(env.APEX_WITNESS_PROFILE).authority!==2)return false;
+        const config=JSON.parse(env.APEX_WITNESS_PROFILE);
+        if(config.authority!==2)return false;
+        requiresReview=!!config.deployment;
         const grantsFor=field=>Object.fromEntries(stages.map(k=>[k,b.fences[k][field]]));
         // Require a fresh signed response from the pinned observer on
         // activation in either direction. Freeze never needs that service.
@@ -133,6 +136,7 @@ export async function transferCustody(storage,envelope,env,clock=Date.now,input)
   let seed;
   if(b.seedDigest||input!==undefined){
     try{
+      input=structuredClone(input);
       seed=await prepareBaseline(input);
       if(profile)requireNativeBaseline(seed);
       const m=seed.manifest;
@@ -141,6 +145,24 @@ export async function transferCustody(storage,envelope,env,clock=Date.now,input)
          stages.some(k=>m.baselines[k]!==b.settlement[k].readback))return false;
     }catch{return false;}
   }
+  if(requiresReview){
+    try{
+      const state=kv.get('apex-v1');
+      beforeLedger=kv.get('operator-ledger-v1');
+      beforeCheckpoint=kv.get('routine-checkpoint-v1');
+      if(!seed||!beforeLedger?.regional||beforeLedger.custodyDigest!==fingerprint||
+         !same(beforeCheckpoint?.payload,seed.payload)||!same(beforeCheckpoint.control,b.control)||
+         !same(state.observed,b.control)||!same(state.applied,b.control)||
+         !same(state.ordinaryCheckpoint,b.ordinaryCheckpoint)||
+         !applyHandoff(state,beforeLedger,admitted,clock()).accepted||
+         stages.some(k=>kv.get('retired-grant-v1:'+b.fences[k].newGrant)!==undefined))return false;
+      const pins=field=>Object.fromEntries(stages.map(k=>[k,b.fences[k][field]]));
+      const manifest={custody:profile,grants:pins('newGrant'),oldGrants:pins('oldGrant')};
+      if(!same(kv.get('native-pins-v1'),{...manifest.oldGrants,issues:profile.access.issues}))return false;
+      proof=await reviewRegionalTransfer({env,input,regional,manifest,history:beforeLedger.regional.history,
+        body:b,authorization:admitted.digest,generation:beforeCheckpoint.generation,clock});
+    }catch{return false;}
+  }else if(regional!==undefined)return false;
   return storage.transactionSync(()=>{
     const current=kv.get('apex-v1'),ledger=kv.get('operator-ledger-v1');
     if(!current||!ledger||ledger.custodyDigest!==fingerprint||
@@ -153,6 +175,14 @@ export async function transferCustody(storage,envelope,env,clock=Date.now,input)
     }else if(ledger.handoff!==null||!ledger.enrolled)return false;
     const now=clock(),result=applyHandoff(current,ledger,admitted,now);
     if(!result.accepted)return false;
+    if(proof){
+      if(!same(ledger,beforeLedger)||!same(kv.get('routine-checkpoint-v1'),beforeCheckpoint)||
+         env.APEX_PRIVATE_ADMISSION!=='disabled'||now<proof.finished||now-b.drain.evidence.at>=30000)return false;
+      result.ledger.regional=proof;
+    }else if(ledger.regional){
+      if(b.op==='activate')return false;
+      result.ledger.regional=ledger.regional;
+    }
     // A reverse transfer must never resurrect a retired credential, even
     // across providers, restarts or after operator nonce entries expire.
     const fences=admitted.body.fences;

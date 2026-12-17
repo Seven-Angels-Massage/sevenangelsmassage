@@ -268,6 +268,13 @@ export function nativeCoordinatorClass(DurableObject,localEvidence){
         if(!same(profile,custody)||ledger.custodyDigest!==await digest(profile)||
            !same(grants,ledger.enrolled.grants)||!same(pins,{...grants,issues:profile.access.issues})||
            kv.get('native-actions-policy-v1')?.revision!==profile.revision)return;
+        if(JSON.parse(env.APEX_WITNESS_PROFILE).deployment){
+          const proof=ledger.regional,handoff=kv.get('apex-v1')?.handoff;
+          const hash=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x);
+          if(!hash(proof?.receipt)||!hash(proof.history)||!hash(proof.authorization)||
+             proof.authorization!==handoff?.evidence||handoff.to!==ledger.enrolled.owner||!Number.isSafeInteger(proof.finished)||
+             proof.finished<=0||proof.finished>ledger.lastNow)return;
+        }
         // Resolve the observation capability only on a managed evidence miss.
         // A disconnected observer must never gate manual STOP or ordinary switching.
         let client;

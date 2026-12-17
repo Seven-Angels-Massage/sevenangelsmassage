@@ -2,7 +2,7 @@
 // write, signing-host secret, HTTP endpoint or activation path.
 import {check,digest,exact,same} from './native_inventory.mjs';
 import {enrollmentReview} from './enrollment_review.mjs';
-import {boundObserver,pinnedRoles} from './native_custody.mjs';
+import {boundObserver,pinnedRoles,reviewCustody} from './native_custody.mjs';
 import {reviewPrivateBaseline} from './private_baseline.mjs';
 import {validateDeployment} from './regional_observer.mjs';
 
@@ -79,9 +79,48 @@ export async function reviewRegionalEnrollment({env,input,objectId,oldGrants,pro
         check(same(initial,await inspect()));
         return reader.read(grant);
       }}});
-    check(same(initial,await inspect())&&same(await readControls(),stage.input.control));
+    check(same(await readControls(),stage.input.control)&&same(initial,await inspect()));
     const receipt=await digest({anchors,next:initial.next,baseline});
     guard();
     return Object.freeze({...initial.report,receipt,proposedHistory:initial.next,finished:last});
   }catch{throw Error('Regional enrollment review held');}
+}
+
+// Frozen handoff only. The existing budget stays in the broker. Validate the
+// same pinned release and history without importing a second probe ledger.
+export async function reviewRegionalTransfer({env,input,regional,manifest,history,body,
+  authorization,generation,clock}){
+  check(exact(regional,['pins','reader','readControls','readHistory'])&&hash(history));
+  const pins=structuredClone(regional.pins),data=structuredClone(input);
+  const {reader,readControls,readHistory}=regional;
+  const drained=body.drain.evidence.at;
+  let last=drained;
+  function current(){
+    const t=clock();
+    check(Number.isSafeInteger(t)&&t>=last&&t-drained<30000);
+    return last=t;
+  }
+  async function inspect(){
+    current();
+    check(exact(env,brokerKeys)&&env.APEX_PRIVATE_ADMISSION==='disabled'&&
+      pins.epoch===body.epoch+1&&pins.generation===generation&&
+      same(pins.profile,JSON.parse(env.APEX_WITNESS_PROFILE))&&
+      pins.recoveryPin===env.APEX_RECOVERY_KEY_PIN);
+    const rows=structuredClone(await readHistory());
+    check(await rotationReview(rows,history,pins.profile)===history&&
+      rows.every(r=>![...Object.values(pinnedRoles(env)),pins.recoveryPin].includes(r.witness)));
+    await reviewCustody(env,manifest);
+    current();
+  }
+  await inspect();
+  const observer=await boundObserver(env,pinnedRoles(env));
+  const baseline=await reviewPrivateBaseline({input:data,pins,observer,readControls,
+    owner:body.to,clock:current,reader:{identify:()=>reader.identify(),async read(grant){
+      await inspect();
+      return reader.read(grant);
+    }}});
+  check(same(await readControls(),data.control));
+  await inspect();
+  const receipt=await digest({authorization,history,baseline,owner:body.to,epoch:pins.epoch,generation});
+  return {authorization,history,receipt,finished:current()};
 }

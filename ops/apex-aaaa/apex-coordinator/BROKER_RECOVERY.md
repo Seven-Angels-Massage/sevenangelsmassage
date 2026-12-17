@@ -1024,6 +1024,39 @@ Keep the broker disabled. No infrastructure or accounts are created here.
    retirement require a third fresh signed observation. Recheck the disabled
    broker manifest, history, reservation minute and controls within the same
    30 seconds from drain. Keep this work off manual START and STOP.
-   The receipt and proposed history digest are for review only. No installer
-   consumes them. Independently verify retirement, rollback, account
-   separation and approvals before any supervised change to trusted pins.
+   An earlier receipt cannot authorize a later installation. Independently
+   verify retirement, rollback, account separation and approvals before
+   any supervised change to trusted pins.
+
+### Supervised regional enrollment and Actions maintenance
+
+The regional installer runs the check itself. Pass pins, reader, readControls,
+readHistory and expected as the final private argument to enrollActions.
+The review reuses the signed drain time, exact manifest and history anchors.
+The installer stores the receipt, authorization digest, completion time and
+accepted history digest in the same transaction as the disabled policy.
+Keep a separate durable copy of the public history including the accepted
+release. The old authority-only fixtures do not qualify a regional service.
+
+For maintenance without a standby promotion, sign freeze and activate
+separately with purpose `actions-maintenance-v1` and both roles set to
+`actions`. Only a regional native enrollment supports this operation.
+Keep external admissions closed throughout. Freeze requires the original
+grant denials and settlement. Activation needs fresh grants for all three
+sinks. Neither a direct writer nor a retired credential is a fallback.
+
+For any regional activation, including a return to Actions, provide pins,
+a new one-use reader, readControls and readHistory to transferCustody. Stage
+a separate observer context with the approved successor, frozen epoch plus
+one and current checkpoint generation. Keep the same accepted witness
+history and current release. Do not import another budget. The new evidence
+must fit within 30 seconds of the signed drain. A held activation leaves
+the object frozen and cannot turn on the prior policy. Inspect the ledger
+and outstanding claims before considering a fresh authorization.
+
+These functions require independently provisioned production services.
+Before pausing any job, verify the incumbent and rollback paths, both sets
+of replacement grants, the live reservation record and isolated signers.
+A read-only Vault test does not establish write capability. Preserve the
+branch protections, allowing only the approved Vault app through the main
+update lock during the authorized window. No live issue toggle is required.

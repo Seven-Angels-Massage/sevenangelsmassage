@@ -19,6 +19,9 @@ const hidden=(name,value)=>'<input type="hidden" name="'+name+'" value="'+escape
 const names={actions:'GitHub Actions',northflank:'Northflank'};
 function description(v){
   if(v.op==='enroll-actions')return 'Register GitHub Actions with writing disabled';
+  if(v.from==='actions'&&v.to==='actions')return v.op==='freeze'?
+    'Freeze GitHub Actions for credential replacement':
+    'Restore GitHub Actions with fresh credentials and writing disabled';
   if(v.op==='activate')return 'Activate '+names[v.to]+' after the freeze';
   if(v.op==='recover')return 'Recover '+names[v.from]+' to a frozen state';
   return 'Freeze '+names[v.from]+' before transfer to '+names[v.to];

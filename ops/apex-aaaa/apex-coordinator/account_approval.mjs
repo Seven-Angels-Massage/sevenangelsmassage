@@ -1,7 +1,7 @@
 // Cloudflare Access supplies the human identity. A distinct service verifies
 // evidence with its own key. No OAuth clients, DNS tokens or fallback login.
 import {operatorSigner} from './operator_signer.mjs';
-import {accountContext,sha256,snapshot,signedBytes} from './operator_handoff.mjs';
+import {actionsMaintenance,accountContext,sha256,snapshot,signedBytes} from './operator_handoff.mjs';
 import {domain,exact} from './native_inventory.mjs';
 const check=ok=>{if(!ok)throw Error('account approval held');};
 const hex=s=>typeof s==='string'&&/^[0-9a-f]{64}$/.test(s)&&!/^0+$/.test(s);
@@ -68,9 +68,10 @@ function action(body,now){
   check(JSON.stringify(b)===body&&b.version===1&&b.scope==='apex-a-aaaa-only'&&
     Number.isSafeInteger(b.stamp)&&Number.isSafeInteger(now)&&now>=b.stamp&&now-b.stamp<=30000&&
     typeof b.nonce==='string'&&/^[0-9a-f]{32}$/.test(b.nonce)&&
+    (!Object.hasOwn(b,'purpose')||actionsMaintenance(b))&&
     (b.op==='enroll-actions'?b.from==='actions'&&b.to==='actions'&&hex(b.manifestDigest):
       ['freeze','recover','activate'].includes(b.op)&&roles.includes(b.from)&&roles.includes(b.to)&&
-      b.from!==b.to&&Number.isSafeInteger(b.epoch)&&b.epoch>=0&&hex(b.stateDigest)));
+      (b.from!==b.to||actionsMaintenance(b))&&Number.isSafeInteger(b.epoch)&&b.epoch>=0&&hex(b.stateDigest)));
   return b;
 }
 
