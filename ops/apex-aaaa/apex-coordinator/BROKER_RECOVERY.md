@@ -833,3 +833,56 @@ For a later supervised window, check the signed witness immediately in the
 receiving service. With authority v2 the result must be under five seconds
 old, complete in under twelve seconds and match the original request within
 thirty seconds. Never turn a prior diagnostic result into an enrollment grant.
+
+### Option B · Direct registration of a separate private GitHub App
+
+The registration receiver is recovery_intake.mjs. Deploy it alone in an
+isolated Worker with Node crypto compatibility and a new SQLite Durable
+Object. The only object class is RecoveryIntake. No production controller
+or user-facing website needs this module. Keep all preview addresses,
+logs, schedules and custom routes disabled. Keep the workers.dev address
+disabled until the separate Worker-level Access policy is verified.
+
+The deployment needs one STORE binding, the reviewed workers.dev ORIGIN,
+the actual Access application AUD, the sole owner email in the OWNER
+secret, an independent random 32-byte base64 WRAP secret, a hard stop
+UNTIL in Unix milliseconds and a MODE of test or register. Restrict the
+Access policy to the exact owner with email PIN and independent TOTP.
+No DNS tokens, existing GitHub private keys or Google grants belong here.
+Never store WRAP with the SQLite data. Anyone who can replace this Worker's
+code can change what happens to its secrets. Restrict deployment rights
+and review this trust boundary before selecting durable production custody.
+
+1. Obtain approval before deploying or enabling the endpoint. Keep MODE
+   at test unless preparing registration was separately approved. In both
+   modes the owner must first store an encrypted random sample, reopen it
+   and remove it. No GitHub request occurs in this check.
+2. With specific registration approval, use the same signed-in browser to
+   review SAM Apex Recovery Vault and open the GitHub organization form.
+   The registration request is private, requests Contents write and Metadata
+   read, and disables the webhook and user authorization on installation.
+   Creating the app requires the owner's explicit click at GitHub.
+3. Complete the return within 15 minutes and before the hard stop. Never
+   copy the callback URL or log the request. Check the Access session,
+   per-browser cookie and state. Claim the attempt atomically before the
+   one-time server exchange. Ambiguity after claim requires manual review
+   of the app and credentials. Never replay the code or submit a second
+   registration blindly.
+4. Only the RSA private key is retained as AES-GCM ciphertext. The returned
+   OAuth client secret and webhook secret are discarded, which does not
+   revoke them at GitHub. Review the unused credentials separately. Verify
+   the displayed public fingerprint independently against GitHub, the
+   private setting, webhook status, app owner and actual permissions. The
+   receiver has no API to retrieve plaintext or issue installation tokens.
+   Disable the address and previews after the supervised window even on
+   failure. The hard stop closes application handling but is not a routing
+   change. Preserve the wrapping secret and encrypted store if sealed.
+5. Leave the original app untouched. A new registration does not install
+   the app. With separate approval, select only sam-apex-recovery. Review
+   both new IDs before changing the locked recovery references and validate
+   the effective grant again. Keep the update rule and all other bypass
+   lists unchanged. Obtain an independently approved design for using the
+   sealed key inside the issuer before any genuine token qualification.
+
+Do not treat a local fixture, a storage test or registration success as
+permission to activate the broker or to transfer writing authority.
