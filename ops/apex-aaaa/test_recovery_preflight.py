@@ -93,3 +93,20 @@ class RecoveryReview(TestCase):
             with self.assertRaises(ValueError):
                 review()
             obj[key]=old
+
+    def test_read_trial_requires_narrow_token_and_unchanged_admin_selection(self):
+        app = dict(id=audit.INSTALLATION, app_id=audit.APP, account=dict(id=audit.OWNER),
+                   suspended_at=None, repository_selection="selected", permissions=dict(audit.PERMISSIONS))
+        page = dict(total_count=1, repositories=[self.repo])
+        read = dict(metadata="read", contents="read")
+        def verify(scope, mode=True):
+            return audit.review_selection(audit.APP, audit.INSTALLATION, app, page,
+                                          deepcopy(page), scope, read_trial=mode)
+        self.assertEqual(verify(read), audit.REPOSITORY)
+        for scope, mode in ((read, False), (read, 1), (audit.PERMISSIONS, True),
+                            (dict(read, issues="read"), True)):
+            with self.assertRaises(ValueError):
+                verify(scope, mode)
+        app["permissions"] = read
+        with self.assertRaises(ValueError):
+            verify(read)

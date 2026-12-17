@@ -3,22 +3,33 @@ const name='sam-wrapped-operator-v1';
 const valid=(role,id)=>['approval','verification'].includes(role)&&typeof id==='string'&&/^[a-f0-9]{64}$/.test(id)&&!/^0+$/.test(id);
 const bytes=new TextEncoder();
 const aad=(role,id,pin)=>bytes.encode([name,role,id,pin].join('\n'));
-export async function installWrapped(storage,role,id,kek){
-  check(valid(role,id)&&kek?.algorithm.name==='AES-GCM'&&kek.algorithm.length===256&&!kek.extractable);
+const validKey=(key,usage)=>key instanceof CryptoKey&&key.type==='secret'&&
+  key.algorithm.name==='AES-GCM'&&key.algorithm.length===256&&!key.extractable&&
+  key.usages.includes(usage)&&key.usages.every(v=>v==='wrapKey'||v==='unwrapKey');
+
+// Only the installer needs a transiently extractable key.
+async function seal(role,id,kek){
   const pair=await crypto.subtle.generateKey('Ed25519',true,['sign','verify']);
   const pub=await crypto.subtle.exportKey('raw',pair.publicKey);
   const pin=Array.from(new Uint8Array(pub),v=>v.toString(16).padStart(2,'0')).join('');
   const iv=crypto.getRandomValues(new Uint8Array(12));
   const data=await crypto.subtle.wrapKey('pkcs8',pair.privateKey,kek,{name:'AES-GCM',iv,additionalData:aad(role,id,pin)});
+  return {role,id,pin,iv,data};
+}
+export async function installWrapped(storage,role,id,kek){
+  check(valid(role,id)&&validKey(kek,'wrapKey')&&validKey(kek,'unwrapKey'));
+  const row=await seal(role,id,kek);
   await storage.transaction(async tx=>{
     check((await tx.list({limit:1})).size===0&&await tx.getAlarm()===null);
-    await tx.put(name,{role,id,pin,iv,data});
+    await tx.put(name,row);
   });
-  return pin;
+  // Issue the public pin only after a persisted read and signing challenge.
+  await openWrapped(storage,role,id,row.pin,kek);
+  return row.pin;
 }
 export async function openWrapped(storage,role,id,pin,kek){
   check(valid(role,id)&&typeof pin==='string'&&/^[a-f0-9]{64}$/.test(pin)&&
-    kek?.algorithm.name==='AES-GCM'&&kek.algorithm.length===256&&!kek.extractable);
+    validKey(kek,'unwrapKey'));
   const row=await storage.get(name);
   check(exact(row,['role','id','pin','iv','data'])&&row.role===role&&row.id===id&&row.pin===pin&&
     row.iv instanceof Uint8Array&&row.iv.length===12&&row.data instanceof ArrayBuffer&&row.data.byteLength<=256);

@@ -7,7 +7,8 @@ const toHex=b=>Array.from(new Uint8Array(b),v=>v.toString(16).padStart(2,'0')).j
 const b64=b=>btoa(String.fromCharCode(...new Uint8Array(b))).replaceAll('+','-').replaceAll('/','_').replace(/=+$/,'');
 const part=x=>b64(bytes.encode(JSON.stringify(x)));
 const algorithm='RSASSA-PKCS1-v1_5';
-const permissions={contents:'write',metadata:'read'};
+const readScope={contents:'read',metadata:'read'};
+const installed={contents:'write',metadata:'read'};
 const base='/app/installations/'+installation;
 const file='/repos/'+name+'/contents/'+path;
 const validRepo=r=>r?.id===repository&&r.full_name===name&&r.owner?.id===owner&&
@@ -16,6 +17,8 @@ const single=rows=>Array.isArray(rows)&&rows.length===1&&validRepo(rows[0]);
 const held=()=>{throw Error('recovery service held');};
 
 export async function recoveryService({key,publicKey,clock=Date.now,send=fetch,allowWrite=false}){
+  check(typeof allowWrite==='boolean');
+  const permissions=allowWrite?installed:readScope;
   check(key?.type==='private'&&!key.extractable&&key.algorithm.name===algorithm&&
     key.algorithm.hash.name==='SHA-256'&&key.algorithm.modulusLength>=2048&&same(key.usages,['sign'])&&
     publicKey?.type==='public'&&publicKey.algorithm.name===algorithm);
@@ -35,13 +38,22 @@ export async function recoveryService({key,publicKey,clock=Date.now,send=fetch,a
         'Cache-Control':'no-store',...(data?{'Content-Type':'application/json'}:{})},
       body:data?JSON.stringify(data):undefined});
     check(!response.redirected&&response.status===status);
-    if(status===204)return;
+    if(status===204||status===401)return;
     check(!response.headers.get('link'));
     return response.json();
   }
   async function retire(){
-    if(lease&&now()<lease.expires)await request('/installation/token',lease.token,'DELETE',undefined,204);
+    if(!lease)return;
+    const previous=lease;
+    // A lost response must never trigger a second DELETE or a replacement grant.
     lease=undefined;
+    // On a clock error still attempt revocation, then hold the service.
+    let expired=false,invalid=false;
+    try{expired=now()>=previous.expires;}catch{invalid=true;}
+    if(!expired)await request('/installation/token',previous.token,'DELETE',undefined,204);
+    // Confirm denial on a token-only endpoint even after local expiry.
+    await request('/installation/repositories?per_page=2',previous.token,'GET',undefined,401);
+    check(!invalid);
   }
   async function authorize(){
     if(lease&&now()+300000<lease.expires)return lease.token;
@@ -52,7 +64,7 @@ export async function recoveryService({key,publicKey,clock=Date.now,send=fetch,a
     const info=await request(base,jwt);
     check(info.app_id===app&&info.id===installation&&info.account?.id===owner&&
       info.target_type==='Organization'&&info.suspended_at===null&&
-      info.repository_selection==='selected'&&same(info.permissions,permissions));
+      info.repository_selection==='selected'&&same(info.permissions,installed));
     const result=await request(base+'/access_tokens',jwt,'POST',{repository_ids:[repository],permissions},201);
     check(typeof result.token==='string'&&result.token.length>=20&&result.token.length<=4096&&!/\s/.test(result.token));
     const expires=Date.parse(result.expires_at);
@@ -104,4 +116,21 @@ export async function recoveryService({key,publicKey,clock=Date.now,send=fetch,a
     check(!busy);closed=true;
     try{await retire();}catch{held();}
   }};
+}
+
+// Installer-side qualification only. Always request read scope. The caller
+// supplies the independently reviewed public key pin and checkpoint blob.
+// Never return the service, file, JWT, key or access token to a controller.
+export async function qualifyRecoveryRead({key,publicKey,expectedPin,expectedBlob,send,clock}){
+  check(typeof expectedBlob==='string'&&/^[a-f0-9]{40}$/.test(expectedBlob));
+  const grant=await recoveryGrant(expectedPin);
+  for(let i=0;i<2;i++){
+    const {rpc,close}=await recoveryService({key,publicKey,send,clock,allowWrite:false});
+    try{
+      check(await rpc.identify()===grant);
+      const file=await rpc.read(grant);
+      check(file.sha===expectedBlob);
+    }finally{await close();}
+  }
+  return Object.freeze({repository,sha:expectedBlob,contents:'read',cycles:2});
 }

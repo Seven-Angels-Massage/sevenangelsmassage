@@ -83,13 +83,16 @@ def review_locked(*, repo, actions, branches, tags, rulesets, tree, incumbent, c
         raise ValueError("Recovery copy or protections unverified") from None
 
 
-def review_selection(app_id, installation_id, installation, selected, effective, permissions):
+def review_selection(app_id, installation_id, installation, selected, effective, permissions,
+                     *, read_trial=False):
     """Compare independent admin selection with the exact issued token's scope.
 
     The issuer supplies sanitized permissions only. Never pass token material.
     This does not establish that another administrator cannot change the rules.
     """
     try:
+        _require(type(read_trial) is bool)
+        expected = {"contents": "read", "metadata": "read"} if read_trial else PERMISSIONS
         _require(all(type(i) is int and i > 0 for i in (
             app_id, installation_id, installation["app_id"], installation["id"],
             installation["account"]["id"])))
@@ -97,7 +100,7 @@ def review_selection(app_id, installation_id, installation, selected, effective,
                  installation["id"] == installation_id == INSTALLATION and
                  installation["account"]["id"] == OWNER and installation["suspended_at"] is None and
                  installation["repository_selection"] == "selected" and
-                 installation["permissions"] == permissions == PERMISSIONS)
+                 installation["permissions"] == PERMISSIONS and permissions == expected)
         for page in (selected, effective):
             _require(type(page["total_count"]) is int and page["total_count"] == 1 and
                      type(page["repositories"]) is list and len(page["repositories"]) == 1)

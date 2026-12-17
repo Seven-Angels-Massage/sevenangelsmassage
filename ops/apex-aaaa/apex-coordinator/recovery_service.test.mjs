@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {recoveryService} from './recovery_service.mjs';
+import {recoveryService,qualifyRecoveryRead} from './recovery_service.mjs';
 import {app,installation,repository,owner,name,path} from './recovery_binding.mjs';
 import {encode,blobSha} from './native_inventory.mjs';
 
@@ -11,7 +11,8 @@ const data=encode({version:3,phase:'active',records:[],retired:[],closed_at:null
 const sha=await blobSha(raw(data)),permissions={contents:'write',metadata:'read'};
 const content=btoa(encode({...JSON.parse(data),phase:'paused',closed_at:'2026-12-17T00:00:00Z'}));
 async function trial(fault='',enabled=false){
-  let now=1800000000000,count=0,token;
+  let now=1800000000000,count=0,token,revoked=false,expires;
+  const scope=enabled?permissions:{contents:'read',metadata:'read'};
   const calls=[],repo={id:repository,full_name:name,owner:{id:owner},default_branch:'main',
     archived:false,disabled:false,private:false,fork:false};
   const send=async(url,{method,headers,body,redirect})=>{
@@ -32,18 +33,22 @@ async function trial(fault='',enabled=false){
       }
       assert.equal(method,'POST');
       assert.equal(route,'/app/installations/'+installation+'/access_tokens');
-      assert.deepEqual(JSON.parse(body),{repository_ids:[repository],permissions});
+      assert.deepEqual(JSON.parse(body),{repository_ids:[repository],permissions:scope});
+      revoked=false;expires=now+3600000;
       token='qualification-only-token-'+(++count);
       return Response.json({token,expires_at:new Date(now+(fault==='expired'?0:3600000)).toISOString(),
-        permissions:fault==='broad'?{...permissions,workflows:'write'}:permissions,
+        permissions:fault==='broad'?{...permissions,workflows:'write'}:fault==='write'?permissions:scope,
         repositories:[fault==='substitute'?{...repo,id:1}:repo]},{status:201});
     }
     assert.equal(headers.Authorization,'Bearer '+token);
     if(route==='/installation/token'){
       assert.equal(method,'DELETE');
+      revoked=true;
+      if(fault==='lost-delete')throw Error(token);
       return new Response(null,{status:fault==='revoke'?403:204});
     }
     if(route==='/installation/repositories?per_page=2'){
+      if((revoked||now>=expires)&&fault!=='alive')return new Response(null,{status:fault==='unclear'?403:401});
       return Response.json({total_count:fault==='more'?2:1,repositories:[repo]},
         {headers:fault==='pagination'?{link:'next'}:{}});
     }
@@ -59,7 +64,9 @@ async function trial(fault='',enabled=false){
   };
   const {rpc,close}=await recoveryService({key:pair.privateKey,publicKey:pair.publicKey,clock:()=>now,send,allowWrite:enabled});
   const grant=await rpc.identify();
-  return {rpc,grant,calls,close,advance:ms=>now+=ms,count:()=>count};
+  return {rpc,grant,calls,close,options:{key:pair.privateKey,publicKey:pair.publicKey,send,clock:()=>now,
+    expectedPin:Buffer.from(await crypto.subtle.digest('SHA-256',await crypto.subtle.exportKey('spki',pair.publicKey))).toString('hex'),
+    expectedBlob:sha},advance:ms=>now+=ms,count:()=>count};
 }
 test('only the pinned file crosses the binding and the stable grant survives early renewal',async()=>{
   const f=await trial('',true);
@@ -76,7 +83,7 @@ test('only the pinned file crosses the binding and the stable grant survives ear
   assert.equal(f.calls.filter(c=>c.startsWith('DELETE')).length,2);
   await assert.rejects(f.rpc.read(f.grant));
 });
-test('expired leases get replaced without reusing an expired token',async()=>{
+test('expired leases require denial before replacement and never reach the file',async()=>{
   const f=await trial();
   await f.rpc.read(f.grant);f.advance(3600001);await f.rpc.read(f.grant);
   assert.equal(f.count(),2);
@@ -102,7 +109,7 @@ for(const fault of ['suspend','global','admin','broad','expired','substitute','m
     await assert.rejects(f.rpc.identify());
     assert.equal(f.calls.filter(c=>c.startsWith('PUT')).length,0);
     if(['suspend','global','admin'].includes(fault))assert.equal(f.count(),0);
-    else assert.equal(f.calls.at(-1),'DELETE /installation/token');
+    else assert.equal(f.calls.filter(c=>c==='DELETE /installation/token').length,1);
   });
 }
 for(const fault of ['lost','mismatch']){
@@ -119,4 +126,45 @@ test('revoke failure and clock rollback cannot silently renew',async()=>{
     await f.rpc.read(f.grant);f.advance(delta);await assert.rejects(f.rpc.read(f.grant));
     assert.equal(f.count(),1);await assert.rejects(f.rpc.identify());
   }
+});
+
+test('qualification requests read only, checks two fresh sessions and confirms denial twice',async()=>{
+  const t=await trial();
+  assert.deepEqual(await qualifyRecoveryRead({...t.options,allowWrite:true}),{repository,sha,contents:'read',cycles:2});
+  const cycle=['GET /app/installations/'+installation,'POST /app/installations/'+installation+'/access_tokens',
+    'GET /installation/repositories?per_page=2','GET /repos/'+name+'/contents/'+path+'?ref=main',
+    'DELETE /installation/token','GET /installation/repositories?per_page=2'];
+  assert.deepEqual(t.calls,[...cycle,...cycle]);
+  assert.equal(t.count(),2);
+});
+for(const fault of ['write','alive','unclear','lost-delete','revoke','inventory','pin']){
+  test('read qualification stops on '+fault+' without a second grant',async()=>{
+    const t=await trial(fault);
+    if(fault==='inventory')t.options.expectedBlob='1'.repeat(40);
+    if(fault==='pin')t.options.expectedPin='1'.repeat(64);
+    await assert.rejects(qualifyRecoveryRead(t.options),e=>!String(e).includes('qualification-only-token'));
+    assert.equal(t.count(),fault==='pin'?0:1);
+    assert.equal(t.calls.filter(c=>c.startsWith('DELETE')).length,t.count());
+    if(fault==='write')assert.ok(!t.calls.some(c=>c.includes('/contents/')));
+    assert.ok(!t.calls.some(c=>c.startsWith('PUT')));
+  });
+}
+test('failed retirement during renewal cannot cause a second revoke or issuance',async()=>{
+  const t=await trial('alive');
+  await t.rpc.read(t.grant);
+  t.advance(3300000);
+  await assert.rejects(t.rpc.read(t.grant));
+  await assert.rejects(t.rpc.identify());
+  await t.close();
+  assert.equal(t.count(),1);
+  assert.equal(t.calls.filter(c=>c.startsWith('DELETE')).length,1);
+});
+
+test('local expiry cannot override a token still accepted by GitHub',async()=>{
+  const t=await trial('alive');
+  await t.rpc.read(t.grant);
+  t.advance(3601000);
+  await assert.rejects(t.rpc.read(t.grant));
+  assert.equal(t.count(),1);
+  assert.equal(t.calls.at(-1),'GET /installation/repositories?per_page=2');
 });

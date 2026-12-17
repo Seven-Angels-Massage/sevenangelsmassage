@@ -93,3 +93,23 @@ test('wrapped key storage rejects wrong identity, changed ciphertext and key rep
     await assert.rejects(read(copy,one));
   }
 });
+
+test('wrapped install withholds the pin if the saved row is unreadable and never overwrites it',async()=>{
+  const id=random(),key=await wrappingKey(),a=store();
+  const corrupt={...a,get:async k=>({...await a.get(k),pin:random()})};
+  await assert.rejects(installWrapped(corrupt,'approval',id,key));
+  assert.equal(a.map.size,1);
+  await assert.rejects(installWrapped(a,'approval',id,key));
+  await assert.rejects(installWrapped(store(new Map(),1),'verification',id,key));
+});
+test('reject decrypt-capable and exportable handles before reading either store',async()=>{
+  for(const [extractable,usages] of [[true,['wrapKey','unwrapKey']],[false,['wrapKey','unwrapKey','decrypt']]]){
+    const key=await crypto.subtle.generateKey({name:'AES-GCM',length:256},extractable,usages);
+    const a=store();
+    await assert.rejects(installWrapped(a,'approval',random(),key));
+    let read=false;
+    await assert.rejects(openWrapped({async get(){read=true;}},'verification',random(),random(),key));
+    assert.equal(read,false);
+    assert.equal(a.map.size,0);
+  }
+});

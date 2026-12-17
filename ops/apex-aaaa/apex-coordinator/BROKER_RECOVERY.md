@@ -756,3 +756,42 @@ two test objects. Each object confirmed a new instance after restart, verified
 a signature and rejected the wrong role and key. Test keys were discarded.
 This checks storage compatibility only. Separate host administration, real
 key recovery and production authority have not been demonstrated.
+
+### Separate signing processes and recovery read qualification
+
+Use signing_hosts.mjs to construct one role per trusted host. Supply only
+a read-only store adapter, a non-extractable AES-256-GCM handle with only
+unwrapKey usage, the reviewed public settings and the callbacks for that role.
+The approval handler receives its Access context from the runtime. The private
+verifier checks the owner's proof against an independent evidence source.
+Never expose the fixture, constructor, store, wrapping handle or a generic
+signing operation. Keep the installer outside both serving deployments.
+It needs wrap and unwrap privileges for a readback challenge. Withhold the
+public pin on any readback failure and quarantine the occupied store.
+Recheck on a fresh host against an independently held pin.
+
+The separate-process test uses synthetic identity and evidence. Passing it
+does not prove host isolation. Before provisioning, check who can read secrets
+or replace code on each service. Reject shared deployment credentials or any
+controller, broker or witness that can exercise either signer. Preserve the
+single-owner Access flow. Keep disabled trial Workers with old bindings out
+of both roles.
+
+For a separately authorized read trial, compare the full installation selection,
+all rules and both repository tips first. Verify the SPKI fingerprint against
+the key issuer's record. Keep the GitHub App's RSA material in its own private
+issuer. No personal key storage, chat, repository or CI secret is part of this
+procedure. If a protected import is unavailable, leave the App without a key.
+The App installation can write code. A read trial can only request Contents
+read and Metadata read on the pinned repository. Use review_selection with
+read_trial=True for that limited token. Its result cannot authorize a write.
+
+Call qualifyRecoveryRead privately with the reviewed public fingerprint and
+checkpoint blob. It performs two separate issue, read, revoke and denial cycles.
+Require HTTP 204 for revocation of a live token and 401 on the authenticated
+installation endpoint before proceeding. A public file read cannot prove
+revocation. Treat an ambiguous result as a hold. Reconcile all outstanding
+leases before retrying, including leases lost across crashes. Reissuance
+does not prove timed renewal. Verify actual renewal separately before use.
+Keep the update lock, operator admission and provider execution closed
+throughout qualification. No automatic switch or branch exception is allowed.
