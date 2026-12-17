@@ -102,7 +102,7 @@ export function operateNotification(storage,cur,c,actor,id,now){
     const minute=Math.floor(now/60000),cp=kv.get(CP);
     if(c.status==='verified'&&(!settled(cur)||!cp||cp.verified!==true||c.epoch!==cur.epoch||c.epoch!==cp.epoch||
        c.generation!==cp.generation||c.saved_at!==cp.savedAt||!eq(c.control,cur.observed)||!eq(cp.control,cur.observed)||
-       now<cp.savedAt||now-cp.savedAt>60000))return null;
+       now<cp.savedAt||now-cp.savedAt>=60000))return null;
     const proof=c.status==='verified'?`${cp.epoch}:${cp.savedAt}`:null;
     const prior=sql.exec('SELECT payload FROM warm_cycles WHERE minute=? OR proof=?',minute,proof).toArray()[0];
     if(prior)return {recorded:false,heartbeat:false};
@@ -115,10 +115,16 @@ export function operateNotification(storage,cur,c,actor,id,now){
   }
   if(c.op==='cycle-ack'){
     if(!positive(c.minute))return null;
-    const row=sql.exec('SELECT payload FROM warm_cycles WHERE minute=?',c.minute).toArray()[0];
+    const row=sql.exec('SELECT proof,payload FROM warm_cycles WHERE minute=? AND minute=(SELECT MAX(minute) FROM warm_cycles)',c.minute).toArray()[0];
     if(!row)return null;
     const p=JSON.parse(row.payload);
     if(p.actor!==actor||p.claim!==c.claim||p.heartbeat!=='in-flight')return null;
+    // Delivery can return after an ownership change, a stall or a later poll.
+    // Retain the original claim without granting readiness or retrying it.
+    const cp=kv.get(CP);
+    if(!settled(cur)||!cp||cp.verified!==true||cp.epoch!==cur.epoch||
+       row.proof!==String(cp.epoch)+':'+cp.savedAt||!eq(cp.control,cur.observed)||
+       now<p.at||now<cp.savedAt||now-cp.savedAt>=60000)return null;
     p.heartbeat='acknowledged';
     sql.exec('UPDATE warm_cycles SET payload=? WHERE minute=?',JSON.stringify(p),c.minute);
     return {acknowledged:true};

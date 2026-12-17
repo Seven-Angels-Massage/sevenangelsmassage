@@ -265,3 +265,152 @@ class ObservationTests(TestCase):
             self.assertEqual(r.observe_switch(2),"observed")
         self.assertEqual(list(item["observations"]),["api","cloudflare","full"])
         chat.assert_not_called()
+
+
+class ScheduledHealthTests(TestCase):
+    """Replay recorded dispatch gaps using a virtual clock, never remote probes."""
+    def setUp(self):
+        self.now=0.0
+        self.health=warm_service.CycleHealth(lambda:self.now)
+        self.proof=warm_runtime.Outcome("routine-checkpoint-verified",cycle={"epoch":3})
+
+    def verified(self):
+        ticket=self.health.begin()
+        self.health.finish(ticket,self.proof)
+        self.health.receipt(ticket,"acknowledged")
+        self.assertEqual(self.health.status(),"ready")
+        return ticket
+
+    def test_no_ack_for_unverified_or_standby_even_with_a_delivery_result(self):
+        for status in ("standby","held","busy","api-verified","routine-verified"):
+            ticket=self.health.begin()
+            self.health.finish(ticket,warm_runtime.Outcome(status))
+            self.health.receipt(ticket,"acknowledged")
+            self.assertNotEqual(self.health.status(),"ready")
+        self.health.invalidate(standby=True)
+        self.assertEqual(self.health.status(),"standby")
+        self.assertIsNone(self.health.transition())
+
+    def test_only_new_proof_and_its_own_receipt_can_clear_an_incident(self):
+        old=self.verified()
+        self.now=91
+        self.assertEqual(self.health.transition(),"cycle-scheduler-stale")
+        self.now=713
+        self.assertIsNone(self.health.transition())
+        fresh=self.health.begin()
+        self.health.receipt(old,"acknowledged")
+        self.assertEqual(self.health.status(),"verification-pending")
+        self.health.finish(fresh,self.proof)
+        self.assertEqual(self.health.status(),"heartbeat-pending")
+        self.health.receipt(fresh,"held-uncertain")
+        self.assertIsNone(self.health.transition())
+        self.now+=60
+        self.verified()
+        self.assertEqual(self.health.transition(),"cycle-recovered")
+        self.assertIsNone(self.health.transition())
+
+    def test_late_or_superseded_reply_cannot_make_service_ready(self):
+        first=self.health.begin()
+        self.health.finish(first,self.proof)
+        self.now=60
+        self.assertFalse(self.health.current(first))
+        self.health.receipt(first,"acknowledged")
+        self.assertEqual(self.health.status(),"heartbeat-pending")
+        second=self.health.begin()
+        self.health.finish(second,self.proof)
+        self.health.invalidate()
+        self.health.receipt(second,"acknowledged")
+        self.assertEqual(self.health.status(),"verification-pending")
+
+    def test_delivery_and_verification_have_distinct_stable_reasons(self):
+        for has_proof in (False,True):
+            h=warm_service.CycleHealth(lambda:self.now)
+            for t in (0,30,60,90,120,240):
+                self.now=t
+                if t%60==0:
+                    ticket=h.begin()
+                    h.finish(ticket,self.proof if has_proof else warm_runtime.Outcome("held"))
+                reason="cycle-heartbeat-pending" if has_proof else "cycle-verification-pending"
+                self.assertEqual(h.transition(),reason if t==90 else None)
+
+    def test_delayed_heartbeat_worker_discards_old_queue_without_remote_call(self):
+        reporter=Mock()
+        svc=warm_service.Service(Mock(),reporter,rpc=Mock(),actor="northflank",
+                                 secret=SECRET,clock=lambda:self.now)
+        ticket=svc.cycles.begin()
+        svc.cycles.finish(ticket,self.proof)
+        svc.beat=(ticket,self.proof)
+        self.now=629
+        svc.beat_hint=Mock()
+        svc.beat_hint.wait.side_effect=[None]
+        svc.notice_hint=Mock()
+        svc.notice_hint.set.side_effect=svc.stop.set
+        svc.heartbeat_loop()
+        reporter.scheduled.assert_not_called()
+        self.assertIsNone(svc.beat)
+        self.assertFalse(svc.beat_busy)
+
+    def test_webhook_cannot_refresh_scheduler_or_clear_stall(self):
+        svc=warm_service.Service(Mock(),Mock(),rpc=Mock(),actor="northflank",
+                                 secret=SECRET,clock=lambda:self.now,wall=lambda:NOW)
+        svc.cycles.begin()
+        self.now=629
+        self.assertEqual(svc.admit(*event()),204)
+        self.assertTrue(svc.control_hint.is_set())
+        self.assertEqual(svc.cycles.status(),"scheduler-stale")
+        svc.rpc.assert_not_called()
+
+    def test_no_external_ticks_and_process_stalls_do_not_produce_catchup_bursts(self):
+        for gap in (713,604,594,428,482,400,374,446,629):
+            for stall in (False,True):
+                self.now=0
+                starts=[]
+                def tick(*,scheduled):
+                    self.assertTrue(scheduled)
+                    starts.append(self.now)
+                    if stall and len(starts)==1:
+                        self.now+=gap
+                    return self.proof
+                svc=warm_service.Service(Mock(tick=tick),Mock(),rpc=Mock(),actor="northflank",
+                                         secret=SECRET,clock=lambda:self.now)
+                def wait(delay):
+                    self.assertGreater(delay,0)
+                    self.now+=delay
+                    if self.now>gap+125:
+                        svc.stop.set()
+                svc.control_hint=Mock(wait=wait)
+                svc.control_loop()
+                self.assertEqual(starts,[s for s in range(0,gap+126,60) if s==0 or not stall or s>gap])
+                svc.rpc.assert_not_called()
+
+    def test_readiness_is_loopback_only_and_independent_of_liveness(self):
+        svc=warm_service.Service(Mock(),Mock(),rpc=Mock(),actor="northflank",
+                                 secret=SECRET,clock=lambda:self.now)
+        server=warm_service.Server(("127.0.0.1",0),svc)
+        listener=Thread(target=server.serve_forever,kwargs={"poll_interval":.01},daemon=True)
+        listener.start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        def get(path):
+            c=HTTPConnection("127.0.0.1",server.server_port,timeout=2)
+            try:
+                c.request("GET",path)
+                response=c.getresponse()
+                self.assertEqual(response.read(),b"")
+                return response.status
+            finally:
+                c.close()
+        with patch.object(svc,"alive",return_value=True):
+            self.assertEqual(get("/health"),204)
+            self.assertEqual(get("/ready"),503)
+            ticket=svc.cycles.begin()
+            svc.cycles.finish(ticket,self.proof)
+            self.assertEqual(get("/ready"),503)
+            svc.cycles.receipt(ticket,"acknowledged")
+            self.assertEqual(get("/ready"),204)
+            self.now=91
+            self.assertEqual(get("/ready"),503)
+            self.assertEqual(get("/health"),204)
+            with patch.object(server,"server_address",("0.0.0.0",server.server_port)):
+                self.assertEqual(get("/ready"),404)
+        svc.rpc.assert_not_called()

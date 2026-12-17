@@ -15,6 +15,7 @@ import re
 
 import warm_shadow
 import controller as dns
+from warm_notifications import VERIFIED
 
 WEBHOOK_PATH="/github-apex"
 POLL=60.0
@@ -24,6 +25,93 @@ MAX_HTTP=4
 HTTP_TIMEOUT=3.0
 REPORT_INTERVAL=60.0
 STOP_TIMEOUT=8.0
+FRESH_SECONDS=90.0  # same deadline used by resident_shadow
+
+
+class CycleHealth:
+    """Process-local observations only. No RPC, secrets, authority or automatic restart."""
+    def __init__(self,clock):
+        self.clock=clock
+        self.lock=Lock()
+        self.started=self.verified=self.acknowledged=None
+        self.ticket=0
+        self.standby=False
+        self.incident=None
+
+    def begin(self):
+        with self.lock:
+            self.ticket+=1
+            self.started=self.clock()
+            return self.ticket
+
+    def invalidate(self,standby=False):
+        with self.lock:
+            self.ticket+=1
+            self.standby=standby
+            self.verified=self.acknowledged=None
+
+    def finish(self,ticket,outcome):
+        with self.lock:
+            if ticket!=self.ticket:
+                return
+            self.standby=outcome.status=="standby"
+            if outcome.status in VERIFIED and outcome.cycle:
+                self.verified=self.started
+            else:
+                self.verified=self.acknowledged=None
+
+    def current(self,ticket):
+        with self.lock:
+            return ticket==self.ticket and 0<=self.clock()-self.started<POLL
+
+    def receipt(self,ticket,result):
+        with self.lock:
+            if ticket!=self.ticket:
+                return
+            # A late response must not advance the evidence clock.
+            if (result=="acknowledged" and self.verified==self.started and
+                    self.started is not None and 0<=self.clock()-self.started<POLL):
+                self.acknowledged=self.started
+            else:
+                self.acknowledged=None
+
+    def _status(self,now):
+        if self.started is None:
+            return "starting"
+        if not 0<=now-self.started<=FRESH_SECONDS:
+            return "scheduler-stale"
+        if self.standby:
+            return "standby"
+        if self.verified is None or not 0<=now-self.verified<=FRESH_SECONDS:
+            return "verification-pending"
+        if self.acknowledged is None or not 0<=now-self.acknowledged<=FRESH_SECONDS:
+            return "heartbeat-pending"
+        return "ready"
+
+    def status(self):
+        with self.lock:
+            return self._status(self.clock())
+
+    def transition(self):
+        # Suppress transient dispatch jitter. Report a single incident and
+        # only clear it on a fresh verified, acknowledged scheduled cycle.
+        with self.lock:
+            now=self.clock()
+            status=self._status(now)
+            if status in ("standby","starting"):
+                self.incident=None
+            elif status=="ready":
+                if self.incident is not None:
+                    reported=self.incident[1]
+                    self.incident=None
+                    if reported:
+                        return "cycle-recovered"
+            else:
+                since,reported=self.incident or (now,False)
+                if not reported and (status=="scheduler-stale" or now-since>=FRESH_SECONDS):
+                    self.incident=(since,True)
+                    return "cycle-"+status
+                self.incident=(since,reported)
 
 
 class Service:
@@ -50,6 +138,7 @@ class Service:
         self.seen=OrderedDict()
         self.beat=None
         self.beat_busy=False
+        self.cycles=CycleHealth(clock)
         self.threads=[]
         self.started=False
 
@@ -87,6 +176,7 @@ class Service:
             raise RuntimeError("Service instance cannot be restarted")
         self.started=True
         for name,fn in (("control",self.control_loop),("heartbeat",self.heartbeat_loop),
+                        ("monitor",self.monitor_loop),
                         ("switch",self.switch_loop),("notice",self.notice_loop)):
             t=Thread(target=self.protect,args=(name,fn),name="apex-"+name,daemon=True)
             self.threads.append(t);t.start()
@@ -118,6 +208,12 @@ class Service:
     def alive(self):
         return self.started and not self.stop.is_set() and all(t.is_alive() for t in self.threads)
 
+    def monitor_loop(self):
+        while not self.stop.wait(5):
+            label=self.cycles.transition()
+            if label:
+                self.emit(label)
+
     def control_loop(self):
         due=self.clock()
         while not self.stop.is_set():
@@ -127,6 +223,7 @@ class Service:
             now=self.clock()
             scheduled=now>=due
             if scheduled:
+                ticket=self.cycles.begin()
                 due=now+self.poll_period
             try:
                 outcome=self.runtime.tick(scheduled=scheduled)
@@ -139,12 +236,16 @@ class Service:
                     # Fresh vector evidence, not an untrusted webhook decision.
                     self.control_hint.set()
                 if scheduled:
+                    self.cycles.finish(ticket,outcome)
                     with self.lock:
-                        self.beat=outcome
+                        self.beat=(ticket,outcome)
                         self.beat_hint.set()
+                elif outcome.status!="idle":
+                    self.cycles.invalidate(outcome.status=="standby")
                 if outcome.status in {"held","held-unsettled","held-eligibility","superseded","discovery-superseded"}:
                     self.emit("control-"+outcome.status)
             except Exception:
+                self.cycles.invalidate()
                 self.emit("control-held")
             # A successful operation may have set another hint. A failed
             # operation is never automatically retried immediately.
@@ -160,11 +261,15 @@ class Service:
                 self.beat_busy=value is not None
             if self.stop.is_set():break
             if value is not None:
+                ticket,outcome=value
+                result=None
                 try:
-                    self.heartbeat_reporter.scheduled(value)
+                    if self.cycles.current(ticket):
+                        result=self.heartbeat_reporter.scheduled(outcome)
                 except Exception:
                     self.emit("heartbeat-held")
                 finally:
+                    self.cycles.receipt(ticket,result)
                     with self.lock:self.beat_busy=False
                     self.notice_hint.set()
 
@@ -263,7 +368,10 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
 
     def do_GET(self):
-        if self.path!="/health":
+        if self.path=="/ready" and self.server.server_address[0]=="127.0.0.1":
+            svc=self.server.service
+            self.finish_with(204 if svc.alive() and svc.cycles.status()=="ready" else 503)
+        elif self.path!="/health":
             self.finish_with(404)
         else:
             # Process liveness, NOT DNS eligibility or provider authority.

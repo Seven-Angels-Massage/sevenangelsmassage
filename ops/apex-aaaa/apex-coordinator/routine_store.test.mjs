@@ -223,3 +223,28 @@ test('Python control property order matches canonical JS vector without acceptin
   const changed={...reversed,'4':{mode:'STOP',revision:reversed['4'].revision}};
   assert.equal(f.request({op:'probe-reserve',epoch:f.get().epoch,control:changed,scope:'routine',count:4}).accepted,false);
 });
+
+test('a late or superseded heartbeat cannot report a recovery after restart',ctx=>{
+  for(const cause of ['late','rollback','changed-control','new-proof','later-held']){
+    const f=fixture(ctx);f.seed();f.advance(1000);
+    const save=()=>f.request({op:'checkpoint-save',...f.context(),generation:1,source:h('a'),payload});
+    assert.ok(save().accepted);
+    const c={op:'cycle-record',status:'verified',duration_ms:500,...f.context(),generation:1,saved_at:f.cp().savedAt};
+    const first=f.request(c).result;
+    assert.ok(first.heartbeat);
+    f.reopen();
+    if(cause==='late')f.advance(60000);
+    if(cause==='rollback')f.advance(-1);
+    if(cause==='changed-control'){
+      const stop={...control,'25':{mode:'STOP',revision:'2026-12-13T00:01:00Z'}};
+      assert.ok(f.request({op:'observe',control:stop}).accepted);
+    }
+    if(cause==='new-proof'){f.advance(1000);assert.ok(save().accepted);}
+    if(cause==='later-held'){
+      f.advance(50000);
+      assert.ok(f.request({...c,status:'held'}).result.recorded);
+    }
+    assert.equal(f.request({op:'cycle-ack',minute:first.minute,claim:first.claim}).accepted,false,cause);
+    assert.equal(f.storage.sql.exec('SELECT COUNT(*) AS n FROM warm_cycles WHERE proof IS NOT NULL').toArray()[0].n,1);
+  }
+});

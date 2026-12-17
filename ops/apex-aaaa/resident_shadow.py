@@ -44,10 +44,10 @@ class ResidentFixture(IntegratedService):
         return coordinator
 
 
-def health(server):
+def health(server,path="/health"):
     with_health = HTTPConnection("127.0.0.1", server.server_port, timeout=5)
     try:
-        with_health.request("GET", "/health")
+        with_health.request("GET", path)
         reply = with_health.getresponse()
         reply.read()
         return reply.status
@@ -124,7 +124,7 @@ def main(argv=None):
             return result
 
         fixture.components.reporter.scheduled = verified_schedule
-        service = fixture.components.service(secret=secrets.token_bytes(32),
+        service = fixture.components.service(secret=secrets.token_bytes(32),log=lambda label:print(label,flush=True),
                                              poll=60, report_interval=60)
         # No public write, webhook or configuration endpoint: only loopback.
         server = Server(("127.0.0.1", args.port), service)
@@ -144,11 +144,12 @@ def main(argv=None):
 
         # No ready marker until the first real scheduled verification finishes.
         startup_deadline = time.monotonic() + 90
-        while not cycle_ready.wait(.25):
+        while not cycle_ready.is_set() or health(server,"/ready")!=204:
             if stopping:
                 return 0
             check_live()
             assert time.monotonic() < startup_deadline, "no verified initial scheduled cycle"
+            time.sleep(.25)
         check_live()
         check_settled()
         print("RESIDENT_BROKER_PROCESS", fixture.co.transport.process.pid,
@@ -171,6 +172,7 @@ def main(argv=None):
                 last_report = now
             if args.qualify_seconds and now-began >= args.qualify_seconds:
                 assert count >= (2 if args.qualify_seconds >= 65 else 1), "no independent second verified cycle"
+                assert health(server,"/ready")==204, "resident scheduled evidence is not fresh"
                 check_settled()
                 print("RESIDENT_BROKER_PROCESS", fixture.co.transport.process.pid,
                       fixture.co.transport.requests, flush=True)
