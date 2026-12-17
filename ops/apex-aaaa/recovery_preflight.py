@@ -33,7 +33,7 @@ def _repository(repo):
              repo["archived"] is False and repo["disabled"] is False)
 
 
-def _rules(rows):
+def _rules(rows, *, vault_only=False):
     expected = {
         HISTORY: ("branch", "~ALL", {"creation", "deletion", "non_fast_forward"}),
         TAGS: ("tag", "~ALL", {"creation", "update", "deletion", "non_fast_forward"}),
@@ -44,10 +44,18 @@ def _rules(rows):
         key = row["id"]
         _require(type(key) is int and key in expected)
         target, pattern, kinds = expected.pop(key)
+        actors = row["bypass_actors"]
+        if vault_only and key == LOCK:
+            _require(type(actors) is list and len(actors) == 1 and
+                     type(actors[0]["actor_id"]) is int and
+                     actors[0] == {"actor_type": "Integration", "actor_id": APP,
+                                   "bypass_mode": "always"})
+        else:
+            _require(actors == [])
         _require(row["source_type"] == "Repository" and row["source"] == REPO and
                  row["target"] == target and row["enforcement"] == "active" and
                  row["conditions"] == {"ref_name": {"include": [pattern], "exclude": []}} and
-                 row["bypass_actors"] == [] and type(row["rules"]) is list and
+                 type(row["rules"]) is list and
                  len(row["rules"]) == len(kinds) and
                  {rule["type"] for rule in row["rules"]} == kinds)
 
@@ -67,9 +75,16 @@ def compare_inventory(incumbent, candidate, blob):
 
 def review_locked(*, repo, actions, branches, tags, rulesets, tree, incumbent, candidate):
     """Review the locked copy only. Use a tree from the captured main commit."""
+    return _review_copy(repo=repo, actions=actions, branches=branches, tags=tags,
+                        rulesets=rulesets, tree=tree, incumbent=incumbent,
+                        candidate=candidate, vault_only=False)
+
+
+def _review_copy(*, repo, actions, branches, tags, rulesets, tree, incumbent,
+                 candidate, vault_only):
     try:
         _repository(repo)
-        _rules(rulesets)
+        _rules(rulesets, vault_only=vault_only)
         _require(actions["enabled"] is False and tags == [] and
                  type(branches) is list and len(branches) == 1 and
                  branches[0]["name"] == "main" and branches[0]["protected"] is True)
@@ -78,7 +93,7 @@ def review_locked(*, repo, actions, branches, tags, rulesets, tree, incumbent, c
         _require(file["path"] == ordinary_state.PATH and file["type"] == "blob" and
                  file["mode"] == "100644")
         digest = compare_inventory(incumbent, candidate, file["sha"])
-        return {"inventory": digest, "locked": True, "write_authorized": False}
+        return {"inventory": digest, "locked": not vault_only, "write_authorized": False}
     except Exception:
         raise ValueError("Recovery copy or protections unverified") from None
 
@@ -108,3 +123,27 @@ def review_selection(app_id, installation_id, installation, selected, effective,
         return REPOSITORY
     except Exception:
         raise ValueError("Recovery installation or credential scope unverified") from None
+
+
+def review_vault_window(*, locked, current, before_tip, current_tip, restored=False):
+    """Compare two administrator captures before the first inventory write.
+
+    Only the update rule may change. The same untouched inventory and tip
+    must survive a no-write rollback. A real write needs separate settlement.
+    The caller must collect the full captures independently of the issuer.
+    """
+    try:
+        _require(type(restored) is bool and type(locked) is dict and type(current) is dict
+                 and type(before_tip) is str and before_tip == current_tip
+                 and len(before_tip) == 40 and before_tip != "0" * 40
+                 and all(c in "0123456789abcdef" for c in before_tip))
+        for capture in (locked, current):
+            _require(capture["branches"][0]["commit"]["sha"] == before_tip)
+        prior = review_locked(**locked)
+        result = _review_copy(**current, vault_only=not restored)
+        _require(result["inventory"] == prior["inventory"] and
+                 locked["candidate"] == current["candidate"])
+        return dict(inventory=prior["inventory"], tip=before_tip,
+                    vault_exception=not restored, write_authorized=False)
+    except Exception:
+        raise ValueError("Vault protection or rollback evidence held") from None

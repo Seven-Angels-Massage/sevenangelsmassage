@@ -110,3 +110,58 @@ class RecoveryReview(TestCase):
         app["permissions"] = read
         with self.assertRaises(ValueError):
             verify(read)
+
+    def window(self):
+        tip = "a" * 40
+        locked = deepcopy(self.evidence)
+        locked["branches"][0]["commit"] = {"sha": tip}
+        current = deepcopy(locked)
+        current["rulesets"][0]["bypass_actors"] = [
+            dict(actor_type="Integration", actor_id=audit.APP, bypass_mode="always")]
+        return dict(locked=locked, current=current, before_tip=tip, current_tip=tip)
+
+    def test_only_vault_update_exception_then_restoration_without_any_write(self):
+        args = self.window()
+        with self.assertRaises(ValueError):
+            audit.review_locked(**args["current"])
+        report = audit.review_vault_window(**args)
+        self.assertTrue(report["vault_exception"])
+        self.assertFalse(report["write_authorized"])
+        with self.assertRaises(ValueError):
+            audit.review_vault_window(**args, restored=True)
+        args["current"]["rulesets"][0]["bypass_actors"].clear()
+        restored = audit.review_vault_window(**args, restored=True)
+        self.assertFalse(restored["vault_exception"])
+        self.assertFalse(restored["write_authorized"])
+        self.assertEqual(restored["inventory"], report["inventory"])
+        with self.assertRaises(ValueError):
+            audit.review_vault_window(**args)
+
+    def test_vault_window_refuses_unapproved_app_role_or_rule_change(self):
+        for patch in (dict(actor_id=6257558), dict(actor_id=audit.INSTALLATION),
+                      dict(actor_id=float(audit.APP)), dict(actor_type="Team"),
+                      dict(bypass_mode="pull_request"), dict(bypass_mode="exempt")):
+            args = self.window()
+            args["current"]["rulesets"][0]["bypass_actors"][0].update(patch)
+            with self.assertRaises(ValueError):
+                audit.review_vault_window(**args)
+        for i in range(3):
+            args = self.window()
+            rules = args["current"]["rulesets"]
+            rules[i]["bypass_actors"].append(dict(rules[0]["bypass_actors"][0]))
+            with self.assertRaises(ValueError):
+                audit.review_vault_window(**args)
+
+    def test_vault_window_rejects_drift_even_when_blob_matches(self):
+        for mutate in (lambda a: a.update(current_tip="b"*40),
+                       lambda a: a["current"]["branches"][0]["commit"].update(sha="c"*40),
+                       lambda a: a["locked"]["branches"][0].pop("commit"),
+                       lambda a: a["current"]["actions"].update(enabled=True),
+                       lambda a: a["current"]["rulesets"][0].update(enforcement="disabled"),
+                       lambda a: a["current"]["tree"].update(truncated=True),
+                       lambda a: a["current"].update(tags=[dict(name="unexpected")]),
+                       lambda a: a.update(restored=1)):
+            args = self.window()
+            mutate(args)
+            with self.assertRaises(ValueError):
+                audit.review_vault_window(**args)
