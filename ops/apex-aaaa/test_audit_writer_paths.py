@@ -53,3 +53,20 @@ class Paths(TestCase):
         self.assertNotIn("schedule", jobs["bunny-watch"]["if"])
         self.assertIn("publication-artifact-id",jobs["switch"]["outputs"])
         self.assertIn("steps.apply.outputs.applied",jobs["switch"]["steps"][-1]["if"])
+
+    def test_private_rollback_and_witness_inputs(self):
+        for name in ('SAM_WITNESS_PKCS8', 'SAM_OBSERVER_PKCS8', 'SAM_WIF_PKCS8',
+                     'APEX_ROLLBACK_CLOUDFLARE_TOKEN', 'APEX_ENROLLMENT_DESEC',
+                     'APEX_ROLLBACK_RECOVERY_PKCS8'):
+            job = 'permissions: read-all\njobs: {x: {env: {IN: "${{ secrets.' + name + ' }}"}}}'
+            self.assertEqual(audit(job), {'x': [name]})
+
+    def test_wrapping_material_never_belongs_in_actions(self):
+        job = 'permissions: read-all\njobs: {x: {env: {ALIAS: "${{ secrets.WRAP }}"}}}'
+        self.assertEqual(audit(job), {'x': ['review-private-wrapping-key']})
+
+    def test_shadowed_permissions_do_not_pass(self):
+        for fields in ('permissions: write-all, permissions: read-all',
+                       'env: {A: DESEC_APEX_A_TOKEN}, env: {}', '<<: {permissions: read-all}'):
+            with self.assertRaises(ValueError):
+                audit('jobs: {x: {' + fields + '}}')

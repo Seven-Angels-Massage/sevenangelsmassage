@@ -6,12 +6,22 @@ import yaml
 
 TOKEN = re.compile(
     r'\b(?:(?:CLOUDFLARE_APEX_AAAA|DESEC_APEX_(?:AAAA|A|BULK))_TOKEN|'
-    r'SAM_RECOVERY_PKCS8|APEX_(?:PRIVATE_(?:CLOUDFLARE|DESEC|RECOVERY|ISSUE_READER)|'
+    r'SAM_(?:RECOVERY|WITNESS|OBSERVER|WIF)_PKCS8|APEX_(?:PRIVATE_(?:CLOUDFLARE|DESEC|RECOVERY|ISSUE_READER)|'
+    r'(?:ENROLLMENT|ROLLBACK)_(?:CLOUDFLARE|DESEC|RECOVERY)(?:_TOKEN|_PKCS8)?|'
     r'ADMISSION_(?:ACTIONS|NORTHFLANK)_KEY|OPERATOR_(?:APPROVAL|VERIFIER)_KEY|'
     r'(?:REQUEST|OBSERVER|AUDIT|APPROVAL|VERIFIER)_SIGNING_PKCS8))\b', re.I)
 
+class StrictWorkflow(yaml.BaseLoader):
+    # Never let a duplicate env, permissions or jobs key hide the first value.
+    def construct_mapping(self, node, deep=False):
+        mapping = super().construct_mapping(node, deep)
+        if len(mapping) != len(node.value) or '<<' in mapping:
+            raise ValueError("Ambiguous workflow mapping")
+        return mapping
+
+
 def audit(source):
-    doc = yaml.load(source, Loader=yaml.BaseLoader)
+    doc = yaml.load(source, Loader=StrictWorkflow)
     def flags(obj):
         # A legacy environment alias can hold a read-only observer secret.
         # Inspect values, not the names of the destination variables.
@@ -20,6 +30,8 @@ def audit(source):
         found={m.upper() for m in TOKEN.findall(values)}
         if re.search(r'secrets\s*\[|toJSON\s*\(\s*secrets\s*\)|secrets": "inherit"',raw,re.I):
             found.add('review-indirect-secrets')
+        if re.search(r'\bsecrets\s*\.\s*(?:WRAP|APEX_(?:ROLLBACK|ENROLLMENT)_WRAP)\b', raw, re.I):
+            found.add('review-private-wrapping-key')
         return found
     result={}
     shared=flags({k:v for k,v in doc.items() if k in ('env','defaults')})
