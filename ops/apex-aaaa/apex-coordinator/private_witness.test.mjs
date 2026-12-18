@@ -31,6 +31,23 @@ function database(){
 }
 const reviewedPins={enrollment:'32ea6ba360d3234eed232dee8fb7fe618b92fa3771127921aa6cacbeb276fea2',
   rollback:'550325acb30250b4e596e581b782a918a5de83dd96153d233d3ac1bde1018f23'};
+function fixtureStore(env,role,getData){
+  delete env.APEX_PRIVATE_CLOUDFLARE;
+  delete env.APEX_PRIVATE_DESEC;
+  const identity={role,domain,expires:Date.now()+120000,cloudflare:random(),desec:random()};
+  env.APEX_PROVIDER_SERVICE={
+    identify:()=>structuredClone(identity),
+    read({op,role:requested,grant}){
+      assert.equal(requested,role);
+      assert.equal(grant,identity[op==='mirror'?'desec':'cloudflare']);
+      if(op==='mirror')return Response.json(getData().desec);
+      const result=op==='apex'?getData().cloudflare:[
+        {type:'CNAME',name:'www.'+domain,content:'sevenangelsmassage.pages.dev',proxied:true}];
+      return Response.json({success:true,result,result_info:{page:1,total_pages:1,count:result.length,total_count:result.length}});
+    }
+  };
+}
+
 async function scenario(t,fault='',owner='actions',paired=false){
   let now=Date.now(),lookups=0,curls=0,discovery=0,source=0,posts=0,auth=0,replay;
   const clock=()=>now;
@@ -190,6 +207,8 @@ async function scenario(t,fault='',owner='actions',paired=false){
     APEX_PRIVATE_CHAT:'https://chat.googleapis.com/v1/spaces/mock/messages?key=mock&token=mock',
     APEX_PRIVATE_HEARTBEAT:'https://sm.hetrixtools.net/hb/?s=mock'};
   if(paired)Object.assign(env,{APEX_RECOVERY_ROLE:'enrollment',APEX_RECOVERY_KEY_PIN:reviewedPins.enrollment});
+  let sample;
+  if(paired==='store')fixtureStore(env,'enrollment',()=>sample);
   if(fault==='broker-key')env.SAM_WIF_PKCS8=der(identity);
   if(fault==='profile')env.APEX_WITNESS_PROFILE=JSON.stringify({...config,witness:raw(pair())});
   const {grants,custody}=await prepareCustody(env);
@@ -239,6 +258,7 @@ async function scenario(t,fault='',owner='actions',paired=false){
     cp.payload=payload;
     const saved={version:3,phase:'paused',records:[],retired:[],closed_at:control['32'].revision};
     const data={control,cloudflare,desec,payload,saved};
+    sample=structuredClone(data);
     const baseline=await digest((await prepareBaseline(data)).manifest);
     const blob=await blobSha(new TextEncoder().encode(encode(saved)));
     const pins={baseline,blob,admission:'disabled',epoch,generation:cp.generation,
@@ -436,6 +456,7 @@ async function regionalInstallation(t,paired=false){
       assert.equal(state().owner,null);
       for(const k of ['APEX_PRIVATE_CLOUDFLARE','APEX_PRIVATE_DESEC','APEX_RECOVERY_KEY_PIN'])env[k]=random();
       if(paired)Object.assign(env,{APEX_RECOVERY_ROLE:'rollback',APEX_RECOVERY_KEY_PIN:reviewedPins.rollback});
+      if(paired==='store')fixtureStore(env,'rollback',()=>input);
       const {grants}=await prepareCustody(env);
       const auth=await signOp('activate',from,to,old,grants);
       const next=state().epoch+1,pin=env.APEX_RECOVERY_KEY_PIN;
@@ -574,6 +595,35 @@ test('paired rollback is unavailable for a controller promotion',async t=>{
   const f=await regionalInstallation(t,true);
   assert.equal(await f.install(),true);
   const move=await f.freeze('northflank');
+  assert.equal(await move.activate(),false);
+  assert.equal(move.used(),false);
+  assert.equal(f.state().owner,null);
+});
+
+
+test('paired private stores complete disabled enrollment and rollback without DNS tokens on the broker',async t=>{
+  const f=await regionalInstallation(t,'store');
+  assert.equal(await f.install(),true);
+  const before=f.ledger().enrolled.grants;
+  const move=await f.freeze('actions');
+  assert.equal(f.state().owner,null);
+  assert.equal(await move.activate(),true);
+  for(const k of ['cloudflare','desec','recovery'])
+    assert.notEqual(f.ledger().enrolled.grants[k],before[k]);
+  assert.equal(f.state().owner,'actions');
+  assert.equal(f.kv.get('native-actions-policy-v1').enabled,false);
+  assert.equal(await move.activate(),false);
+});
+for(const [name,alter] of [
+  ['mixed access',e=>e.APEX_PRIVATE_CLOUDFLARE=random()],
+  ['unbound store',e=>delete e.APEX_PROVIDER_SERVICE],
+  ['incomplete provider snapshot',e=>e.APEX_PROVIDER_SERVICE.read=()=>Response.json([])],
+  ['wrong store role',e=>{const get=e.APEX_PROVIDER_SERVICE.identify;e.APEX_PROVIDER_SERVICE.identify=()=>({...get(),role:'enrollment'});}]
+])test('paired private store refuses '+name+' before standby token use',async t=>{
+  const f=await regionalInstallation(t,'store');
+  assert.equal(await f.install(),true);
+  const move=await f.freeze('actions');
+  alter(move.env);
   assert.equal(await move.activate(),false);
   assert.equal(move.used(),false);
   assert.equal(f.state().owner,null);

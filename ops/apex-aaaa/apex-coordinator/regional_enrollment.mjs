@@ -1,5 +1,6 @@
 // Private broker-side dry run. No installer, grant replacement, persistent
 // write, signing-host secret, HTTP endpoint or activation path.
+import {reviewStore} from './provider_binding.mjs';
 import {check,digest,exact,same} from './native_inventory.mjs';
 import {enrollmentReview} from './enrollment_review.mjs';
 import {boundObserver,pinnedRoles,reviewCustody} from './native_custody.mjs';
@@ -20,7 +21,10 @@ const brokerKeys=[
 ];
 function reviewHost(env,role){
   const labelled=Object.hasOwn(env,'APEX_RECOVERY_ROLE');
-  check(exact(env,labelled?[...brokerKeys,'APEX_RECOVERY_ROLE']:brokerKeys)&&
+  const isolated=Object.hasOwn(env,'APEX_PROVIDER_SERVICE');
+  const keys=isolated?[...brokerKeys.filter(k=>!['APEX_PRIVATE_CLOUDFLARE','APEX_PRIVATE_DESEC'].includes(k)),
+    'APEX_PROVIDER_SERVICE']:brokerKeys;
+  check((!isolated||labelled)&&exact(env,labelled?[...keys,'APEX_RECOVERY_ROLE']:keys)&&
     (labelled?role!==undefined&&env.APEX_RECOVERY_ROLE===role:role===undefined&&env.APEX_RECOVERY_ROLE===undefined));
 }
 const hash=x=>typeof x==='string'&&/^[0-9a-f]{64}$/.test(x)&&!/^0+$/.test(x);
@@ -82,6 +86,7 @@ export async function reviewRegionalEnrollment({env,input,objectId,oldGrants,pro
       return {next,report};
     }
     const initial=await inspect();
+    await reviewStore(env,stage.input,current);
     const observer=await boundObserver(env,pinnedRoles(env));
     const baseline=await reviewPrivateBaseline({input:stage.input,pins:review,recoveryRole:role,observer,readControls,
       clock:current,reader:{identify:()=>reader.identify(),async read(grant){
@@ -89,6 +94,7 @@ export async function reviewRegionalEnrollment({env,input,objectId,oldGrants,pro
         check(same(initial,await inspect()));
         return reader.read(grant);
       }}});
+    await reviewStore(env,stage.input,current);
     check(same(await readControls(),stage.input.control)&&same(initial,await inspect()));
     const receipt=await digest({anchors,next:initial.next,baseline});
     guard();
@@ -130,12 +136,14 @@ export async function reviewRegionalTransfer({env,input,regional,manifest,histor
     current();
   }
   await inspect();
+  await reviewStore(env,data,current);
   const observer=await boundObserver(env,pinnedRoles(env));
   const baseline=await reviewPrivateBaseline({input:data,pins,recoveryRole:role,observer,readControls,
     owner:body.to,clock:current,reader:{identify:()=>reader.identify(),async read(grant){
       await inspect();
       return reader.read(grant);
     }}});
+  await reviewStore(env,data,current);
   check(same(await readControls(),data.control));
   await inspect();
   const receipt=await digest({authorization,history,baseline,owner:body.to,epoch:pins.epoch,generation});

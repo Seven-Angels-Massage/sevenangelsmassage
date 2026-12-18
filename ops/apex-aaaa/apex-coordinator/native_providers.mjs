@@ -1,3 +1,5 @@
+import {submitClaim} from './provider_dispatch.mjs';
+import {storeReader,cf,ds} from './provider_binding.mjs';
 import {observerCapabilities} from './observer_runtime.mjs';
 import {recoveryBinding,path} from './recovery_binding.mjs';
 import {prepareCustody,boundObserver} from './native_custody.mjs';
@@ -10,8 +12,6 @@ import {createPrivateBroker} from './private_broker.mjs';
 import {check,same,encode,digest,inventory,ordinary,view,rrsets,pair,recovery,blobSha,timestamp,types,domain} from './native_inventory.mjs';
 import {derive,batch} from './native_plan.mjs';
 const issueRepo='https://api.github.com/repos/Seven-Angels-Massage/sevenangelsmassage';
-const cf='https://api.cloudflare.com/client/v4/zones/71c82fe983658e4aea213fc38acfe425/dns_records';
-const ds='https://desec.io/api/v1/domains/'+domain+'/rrsets/';
 // Recovery and issue permissions never share a repository or a token.
 
 const ids={'4':6669544465,'25':6850530419,'32':6871017840};
@@ -38,15 +38,18 @@ export async function desecRequest(storage,clock,send){
   return r;
 }
 
-export async function nativeBroker(storage,{admission,credentials,grants,recoveryService,evidence:local,observer,wakeKey,delivery,clock=Date.now,transport=fetch}){
+export async function nativeBroker(storage,{admission,credentials,grants,providerEnv,recoveryService,evidence:local,observer,wakeKey,delivery,clock=Date.now,transport=fetch}){
   // Grant fingerprints must be independently pinned and scope-audited at
   // enrollment. A credential hash alone cannot attest external permissions.
   const tokens={...credentials},pins={...grants};
-  const direct=['cloudflare','desec','issues'];
+  const isolated=providerEnv!==undefined;
+  if(isolated)check(Object.keys(tokens).length===1&&Object.hasOwn(tokens,'issues'));
+  const remote=isolated?await storeReader(providerEnv,pins,clock):null;
+  const direct=isolated?['issues']:['cloudflare','desec','issues'];
   check(tokens.recovery===undefined&&typeof pins.recovery==='string'&&/^[a-f0-9]{64}$/.test(pins.recovery));
   const keys=direct.map(k=>tokens[k]);
   check(keys.every(v=>typeof v==='string'&&v.length>=16&&!/\s/.test(v)&&
-    !Object.values(admission).includes(v))&&new Set(keys).size===3);
+    !Object.values(admission).includes(v))&&new Set(keys).size===direct.length);
   for(const stage of direct)check(await sha256(tokens[stage])===pins[stage]);
   const read=()=>storage.kv.get('apex-v1');
   // Private enrollment only. Never collect for ordinary work or STOP.
@@ -61,6 +64,14 @@ export async function nativeBroker(storage,{admission,credentials,grants,recover
     }
   };
   async function api(stage,url,method='GET',body){
+    if(remote&&stage!=='issues'){
+      const invoke=()=>remote(stage,url,method,body);
+      const response=stage==='desec'?await desecRequest(storage,clock,invoke):await invoke();
+      check(response.status===200&&!response.headers.has('link'));
+      const data=await response.json();
+      if(stage==='cloudflare')check(data.success===true);
+      return data;
+    }
     const headers={Authorization:(stage==='desec'?'Token ':'Bearer ')+tokens[stage],
       Accept:'application/json','User-Agent':'SAM-Apex-Private-Broker','Cache-Control':'no-cache'};
     if(body)headers['Content-Type']='application/json';
@@ -222,6 +233,15 @@ export async function nativeBroker(storage,{admission,credentials,grants,recover
           }
         }
         if(!send)return {target:c.target,kind:'no-op'};
+        if(isolated&&stage!=='recovery'){
+          const invoke=()=>submitClaim(providerEnv.APEX_PROVIDER_SERVICE,providerEnv.APEX_RECOVERY_ROLE,
+            pins[stage],c,j.before,j.initial,target);
+          send=async()=>{
+            const res=stage==='desec'?await desecRequest(storage,clock,invoke):await invoke();
+            check(res.status===200);
+            return res.json();
+          };
+        }
         let sent=false;
         return {target:c.target,kind:'write',async sendOnce(){
           check(!sent);sent=true;
@@ -284,10 +304,12 @@ export function nativeCoordinatorClass(DurableObject,localEvidence){
         }};
         const admission={APEX_ADMISSION_ACTIONS_KEY:env.APEX_ADMISSION_ACTIONS_KEY,
           APEX_ADMISSION_NORTHFLANK_KEY:env.APEX_ADMISSION_NORTHFLANK_KEY};
+        const isolated=Object.hasOwn(env,'APEX_PROVIDER_SERVICE');
         this.#broker=await nativeBroker(ctx.storage,{admission,observer,grants:pins,wakeKey:env.APEX_ACTIONS_WAKE_KEY,
           delivery:{chat:env.APEX_PRIVATE_CHAT,heartbeat:env.APEX_PRIVATE_HEARTBEAT},
-          credentials:{cloudflare:env.APEX_PRIVATE_CLOUDFLARE,desec:env.APEX_PRIVATE_DESEC,
-            issues:env.APEX_PRIVATE_ISSUE_READER},recoveryService:recoveryBinding(env),
+          ...(isolated?{providerEnv:env,credentials:{issues:env.APEX_PRIVATE_ISSUE_READER}}:{
+            credentials:{cloudflare:env.APEX_PRIVATE_CLOUDFLARE,desec:env.APEX_PRIVATE_DESEC,
+              issues:env.APEX_PRIVATE_ISSUE_READER}}),recoveryService:recoveryBinding(env),
           evidence:input=>localEvidence(ctx.storage,input)});
       });
     }

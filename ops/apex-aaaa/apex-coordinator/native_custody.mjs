@@ -1,5 +1,6 @@
 // Private installation inputs only. These checks prove consistency of the
 // bytes, never scope, revocation, independent administrators or live reachability.
+import {identifyStore} from './provider_binding.mjs';
 import {check,digest,exact,same} from './native_inventory.mjs';
 import {sha256,accountContext,operatorPolicy} from './operator_handoff.mjs';
 import {endpoints} from './native_schedule.mjs';
@@ -37,9 +38,10 @@ async function observerKey(env,roles){
 export async function prepareCustody(env){
   const roles=pinnedRoles(env);
   const {chat,hb}=endpoints({chat:env.APEX_PRIVATE_CHAT,heartbeat:env.APEX_PRIVATE_HEARTBEAT});
+  const isolated=Object.hasOwn(env,'APEX_PROVIDER_SERVICE');
   const secrets={actions:env.APEX_ADMISSION_ACTIONS_KEY,northflank:env.APEX_ADMISSION_NORTHFLANK_KEY,
     wake:env.APEX_ACTIONS_WAKE_KEY,issues:env.APEX_PRIVATE_ISSUE_READER,
-    cloudflare:env.APEX_PRIVATE_CLOUDFLARE,desec:env.APEX_PRIVATE_DESEC};
+    ...(isolated?{}:{cloudflare:env.APEX_PRIVATE_CLOUDFLARE,desec:env.APEX_PRIVATE_DESEC})};
   const raw=Object.values(secrets);
   check(Object.values(roles).every(valid)&&['actions','northflank','wake'].every(k=>valid(secrets[k]))&&
     raw.every(v=>typeof v==='string'&&v.length>=16&&!/\s/.test(v)&&!Object.values(roles).includes(v))&&
@@ -47,7 +49,7 @@ export async function prepareCustody(env){
   recoveryBinding(env);
   const pin=env.APEX_RECOVERY_KEY_PIN;
   check(!raw.includes(pin)&&!Object.values(roles).includes(pin));
-  const grants={recovery:await isolatedRecoveryGrant(env)},access={chat:await sha256(chat.href),heartbeat:await sha256(hb)};
+  const grants=isolated?await identifyStore(env):{recovery:await isolatedRecoveryGrant(env)},access={chat:await sha256(chat.href),heartbeat:await sha256(hb)};
   for(const [k,value] of Object.entries(secrets))(stages.includes(k)?grants:access)[k]=await sha256(value);
   // Public pins only. Never install either new private key on the broker.
   check(['SAM_WITNESS_PKCS8','SAM_OBSERVER_PKCS8','SAM_WIF_PKCS8'].every(k=>env[k]===undefined));
