@@ -2,7 +2,7 @@
 
 **Draft decision for PR #45, December 18, 2026 (Manila)**
 
-The owner approved design work only. No standby app, installation, key,
+The owner approved draft implementation and tests. No standby app, installation, key,
 permission, exception or deployment is created by this change. GitHub Actions
 stays in control. Keep the recovery update lock empty and broker admission
 closed. The current runtime continues to accept the original Vault only.
@@ -118,7 +118,70 @@ Real activation still requires separate approval, fresh DNS grants, verified
 rollback, authenticated broker access, signed IPv6 evidence, current budget
 history and independent approval and verification. Keep live DNS toggles off.
 
-## What the draft demonstrates
+## Protected intake on the draft
+
+`apex-coordinator/standby_worker.mjs` is a separate, unbound entry point.
+It requires Node.js compatibility, an isolated SQLite Durable Object
+(`STANDBY_STORE`, class `StandbyRegistration`) and native Access context.
+No route, namespace, credentials, trigger or deployment configuration ships
+with this code. Keep production off. The future operator must independently
+verify the following before exposing any endpoint.
+
+- Restrict the exact origin in the source to the owner, enforce MFA in
+  Access, block previews and alternate routes, and pin the Access audience,
+  lowercase email and user UUID. The handler checks the native identity.
+  It cannot audit the external MFA policy. Disable request and subrequest
+  URL logging, traces, body capture and caching. Treat the callback query
+  and outbound conversion path as sensitive even with a clean redirect.
+- Verify a new empty namespace and separately controlled wrapping secret.
+  Bind only `STANDBY_STORE`, `STANDBY_WRAP` (32 random bytes, base64),
+  `WRAP_DIGEST` (independently pinned SHA-256 of the raw bytes), `ORIGIN`,
+  `AUD`, `PRIMARY_AUD`, `OWNER`, `OWNER_UUID`, `PRIMARY_PIN`, `MODE`,
+  `FROM` and `UNTIL`. Use lowercase hex for digests, audiences and SPKI
+  SHA-256 pins. Decode the primary base64 fingerprint before formatting
+  it as hex. Verify that the two wrappers and deployment principals are
+  distinct outside the service. Never bind the primary wrapping key here.
+- Each window uses UTC epoch milliseconds and lasts at most 15 minutes.
+  Missing or expired configuration denies setup. In `prepare` mode use
+  disposable storage only. Reopening the encrypted sample closes that
+  store permanently. A future `register` window repeats the sample check
+  on its own fresh store before presenting the GitHub manifest.
+- The callback consumes its state transactionally before the only external
+  request. Accept a matching organization, app identity and minimal scope.
+  Reject explicit public visibility. Treat even a successful response as
+  untrusted until private visibility, webhooks, permissions and the app ID
+  and fingerprint are checked independently in the organization. No
+  installation or token exchange follows. Only ciphertext and a public
+  receipt persist. Client and webhook secrets are discarded locally.
+- Restart in `verify` mode with the same isolated store and bindings.
+  Supply the independently reviewed `REVIEWED_APP`, `REVIEWED_SLUG`,
+  `REVIEWED_PIN` and `PRIVATE_CONFIRMED=true`. Never copy the intake
+  receipt as the independent source. A new random challenge must verify
+  against the reopened key. The result confers no issuer or ruleset trust.
+
+### Cleanup and rollback boundaries
+
+One storage alarm clears the trial or pending session at expiry. The clock
+check denies late requests even if the alarm runs late. A manual close
+before manifest display leaves a terminal receipt. After display the app
+might exist, so abandonment, conversion failure or interrupted conversion
+requires review. Completed writes cancel the alarm atomically. A lost
+commit acknowledgement cannot cause a retry or deletion. Keep storage
+available until cleanup is verified. A terminal record prevents reuse.
+
+For any uncertain result, disable intake, preserve the protected store,
+check the organization and compare the durable receipt. Reconcile missing
+receipts or orphaned apps with the owner before any new setup. No remote
+app or key deletion, route removal or credential revocation is automated.
+Separately verify endpoint removal, unused GitHub credential retirement
+and key custody. Keep the original Vault, closed lock and production
+controller unchanged. This rollback covers interrupted registration only.
+
+Run the isolated registration tests with Node.js 24 from the repo root.
+
+    node --test ops/apex-aaaa/apex-coordinator/standby_registration.test.mjs
+
+## Earlier ruleset model
 
 Run from the repository root with the controller test dependencies installed.
 
