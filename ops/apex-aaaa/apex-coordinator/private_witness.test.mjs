@@ -9,7 +9,7 @@ import {createServer} from 'node:http';
 import {generateKeyPairSync,randomBytes,verify,sign} from 'node:crypto';
 import {handler,signedWitness,publicV4,provision} from '../cloud-run-witness/probe.cjs';
 import {isolatedObserver} from './observer_binding.mjs';
-import {recoveryGrant} from './recovery_binding.mjs';
+import {recoveryGrant,isolatedRecoveryGrant} from './recovery_binding.mjs';
 import {prepareCustody,reviewCustody,boundObserver} from './native_custody.mjs';
 import {refresh} from './signed_observer.mjs';
 import {prepareBaseline} from './initial_baseline.mjs';
@@ -29,7 +29,9 @@ function database(){
   const rows=new Map();
   return {kv:{get:k=>structuredClone(rows.get(k)),put:(k,v)=>rows.set(k,structuredClone(v))},transactionSync:f=>f()};
 }
-async function scenario(t,fault='',owner='actions'){
+const reviewedPins={enrollment:'32ea6ba360d3234eed232dee8fb7fe618b92fa3771127921aa6cacbeb276fea2',
+  rollback:'550325acb30250b4e596e581b782a918a5de83dd96153d233d3ac1bde1018f23'};
+async function scenario(t,fault='',owner='actions',paired=false){
   let now=Date.now(),lookups=0,curls=0,discovery=0,source=0,posts=0,auth=0,replay;
   const clock=()=>now;
   const [broker,observer,witness,audit]=[pair(),pair(),pair(),pair()];
@@ -184,9 +186,10 @@ async function scenario(t,fault='',owner='actions'){
     APEX_OPERATOR_ACCESS_BINDING:random(),APEX_OPERATOR_EVIDENCE_BINDING:random(),
     APEX_ADMISSION_ACTIONS_KEY:random(),APEX_ADMISSION_NORTHFLANK_KEY:random(),APEX_ACTIONS_WAKE_KEY:random(),
     APEX_PRIVATE_ISSUE_READER:random(),APEX_PRIVATE_CLOUDFLARE:random(),APEX_RECOVERY_KEY_PIN:random(),
-    APEX_RECOVERY_SERVICE:{identify:()=>recoveryGrant(env.APEX_RECOVERY_KEY_PIN),read(){assert.fail();},replace(){assert.fail();}},APEX_PRIVATE_DESEC:random(),
+    APEX_RECOVERY_SERVICE:{identify:()=>isolatedRecoveryGrant(env),read(){assert.fail();},replace(){assert.fail();}},APEX_PRIVATE_DESEC:random(),
     APEX_PRIVATE_CHAT:'https://chat.googleapis.com/v1/spaces/mock/messages?key=mock&token=mock',
     APEX_PRIVATE_HEARTBEAT:'https://sm.hetrixtools.net/hb/?s=mock'};
+  if(paired)Object.assign(env,{APEX_RECOVERY_ROLE:'enrollment',APEX_RECOVERY_KEY_PIN:reviewedPins.enrollment});
   if(fault==='broker-key')env.SAM_WIF_PKCS8=der(identity);
   if(fault==='profile')env.APEX_WITNESS_PROFILE=JSON.stringify({...config,witness:raw(pair())});
   const {grants,custody}=await prepareCustody(env);
@@ -241,8 +244,8 @@ async function scenario(t,fault='',owner='actions'){
     const pins={baseline,blob,admission:'disabled',epoch,generation:cp.generation,
       recoveryPin:env.APEX_RECOVERY_KEY_PIN,profile:config};
 
-    const reader={identify:()=>recoveryGrant(pins.recoveryPin),async read(id){
-      assert.equal(id,await recoveryGrant(env.APEX_RECOVERY_KEY_PIN));
+    const reader={identify:()=>isolatedRecoveryGrant(env),async read(id){
+      assert.equal(id,await isolatedRecoveryGrant(env));
       assert.equal(++reads,1);
       return {type:'file',encoding:'base64',path:'ordinary-apex-state.json',content:btoa(encode(saved)),sha:blob};
     },replace(){assert.fail();}};
@@ -393,8 +396,8 @@ for(const [name,change,reads] of [
   });
 }
 
-async function regionalInstallation(t){
-  const scenarioUnderTest=await scenario(t,'authority-regional');
+async function regionalInstallation(t,paired=false){
+  const scenarioUnderTest=await scenario(t,'authority-regional','actions',paired);
   return scenarioUnderTest.stage(undefined,async({batch,manifest,operators,prior,advance,tick})=>{
     const {env,input,clock,pins,reader,readControls,readHistory,expected,objectId}=batch;
     const storage=database(),{kv}=storage;
@@ -432,18 +435,19 @@ async function regionalInstallation(t){
       assert.equal(await transferCustody(storage,frozen,env,clock),true);
       assert.equal(state().owner,null);
       for(const k of ['APEX_PRIVATE_CLOUDFLARE','APEX_PRIVATE_DESEC','APEX_RECOVERY_KEY_PIN'])env[k]=random();
+      if(paired)Object.assign(env,{APEX_RECOVERY_ROLE:'rollback',APEX_RECOVERY_KEY_PIN:reviewedPins.rollback});
       const {grants}=await prepareCustody(env);
       const auth=await signOp('activate',from,to,old,grants);
       const next=state().epoch+1,pin=env.APEX_RECOVERY_KEY_PIN;
       advance(to,next);
       let used=false;
       const regional={readControls,readHistory:()=>history,pins:{...pins,epoch:next,recoveryPin:pin},
-        reader:{identify:()=>recoveryGrant(pin),async read(id){
-          assert.equal(id,await recoveryGrant(pin));assert.equal(used,false);used=true;
+        reader:{identify:()=>isolatedRecoveryGrant(env),async read(id){
+          assert.equal(id,await isolatedRecoveryGrant(env));assert.equal(used,false);used=true;
           return {type:'file',encoding:'base64',path:'ordinary-apex-state.json',
             content:btoa(encode(input.saved)),sha:pins.blob};
         }}};
-      return {regional,used:()=>used,activate:(r=regional)=>transferCustody(storage,auth,env,clock,input,r)};
+      return {env,regional,used:()=>used,activate:(r=regional)=>transferCustody(storage,auth,env,clock,input,r)};
     }
     return {kv,storage,install,freeze,ledger,state,tick,dependencies,history,reads:scenarioUnderTest.reads};
   });
@@ -537,4 +541,40 @@ for(const [label,edit] of [
   const ledger=f.ledger();
   assert.equal(await f.freeze('actions',edit),false);
   assert.equal(f.state().owner,'actions');assert.deepEqual(f.ledger(),ledger);
+});
+
+test('paired Vault rollback binds both reviewed grants with Actions still disabled',async t=>{
+  const f=await regionalInstallation(t,true);
+  assert.equal(await f.install(),true);
+  assert.equal(f.ledger().enrolled.grants.recovery,'ae486a953b5797b4106ca4958742446b9c650b0da72155afae30592abbda5f6a');
+  const move=await f.freeze('actions');
+  assert.equal(f.state().owner,null);
+  assert.equal(await move.activate(),true);
+  assert.equal(move.used(),true);
+  assert.equal(f.state().owner,'actions');
+  assert.equal(f.ledger().enrolled.grants.recovery,'36a0fef89f8da7d30b9dec1d6f2e3d907ad67d32a500f47176d1ae9cc19515fa');
+  assert.equal(f.kv.get('native-actions-policy-v1').enabled,false);
+  assert.equal(await move.activate(),false);
+});
+for(const [name,alter] of [
+  ['missing role',m=>delete m.env.APEX_RECOVERY_ROLE],
+  ['wrong role',m=>m.env.APEX_RECOVERY_ROLE='enrollment'],
+  ['primary pin',m=>m.env.APEX_RECOVERY_KEY_PIN=reviewedPins.enrollment],
+  ['legacy digest',m=>m.regional.reader.identify=()=>recoveryGrant(reviewedPins.rollback)],
+  ['unexpected binding',m=>m.env.EXTRA='x']
+])test('paired maintenance stays frozen before any recovery read on '+name,async t=>{
+  const f=await regionalInstallation(t,true);
+  assert.equal(await f.install(),true);
+  const move=await f.freeze('actions');alter(move);
+  assert.equal(await move.activate(),false);
+  assert.equal(move.used(),false);
+  assert.equal(f.state().owner,null);
+});
+test('paired rollback is unavailable for a controller promotion',async t=>{
+  const f=await regionalInstallation(t,true);
+  assert.equal(await f.install(),true);
+  const move=await f.freeze('northflank');
+  assert.equal(await move.activate(),false);
+  assert.equal(move.used(),false);
+  assert.equal(f.state().owner,null);
 });

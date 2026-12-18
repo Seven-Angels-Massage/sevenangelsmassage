@@ -27,6 +27,9 @@ export async function reviewedRecoveryGrant(role,keyPin){
   return digest({version:1,app:identity.app,installation:identity.installation,
     repository,owner,name,path,branch:'main',keyPin});
 }
+export function enrollmentGrant(){
+  return reviewedRecoveryGrant('enrollment',reviewed.enrollment.pin);
+}
 export function isolatedRecoveryGrant(env){
   const role=env.APEX_RECOVERY_ROLE,pin=env.APEX_RECOVERY_KEY_PIN;
   // Unlabelled fixtures and the original issuer stay primary only.

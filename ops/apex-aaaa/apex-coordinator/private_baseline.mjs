@@ -2,7 +2,7 @@
 // provider token or full environment here. No broker state or plans are saved.
 import {blobSha,check,digest,encode,exact,inventory,same,types} from './native_inventory.mjs';
 import {prepareBaseline,requireNativeBaseline} from './initial_baseline.mjs';
-import {path,recoveryGrant} from './recovery_binding.mjs';
+import {path,isolatedRecoveryGrant} from './recovery_binding.mjs';
 import {verifyObservation} from './signed_observer.mjs';
 import {witnessProfile} from './private_witness.mjs';
 
@@ -11,7 +11,7 @@ const hex=data=>Array.from(data,x=>x.toString(16).padStart(2,'0')).join('');
 // The caller supplies the validated managed payload, independent review pins,
 // a one-use privateRecoveryReader, and the authenticated observer channel.
 // The observer independently reads the same staged context at both ends.
-export async function reviewPrivateBaseline({input,pins,reader,observer,readControls,owner='actions',clock=Date.now}){
+export async function reviewPrivateBaseline({input,pins,reader,observer,readControls,owner='actions',recoveryRole,clock=Date.now}){
   try{
     const start=clock();
     let last=start;
@@ -31,7 +31,9 @@ export async function reviewPrivateBaseline({input,pins,reader,observer,readCont
     check(await digest(seed.manifest)===review.baseline);
     const content=encode(data.saved);
     check(content.length<=98304&&await blobSha(new TextEncoder().encode(content))===review.blob);
-    const grant=await recoveryGrant(review.recoveryPin);
+    // The private installer supplies the role. Never trust a role in a request.
+    const grant=await isolatedRecoveryGrant({APEX_RECOVERY_ROLE:recoveryRole,
+      APEX_RECOVERY_KEY_PIN:review.recoveryPin,APEX_PRIVATE_ADMISSION:review.admission});
     check(same(await readControls(),data.control)&&await reader.identify()===grant);
     current();
     const sample=inventory(data.cloudflare),initial=seed.sets;

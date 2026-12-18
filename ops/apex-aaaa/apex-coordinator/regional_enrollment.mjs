@@ -4,6 +4,8 @@ import {check,digest,exact,same} from './native_inventory.mjs';
 import {enrollmentReview} from './enrollment_review.mjs';
 import {boundObserver,pinnedRoles,reviewCustody} from './native_custody.mjs';
 import {reviewPrivateBaseline} from './private_baseline.mjs';
+import {enrollmentGrant} from './recovery_binding.mjs';
+import {actionsMaintenance} from './operator_handoff.mjs';
 import {validateDeployment} from './regional_observer.mjs';
 
 const brokerKeys=[
@@ -16,6 +18,11 @@ const brokerKeys=[
   'APEX_PRIVATE_ISSUE_READER','APEX_PRIVATE_CLOUDFLARE','APEX_RECOVERY_KEY_PIN',
   'APEX_RECOVERY_SERVICE','APEX_PRIVATE_DESEC','APEX_PRIVATE_CHAT','APEX_PRIVATE_HEARTBEAT'
 ];
+function reviewHost(env,role){
+  const labelled=Object.hasOwn(env,'APEX_RECOVERY_ROLE');
+  check(exact(env,labelled?[...brokerKeys,'APEX_RECOVERY_ROLE']:brokerKeys)&&
+    (labelled?role!==undefined&&env.APEX_RECOVERY_ROLE===role:role===undefined&&env.APEX_RECOVERY_ROLE===undefined));
+}
 const hash=x=>typeof x==='string'&&/^[0-9a-f]{64}$/.test(x)&&!/^0+$/.test(x);
 
 // The operator independently pins the full ordered history for one secret.
@@ -42,6 +49,8 @@ export async function reviewRegionalEnrollment({env,input,objectId,oldGrants,pro
   pins,expected,readHistory,reader,readControls,clock=Date.now}){
   try{
     const start=clock(),review=structuredClone(pins),anchors=structuredClone(expected);
+    const role=env.APEX_RECOVERY_ROLE;
+    check(role===undefined||role==='enrollment');
     const stage=structuredClone({input,objectId,oldGrants,probeHistory,drained});
     let last=start;
     function current(){
@@ -54,7 +63,8 @@ export async function reviewRegionalEnrollment({env,input,objectId,oldGrants,pro
       Number.isSafeInteger(start)&&start>=stage.drained&&review.epoch===1&&review.generation===1);
     function guard(){
       current();
-      check(exact(env,brokerKeys)&&env.APEX_PRIVATE_ADMISSION==='disabled'&&
+      reviewHost(env,role);
+      check(env.APEX_PRIVATE_ADMISSION==='disabled'&&
         same(review.profile,JSON.parse(env.APEX_WITNESS_PROFILE))&&
         review.profile.deployment.revision===env.APEX_REVIEWED_REVISION&&
         review.recoveryPin===env.APEX_RECOVERY_KEY_PIN&&
@@ -73,7 +83,7 @@ export async function reviewRegionalEnrollment({env,input,objectId,oldGrants,pro
     }
     const initial=await inspect();
     const observer=await boundObserver(env,pinnedRoles(env));
-    const baseline=await reviewPrivateBaseline({input:stage.input,pins:review,observer,readControls,
+    const baseline=await reviewPrivateBaseline({input:stage.input,pins:review,recoveryRole:role,observer,readControls,
       clock:current,reader:{identify:()=>reader.identify(),async read(grant){
         // Recheck custody and rotation after preflight, before the only read.
         check(same(initial,await inspect()));
@@ -94,6 +104,12 @@ export async function reviewRegionalTransfer({env,input,regional,manifest,histor
   const pins=structuredClone(regional.pins),data=structuredClone(input);
   const {reader,readControls,readHistory}=regional;
   const drained=body.drain.evidence.at;
+  const role=env.APEX_RECOVERY_ROLE;
+  const paired=manifest.oldGrants.recovery===await enrollmentGrant();
+  // Only the signed, frozen Actions maintenance path can select standby.
+  if(paired||role!==undefined){
+    check(paired&&role==='rollback'&&body.op==='activate'&&actionsMaintenance(body));
+  }
   let last=drained;
   function current(){
     const t=clock();
@@ -102,7 +118,8 @@ export async function reviewRegionalTransfer({env,input,regional,manifest,histor
   }
   async function inspect(){
     current();
-    check(exact(env,brokerKeys)&&env.APEX_PRIVATE_ADMISSION==='disabled'&&
+    reviewHost(env,role);
+    check(env.APEX_PRIVATE_ADMISSION==='disabled'&&
       pins.epoch===body.epoch+1&&pins.generation===generation&&
       same(pins.profile,JSON.parse(env.APEX_WITNESS_PROFILE))&&
       pins.recoveryPin===env.APEX_RECOVERY_KEY_PIN);
@@ -114,7 +131,7 @@ export async function reviewRegionalTransfer({env,input,regional,manifest,histor
   }
   await inspect();
   const observer=await boundObserver(env,pinnedRoles(env));
-  const baseline=await reviewPrivateBaseline({input:data,pins,observer,readControls,
+  const baseline=await reviewPrivateBaseline({input:data,pins,recoveryRole:role,observer,readControls,
     owner:body.to,clock:current,reader:{identify:()=>reader.identify(),async read(grant){
       await inspect();
       return reader.read(grant);
