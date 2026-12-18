@@ -13,7 +13,9 @@ const headers={'Content-Type':'text/html; charset=utf-8','Cache-Control':'privat
 function page(body,status=200,sid=''){
   const age=sid?900:0;
   return new Response('<!doctype html><title>SAM standby</title><main>'+body+'</main>',{
-    status,headers:{...headers,'Set-Cookie':cookie+'='+sid+'; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age='+age}});
+    // Form POSTs need a non-opaque Origin. Never forward callback paths or queries.
+    status,headers:{...headers,'Referrer-Policy':sid?'strict-origin':'no-referrer',
+      'Set-Cookie':cookie+'='+sid+'; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age='+age}});
 }
 const held=()=>page('Setup held. Check the organization and protected storage before proceeding.',409);
 const form=(op,label,sid)=>'<form method="post" action="/'+op+'"><input type="hidden" name="csrf" value="'+

@@ -57,7 +57,7 @@ function fixture(t,mode='register'){
         body:post?body:undefined});
       const r=await intake.fetch(req,env,ctx),html=await r.text();
       assert.match(r.headers.get('Cache-Control'),/no-store/);
-      assert.equal(r.headers.get('Referrer-Policy'),'no-referrer');
+      assert.equal(r.headers.get('Referrer-Policy'),r.status===200&&html.includes('<form')?'strict-origin':'no-referrer');
       assert.doesNotMatch(html+JSON.stringify([...r.headers]),/PRIVATE KEY|unused-client|unused-hook|SyntheticCode/);
       if(path==='/'&&r.status===200)sid=r.headers.get('set-cookie').split(';')[0].slice(cookie.length);
       return {html,status:r.status,location:r.headers.get('location')};
@@ -104,7 +104,7 @@ test('standby requires isolated bindings, a short window and the pinned owner an
 test('standby rejects bad CSRF, repeated cookies, mixed origins and oversized posts',async t=>{
   const f=fixture(t);
   await f.run();
-  for(const h of [{Origin:'https://example.invalid'},{Cookie:cookie+nonce()},
+  for(const h of [{Origin:'null'},{Origin:'https://example.invalid'},{Cookie:cookie+nonce()},
     {Cookie:cookie+f.sid+'; '+cookie+f.sid},{'Content-Type':'text/plain'}])
     assert.equal((await f.post('prepare',h)).status,403);
   assert.equal((await f.post('prepare',{},'csrf='+f.sid+'&extra=1')).status,403);
