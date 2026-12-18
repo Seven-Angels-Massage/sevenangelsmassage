@@ -52,3 +52,12 @@ job and drain queued runs before withdrawing access. Keep GitHub Actions
 as controller, keep the broker closed during turnover and follow the signed
 Actions maintenance procedure in apex-coordinator/BROKER_RECOVERY.md.
 On uncertainty hold with admissions closed. Never revive retired tokens.
+
+## Standby proposal
+
+See the [standby Vault design](STANDBY_VAULT_DESIGN.md) for a separate-app
+proposal and synthetic lock transitions. This preflight still pins the original
+app and installation for both bundles. Do not pass a standby fingerprint as
+a second key of the primary app. A separate reviewed implementation would
+need distinct app and installation pins and a verified closed lock between
+the two roles.
