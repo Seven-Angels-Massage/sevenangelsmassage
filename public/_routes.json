@@ -10,7 +10,8 @@
     "/_hcms",
     "/_hcms/*",
     "/api/comments",
-    "/api/comments/"
+    "/api/comments/",
+    "/__sam-direct/ready"
   ],
   "exclude": []
 }
