@@ -19,11 +19,11 @@ supplies current time. Recollect the evidence if configuration changes.
   bulk and observer, retired Vault SPKI SHA-256 pins, prior grant digests and
   both pinned operator public keys. Include all retired credentials. For
   the first migration there can be no retired Vault keys. The expected
-  mapping separately binds enrollment and rollback to their provider IDs
-  and private installer grant digests. Never derive this trusted input by
+  mapping independently binds each role to its provider IDs, installer
+  grant digests and custody anchors. Never derive this trusted input by
   copying the evidence under review.
 - bundles has enrollment and rollback entries. Each contains cloudflare,
-  desec, recovery_pin and grants. Collect these independently of inventory.
+  desec, recovery_pin, grants, vault and custody. Collect these independently of inventory.
   Keep the rollback credentials isolated from the enrollment runtime.
 
 For Cloudflare, retain the exact status, token ID, start and expiry bounds
@@ -53,11 +53,52 @@ as controller, keep the broker closed during turnover and follow the signed
 Actions maintenance procedure in apex-coordinator/BROKER_RECOVERY.md.
 On uncertainty hold with admissions closed. Never revive retired tokens.
 
-## Standby proposal
+## Two separately reviewed Vault identities
 
-See the [standby Vault design](STANDBY_VAULT_DESIGN.md) for a separate-app
-proposal and synthetic lock transitions. This preflight still pins the original
-app and installation for both bundles. Do not pass a standby fingerprint as
-a second key of the primary app. A separate reviewed implementation would
-need distinct app and installation pins and a verified closed lock between
-the two roles.
+Use the role names exactly. Each grant covers the app, installation,
+owner, repository, main branch, inventory path and public SPKI SHA-256 pin.
+Both reviewers share fixed test vectors. Changing a key, app or installation
+requires independent review and updating both implementations.
+
+| Role | Private app | App ID | Installation |
+| --- | --- | --- | --- |
+| enrollment | SAM Apex Recovery Vault | 6264634 | 194116681 |
+| rollback | SAM Apex Standby Vault | 6278197 | 194448156 |
+
+For each role, supply the following redacted metadata.
+
+- The bundle's `vault` object contains integer `app`, `installation`,
+  `owner` and `repository`, boolean `private` and `suspended`, and
+  `selection` equal to `selected`. Independently capture the complete
+  administrator selection and the effective token selection. Use arrays
+  `selected` and `effective`, each containing only repository 1499844047.
+  Reject pagination gaps before constructing these arrays.
+- `installation_permissions` must be Contents write and Metadata read.
+  `permissions` must be Contents read and Metadata read. The HTTP results
+  `token_status`, `revoke_status` and `denial_status` must be 201, 204
+  and 401 respectively. Use an installation-only endpoint for denial.
+  Independently verify the read receipt and exact inventory bytes.
+- `custody` contains the SHA-256 identifiers of the isolated `runtime`,
+  storage namespace (`store`) and wrapping key (`wrapper`), plus
+  `disabled` set to true. Pin those same three identifiers independently
+  in `inventory.expected[role].custody`. Never hash human-readable role
+  labels as a substitute for observed identities. A shared administrator
+  still has control over both stores. Verify deployment rights separately.
+- Both DNS credentials must have a finite lifetime beyond the window.
+  Require exactly one Cloudflare zone DNS Write grant and exactly default
+  deny plus A and AAAA at the empty deSEC subname. Check policy IDs for
+  reuse across both roles. Keep observer and incumbent credentials separate.
+
+Only a private installer may supply `APEX_RECOVERY_ROLE` to the disabled
+custody review. Each host has one recovery binding. The unlabelled primary
+path refuses the standby pin. There is no new live issuer or change to
+production admission. Use `review_no_write_transfer` on independent,
+ordered captures with direction `to-standby` or `to-primary` and the
+pre-window commit. Start locked, allow only the outgoing app, close fully,
+allow only the incoming app, then verify the closed lock again. Each
+capture needs a drained queue, closed admission, disabled issuers, retired
+leases and settled writes. Never perform these changes during preflight.
+
+The verifier only checks evidence. It cannot prove that a collector is
+honest or that no changes occurred between captures. See
+[standby custody and rollback](STANDBY_VAULT_DESIGN.md).

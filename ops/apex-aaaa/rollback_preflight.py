@@ -72,12 +72,40 @@ def desec(row, now, end):
     return meta["id"]
 
 
-def recovery_grant(pin):
+def recovery_grant(pin, *, role="enrollment"):
     # Match recovery_binding.mjs exactly, including the app, branch and file.
-    data = dict(version=1, app=vault.APP, installation=vault.INSTALLATION,
+    app, installation, _ = vault.identity(role)
+    data = dict(version=1, app=app, installation=installation,
                 repository=vault.REPOSITORY, owner=vault.OWNER, name=vault.REPO,
                 path="ordinary-apex-state.json", branch="main", keyPin=identifier(pin))
     return sha256(json.dumps(data, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+def reviewed_vault(role, evidence, pin):
+    app, installation, expected_pin = vault.identity(role)
+    exact(evidence, "app installation owner repository private selected effective selection suspended installation_permissions permissions token_status revoke_status denial_status")
+    for key, value in (("app", app), ("installation", installation),
+                       ("owner", vault.OWNER), ("repository", vault.REPOSITORY),
+                       ("token_status", 201), ("revoke_status", 204), ("denial_status", 401)):
+        require(type(evidence[key]) is int and evidence[key] == value)
+    require(pin == expected_pin and evidence["private"] is True)
+    require(evidence["selection"] == "selected" and evidence["suspended"] is False and
+            evidence["installation_permissions"] == vault.PERMISSIONS)
+    require(evidence["permissions"] == {"contents": "read", "metadata": "read"})
+    for key in ("selected", "effective"):
+        page = evidence[key]
+        require(type(page) is list and len(page) == 1 and
+                type(page[0]) is int and page[0] == vault.REPOSITORY)
+    return recovery_grant(pin, role=role)
+
+
+def custody(row, expected, reserve):
+    exact(row, "runtime store wrapper disabled")
+    exact(expected, "runtime store wrapper")
+    require(row["disabled"] is True)
+    for field in ("runtime", "store", "wrapper"):
+        require(row[field] == expected[field])
+        reserve(identifier(row[field]))
 
 
 def review(*, bundles, inventory, now, through):
@@ -108,7 +136,7 @@ def review(*, bundles, inventory, now, through):
             require(type(values) is list and len(values) >= minimum)
             for item in values:
                 if role == "desec":
-                    require(canonical_uuid(item))
+                    require(canonical_uuid(item) and int(item.replace("-", ""), 16) != 0)
                 else:
                     identifier(item, 32 if role == "cloudflare" else 64)
                 reserve(item)
@@ -116,24 +144,30 @@ def review(*, bundles, inventory, now, through):
         exact(bundles, "enrollment rollback")
         for role in ("enrollment", "rollback"):
             bundle = bundles[role]
-            exact(bundle, "cloudflare desec recovery_pin grants")
+            exact(bundle, "cloudflare desec recovery_pin vault grants custody")
             anchors = inventory["expected"][role]
-            exact(anchors, "ids grants")
+            exact(anchors, "ids grants custody")
+            custody(bundle["custody"], anchors["custody"], reserve)
             ids = anchors["ids"]
             exact(ids, "cloudflare desec recovery")
             require(cloudflare(bundle["cloudflare"], now, end) == ids["cloudflare"])
+            require(bundle["cloudflare"]["expires_on"] is not None)
+            require(bundle["desec"]["metadata"]["max_age"] is not None)
             require(desec(bundle["desec"], now, end) == ids["desec"])
+            for policy in bundle["desec"]["policies"]:
+                require(int(policy["id"].replace("-", ""), 16) != 0)
+                reserve(policy["id"])
             require(bundle["recovery_pin"] == ids["recovery"])
             for item in ids.values():
                 reserve(item)
             grants = bundle["grants"]
             require(type(grants) is dict and set(grants) == SINKS and grants == anchors["grants"])
-            require(grants["recovery"] == recovery_grant(ids["recovery"]))
+            require(grants["recovery"] == reviewed_vault(role, bundle["vault"], ids["recovery"]))
             for item in grants.values():
                 reserve(identifier(item))
         return {"metadata_consistent": True, "maintenance_authorized": False,
                 "write_authorized": False}
-    except (KeyError, ValueError, TypeError, ArithmeticError):
+    except (KeyError, ValueError, TypeError, ArithmeticError, AttributeError, IndexError):
         raise ValueError("HOLD provider scope, lifetime or credential isolation") from None
 
 

@@ -165,3 +165,48 @@ class RecoveryReview(TestCase):
             mutate(args)
             with self.assertRaises(ValueError):
                 audit.review_vault_window(**args)
+
+    def test_read_only_standby_binding_cannot_be_selected_as_primary(self):
+        app, install, _ = audit.identity("rollback")
+        record = dict(id=install, app_id=app, account=dict(id=audit.OWNER),
+                      repository_selection="selected", suspended_at=None, permissions=audit.PERMISSIONS)
+        page = dict(total_count=1, repositories=[self.repo])
+        args = (app, install, record, page, deepcopy(page))
+        read = dict(contents="read", metadata="read")
+        self.assertEqual(audit.review_selection(*args, read, read_trial=True, role="rollback"),audit.REPOSITORY)
+        with self.assertRaises(ValueError):
+            audit.review_selection(*args, read, read_trial=True)
+        with self.assertRaises(ValueError):
+            audit.review_selection(*args, audit.PERMISSIONS, role="rollback")
+
+    def test_closed_intervals_are_required_in_both_directions(self):
+        from itertools import product
+        tip = "b" * 40
+        original = self.window()["locked"]
+        original["branches"][0]["commit"]["sha"] = tip
+        def frame(i, actors):
+            capture = deepcopy(original)
+            capture["rulesets"][0]["bypass_actors"] = [
+                dict(actor_type="Integration", actor_id=audit.identity(k)[0], bypass_mode="always") for k in actors]
+            return dict(sequence=i, admission="closed", drained=True, pending=[], issuers_enabled=[],
+                        settled=True, all_leases_denied=True, capture=capture)
+        choices = [(), ("enrollment",), ("rollback",), ("enrollment","rollback")]
+        variants = [[frame(i, actors) for actors in choices] for i in range(5)]
+        for direction, allowed in (("to-standby",(0,1,0,2,0)), ("to-primary",(0,2,0,1,0))):
+            accepted = []
+            for indices in product(range(4),repeat=5):
+                frames = [variants[i][j] for i,j in enumerate(indices)]
+                try:
+                    result = audit.review_no_write_transfer(frames,before_tip=tip,direction=direction)
+                except ValueError:
+                    continue
+                self.assertTrue(result["locked"])
+                self.assertFalse(result["write_authorized"] or result["maintenance_authorized"])
+                accepted.append(indices)
+            self.assertEqual(accepted, [allowed])
+            for field,value in (("pending",[1]), ("settled",False), ("drained",False), ("sequence",True),
+                                ("admission","open"), ("all_leases_denied",False), ("issuers_enabled",["standby"])):
+                frames = deepcopy([variants[i][j] for i,j in enumerate(allowed)])
+                frames[2][field] = value
+                with self.assertRaises(ValueError):
+                    audit.review_no_write_transfer(frames,before_tip=tip,direction=direction)

@@ -5,12 +5,26 @@ accept controller input or secrets. This module has no network, signing or
 writer authority. A locked copy cannot authorize a production write.
 """
 from hashlib import sha256
+from types import MappingProxyType
 
 import ordinary_state
 
 REPO = "Seven-Angels-Massage/sam-apex-recovery"
 APP = 6264634
 INSTALLATION = 194116681
+# Public GitHub key fingerprints (SHA-256 over DER SPKI). Rotate only by review.
+VAULTS = MappingProxyType({
+    "enrollment": (APP, INSTALLATION, "32ea6ba360d3234eed232dee8fb7fe618b92fa3771127921aa6cacbeb276fea2"),
+    "rollback": (6278197, 194448156, "550325acb30250b4e596e581b782a918a5de83dd96153d233d3ac1bde1018f23"),
+})
+
+
+def identity(role):
+    if type(role) is not str or role not in VAULTS:
+        raise ValueError("Unknown Vault role")
+    return VAULTS[role]
+
+
 OWNER = 235253333
 REPOSITORY = 1499844047
 REF = "refs/heads/main"
@@ -33,7 +47,8 @@ def _repository(repo):
              repo["archived"] is False and repo["disabled"] is False)
 
 
-def _rules(rows, *, vault_only=False):
+def _rules(rows, *, vault_only=False, role="enrollment"):
+    app, _, _ = identity(role)
     expected = {
         HISTORY: ("branch", "~ALL", {"creation", "deletion", "non_fast_forward"}),
         TAGS: ("tag", "~ALL", {"creation", "update", "deletion", "non_fast_forward"}),
@@ -48,7 +63,7 @@ def _rules(rows, *, vault_only=False):
         if vault_only and key == LOCK:
             _require(type(actors) is list and len(actors) == 1 and
                      type(actors[0]["actor_id"]) is int and
-                     actors[0] == {"actor_type": "Integration", "actor_id": APP,
+                     actors[0] == {"actor_type": "Integration", "actor_id": app,
                                    "bypass_mode": "always"})
         else:
             _require(actors == [])
@@ -81,10 +96,10 @@ def review_locked(*, repo, actions, branches, tags, rulesets, tree, incumbent, c
 
 
 def _review_copy(*, repo, actions, branches, tags, rulesets, tree, incumbent,
-                 candidate, vault_only):
+                 candidate, vault_only, role="enrollment"):
     try:
         _repository(repo)
-        _rules(rulesets, vault_only=vault_only)
+        _rules(rulesets, vault_only=vault_only, role=role)
         _require(actions["enabled"] is False and tags == [] and
                  type(branches) is list and len(branches) == 1 and
                  branches[0]["name"] == "main" and branches[0]["protected"] is True)
@@ -99,20 +114,21 @@ def _review_copy(*, repo, actions, branches, tags, rulesets, tree, incumbent,
 
 
 def review_selection(app_id, installation_id, installation, selected, effective, permissions,
-                     *, read_trial=False):
+                     *, read_trial=False, role="enrollment"):
     """Compare independent admin selection with the exact issued token's scope.
 
     The issuer supplies sanitized permissions only. Never pass token material.
     This does not establish that another administrator cannot change the rules.
     """
     try:
-        _require(type(read_trial) is bool)
+        app, expected_id, _ = identity(role)
+        _require(type(read_trial) is bool and (role == "enrollment" or read_trial))
         expected = {"contents": "read", "metadata": "read"} if read_trial else PERMISSIONS
         _require(all(type(i) is int and i > 0 for i in (
             app_id, installation_id, installation["app_id"], installation["id"],
             installation["account"]["id"])))
-        _require(installation["app_id"] == app_id == APP and
-                 installation["id"] == installation_id == INSTALLATION and
+        _require(installation["app_id"] == app_id == app and
+                 installation["id"] == installation_id == expected_id and
                  installation["account"]["id"] == OWNER and installation["suspended_at"] is None and
                  installation["repository_selection"] == "selected" and
                  installation["permissions"] == PERMISSIONS and permissions == expected)
@@ -147,3 +163,27 @@ def review_vault_window(*, locked, current, before_tip, current_tip, restored=Fa
                     vault_exception=not restored, write_authorized=False)
     except Exception:
         raise ValueError("Vault protection or rollback evidence held") from None
+
+def review_no_write_transfer(frames, *, before_tip, direction):
+    """Offline five-capture review. No rule edits or issuer activation."""
+    try:
+        _require(direction in ("to-standby", "to-primary") and type(frames) is list and len(frames) == 5)
+        _require(type(before_tip) is str and len(before_tip) == 40 and before_tip != "0"*40 and
+                 all(c in "0123456789abcdef" for c in before_tip))
+        order = ("enrollment", "rollback") if direction == "to-standby" else ("rollback", "enrollment")
+        for i, role in enumerate((None, order[0], None, order[1], None)):
+            frame = frames[i]
+            _require(type(frame["sequence"]) is int and frame["sequence"] == i and
+                     frame["admission"] == "closed" and frame["drained"] is True and
+                     frame["pending"] == [] and frame["issuers_enabled"] == [] and
+                     frame["settled"] is True and frame["all_leases_denied"] is True)
+            capture = frame["capture"]
+            _require(capture["branches"][0]["commit"]["sha"] == before_tip)
+            reviewed = _review_copy(**capture, vault_only=role is not None, role=role or "enrollment")
+            if i == 0:
+                baseline = reviewed["inventory"]
+            _require(reviewed["inventory"] == baseline)
+        return dict(inventory=baseline, tip=before_tip, locked=True,
+                    maintenance_authorized=False, write_authorized=False)
+    except (KeyError, IndexError, TypeError, ValueError, AttributeError):
+        raise ValueError("HOLD recovery transition evidence") from None

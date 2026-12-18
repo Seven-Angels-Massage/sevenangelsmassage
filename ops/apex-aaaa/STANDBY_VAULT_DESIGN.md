@@ -2,8 +2,8 @@
 
 **Draft decision for PR #45, December 18, 2026 (Manila)**
 
-The owner approved draft implementation and tests. No standby app, installation, key,
-permission, exception or deployment is created by this change. GitHub Actions
+The private standby was provisioned separately. This draft integrates both
+identities into the offline rollback checks and disabled installer review. GitHub Actions
 stays in control. Keep the recovery update lock empty and broker admission
 closed. The current runtime continues to accept the original Vault only.
 
@@ -32,7 +32,7 @@ and wrapping keys before relying on either issuer.
 | Only selected repository for each installation | Seven-Angels-Massage/sam-apex-recovery, ID 1499844047 |
 | Target | refs/heads/main, ordinary-apex-state.json only |
 | Primary | SAM Apex Recovery Vault, app 6264634, installation 194116681 |
-| Standby | Proposed private org app. No assigned ID, key or installation. Disabled by default. |
+| Standby | SAM Apex Standby Vault, app 6278197, installation 194448156. Issuance disabled. |
 | Excluded | Legacy Writer, users, teams, admin roles, deploy keys and any other app |
 | Installation scope | Contents read/write and Metadata read only. No administration, workflows or webhooks. |
 | Qualification token | Selected repository only, Contents and Metadata read only |
@@ -45,7 +45,7 @@ Never expose a general GitHub proxy, token, arbitrary signing operation or
 controller-selected app ID. The recovery repository is public. No secret or
 private evidence belongs there. Actions on that repository stay disabled.
 
-### Future provisioning, separately authorized
+### Provisioning and independent review
 
 1. Use a separate owner-only registration endpoint protected by Access and
    MFA, with its own exact origin, audience, short deadline, single-use
@@ -65,9 +65,8 @@ private evidence belongs there. Actions on that repository stay disabled.
    and the token's effective repository and permission lists independently.
    Reject partial pages, suspended installations, extra capabilities and
    cross-role IDs. A narrowly scoped token cannot prove installation scope.
-4. Pin the reviewed app ID, installation ID, repository, owner, SPKI SHA-256
-   fingerprint, isolated deployment and storage identities in a future
-   reviewed release. The grant digest must include the correct app and
+4. Check the pinned app ID, installation ID, repository, owner and SPKI
+   SHA-256 fingerprint against the isolated runtime and storage evidence. The grant digest must include the correct app and
    installation, repository, owner, name, path, branch and pin. Pin each
    role independently. Never change the existing grant by substituting
    only the key pin. The fictional IDs in the tests are never candidates.
@@ -192,8 +191,8 @@ snapshots. They check ordering, access scope, distinct identities, grant
 binding, inventory continuity and refusal by the existing primary-only
 reviewer. They cannot authenticate a collector or prove IAM, token denial,
 continuous exclusion, key custody or live rollback. No production module
-imports this model. Keep the current reviewer, binding, issuer and admission
-policy unchanged until a separate implementation is approved.
+imports this model. The [rollback verifier](ROLLBACK_PREFLIGHT.md) now checks both actual
+identities. Production activation remains a separate decision.
 
 ## GitHub references
 

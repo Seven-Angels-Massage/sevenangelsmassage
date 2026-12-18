@@ -5,7 +5,7 @@ import {sha256,accountContext,operatorPolicy} from './operator_handoff.mjs';
 import {endpoints} from './native_schedule.mjs';
 import {witnessProfile} from './private_witness.mjs';
 import {observerChannel} from './observer_channel.mjs';
-import {recoveryGrant,recoveryBinding} from './recovery_binding.mjs';
+import {isolatedRecoveryGrant,recoveryBinding} from './recovery_binding.mjs';
 export {operatorPolicy};
 const stages=['cloudflare','desec','recovery'];
 const valid=s=>typeof s==='string'&&/^[a-f0-9]{64}$/.test(s)&&!/^0+$/.test(s);
@@ -47,7 +47,7 @@ export async function prepareCustody(env){
   recoveryBinding(env);
   const pin=env.APEX_RECOVERY_KEY_PIN;
   check(!raw.includes(pin)&&!Object.values(roles).includes(pin));
-  const grants={recovery:await recoveryGrant(pin)},access={chat:await sha256(chat.href),heartbeat:await sha256(hb)};
+  const grants={recovery:await isolatedRecoveryGrant(env)},access={chat:await sha256(chat.href),heartbeat:await sha256(hb)};
   for(const [k,value] of Object.entries(secrets))(stages.includes(k)?grants:access)[k]=await sha256(value);
   // Public pins only. Never install either new private key on the broker.
   check(['SAM_WITNESS_PKCS8','SAM_OBSERVER_PKCS8','SAM_WIF_PKCS8'].every(k=>env[k]===undefined));
