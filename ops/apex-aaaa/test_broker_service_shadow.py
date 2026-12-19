@@ -91,6 +91,12 @@ class FixtureProbes:
         if self.supervisor:fixture.addCleanup(self.supervisor.close)
     def prewarm(self):
         self.supervisor.prewarm()
+    def ensure_hot(self):
+        self.supervisor.ensure_hot()
+    def hot_ready(self):
+        return self.supervisor.hot_ready()
+    def maintain_hot(self):
+        self.supervisor.maintain_hot()
     def wake(self):
         if self.supervisor:self.supervisor.wake()
     def close(self):

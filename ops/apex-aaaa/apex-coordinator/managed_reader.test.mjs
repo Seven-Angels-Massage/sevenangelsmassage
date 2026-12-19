@@ -34,7 +34,7 @@ function fixture({active='25',next=bunny,fault='',health='pass',due=false,more=f
     resolve:async()=>{resolves++;return fault==='last'&&resolves===4?cloud:next;},
     regional:{
       edges:async k=>new Set(fault==="unlisted"?[]:current[k]),
-      manila:async(k,n)=>(fault==='missing'&&!n.startsWith('ns3')||fault==='fallback'&&n.startsWith('ns2'))?null:next[k],
+      manila:async(k,n)=>(fault==='missing'&&n!=='kiki.bunny.net'||fault==='fallback'&&n==='coco.bunny.net')?null:next[k],
       health:async ip=>ip.endsWith('53')?health:'pass',survey:async k=>next[k]
     }});
   const run=(scope='routine')=>reader.plan(scope,{initial,sample,control,cp},async n=>{
@@ -220,16 +220,16 @@ test('regional result requires Manila identity, region diversity and one POST pe
       ['AS',fault==='dup'?'AS':'EU'].map(continent=>({probe:{continent},result:ok(target,requests.get(id).measurementOptions.protocol==='HTTPS')}));
     return Response.json({type,id,target,results,status:'finished'});
   }});
-  assert.deepEqual(await r.manila('A','ns3.bunnydns.com',signal),bunny.A);
+  assert.deepEqual(await r.manila('A','kiki.bunny.net',signal),bunny.A);
   assert.equal(await r.health(bunny.A[0],signal),'pass');assert.equal(requests.size,3);
-  fault='city';assert.equal(await r.manila('A','ns3.bunnydns.com',signal),null);
+  fault='city';assert.equal(await r.manila('A','kiki.bunny.net',signal),null);
   fault='dup';await assert.rejects(r.health(bunny.A[0],signal));
   await assert.rejects(r.health('127.0.0.1',signal));
 });
 test('a throttle never starts another measurement',async()=>{
   let calls=0;
   const r=regionalReader({send:async()=>{calls++;return new Response(null,{status:429});}});
-  assert.equal(await r.manila('A','ns3.bunnydns.com',signal),null);
+  assert.equal(await r.manila('A','kiki.bunny.net',signal),null);
   assert.equal(calls,1);
 });
 

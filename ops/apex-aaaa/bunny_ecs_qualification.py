@@ -14,8 +14,7 @@ from urllib.request import Request, urlopen
 from urllib.parse import urlencode
 
 SOURCE = "sam-apex-redirect.b-cdn.net"
-CURRENT = ("ns3.bunnydns.com", "ns2.bunnydns.com")
-SUGGESTED = ("kiki.bunny.net", "coco.bunny.net")
+CURRENT = ("kiki.bunny.net", "coco.bunny.net")
 HINTS = (None, "112.198.0.0/16", "49.144.0.0/16", "136.158.0.0/16",
          "2001:4450::/32")
 RR = {"A": 1, "AAAA": 28}
@@ -133,12 +132,8 @@ def manila(ns,rr):
     except Exception as exc:return {"ns":ns,"rr":rr,"error":type(exc).__name__,"ms":round((time.monotonic()-start)*1000,1)}
 
 def main():
-    d=url_json("https://dns.google/resolve?"+urlencode({"name":"b-cdn.net","type":"NS","edns_client_subnet":"0.0.0.0/0"}))
-    delegated=sorted(x["data"].rstrip(".") for x in d.get("Answer",[]) if x["type"]==2 and x["name"].rstrip(".").lower()=="b-cdn.net")
-    print("DELEGATION",json.dumps(delegated),flush=True)
-    rows=[]
     addresses={}
-    for ns in dict.fromkeys((*CURRENT,*SUGGESTED,*delegated)):
+    for ns in CURRENT:
         try:addresses[ns]=socket.getaddrinfo(ns,53,socket.AF_INET,socket.SOCK_DGRAM)[0][4][0]
         except OSError: addresses[ns]=None
     print("AUTH_ADDRESSES",json.dumps(addresses,sort_keys=True),flush=True)
@@ -148,7 +143,6 @@ def main():
         remote=[pool.submit(manila,ns,rr) for ns in CURRENT for rr in RR]
         jobs=[pool.submit(direct,ns,rr,hint,addresses[ns]) for ns in CURRENT if addresses[ns]
                 for rr in RR for hint in HINTS]
-        jobs += [pool.submit(direct,ns,rr,HINTS[1],addresses[ns]) for ns in SUGGESTED if addresses[ns] for rr in RR]
         doh=[pool.submit(recursive_google,rr,hint) for rr in RR for hint in HINTS]
         direct_rows=[job.result() for job in jobs]
         doh_rows=[job.result() for job in doh]
@@ -162,16 +156,13 @@ def main():
                    if "valid" in r else "err="+r["error"] for r in items]
             times=[r["ms"] for r in items]
             d=next(r for r in doh_rows if r["rr"]==rr and r["hint"]==hint)
-            print("HINT",hint or "none","NS3/2",",".join(brief),
+            print("HINT",hint or "none","Kiki/Coco",",".join(brief),
                   "ms",min(times,default=0),max(times,default=0),
                   "GOOGLE",",".join(d.get("answers",[])) or d.get("error","empty"), d.get("ms"),flush=True)
         for r in remote_rows:
             if r["rr"]!=rr:continue
             print("MANILA",r["ns"],r["ms"],r.get("measurement",""),
                   [(a["city"],a["country"],a["asn"],a["aa"],a["rcode"],a["answers"],a["query_ms"]) for a in r.get("rows",[])] or r.get("error"),flush=True)
-    for r in direct_rows:
-        if r["ns"] in SUGGESTED:
-            print("SUGGESTED",r["ns"],r["rr"],r.get("aa"),r.get("rcode"),r.get("answers"),r.get("error"),flush=True)
     print("ECS_QUALIFICATION_COMPLETE",flush=True)
 
 if __name__=="__main__":main()

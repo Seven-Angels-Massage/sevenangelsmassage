@@ -130,6 +130,25 @@ class ProbeTests(TestCase):
         self.assertFalse(s.refill)
         self.assertFalse(s.idle)
 
+    def test_lost_slot_rearms_without_polling_or_reusing_dead_child(self):
+        s = self.supervisor
+        s.read_controls = lambda: self.fail("read while idle")
+        self.assertFalse(s.hot_ready())
+        s.ensure_hot()
+        s.ensure_hot()
+        self.assertTrue(s.hot_ready())
+        old = s.idle["bunny-start"][1]
+        other = s.idle["cf-start"][1]
+        old.terminate()
+        old.wait(timeout=5)
+        self.assertFalse(s.hot_ready())
+        s.maintain_hot()
+        self.assertTrue(until(s.hot_ready,60))
+        self.assertIs(other,s.idle["cf-start"][1])
+        self.assertNotEqual(old.pid,s.idle["bunny-start"][1].pid)
+        s.close()
+        self.assertFalse(s.hot_ready())
+
     def test_real_preload_and_shutdown_without_sampling(self):
         s = probe.Supervisor(lambda: self.fail("unexpected read"), self.env)
         self.addCleanup(s.close)

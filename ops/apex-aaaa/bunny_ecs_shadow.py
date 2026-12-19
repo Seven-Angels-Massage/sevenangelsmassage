@@ -19,15 +19,12 @@ import dns.resolver
 
 SOURCE = "sam-apex-redirect.b-cdn.net."
 ZONE = "b-cdn.net."
-DELEGATION = ("ns1.bunnydns.com.", "ns2.bunnydns.com.", "ns3.bunnydns.com.")
-# Dashboard-assigned nameservers for the user's Bunny DNS zone, NOT the
-# b-cdn.net delegation. Require their complete IPv4 address sets to match
-# the corresponding delegated CDN authorities before using them.
-DASHBOARD_ALIAS = {"ns3.bunnydns.com.": "kiki.bunny.net.", "ns2.bunnydns.com.": "coco.bunny.net."}
-PRIMARY = ("ns3.bunnydns.com.", "ns2.bunnydns.com.")
-# Verify the entire b-cdn.net delegation, but query only Kiki and Coco.
-# Only one absent primary per family and hint may be replaced by NS1.
+PRIMARY = ("kiki.bunny.net.", "coco.bunny.net.")
 BACKUP = "ns1.bunnydns.com."
+# Independent endpoint sets observed on 2026-12-13. Hold on address drift
+# until reverified. Never use these addresses without a fresh lookup.
+REVIEWED = {PRIMARY[0]:("91.200.176.1",), PRIMARY[1]:("109.104.147.1",),
+            BACKUP:("157.53.226.1",)}
 AUTHORITIES = ORDER = PRIMARY
 # Representative registered/routed Philippine ISP hints, not proof of
 # Manila location or client reachability. DITO /24 is within its announced
@@ -111,7 +108,7 @@ def authority_addresses(resolver=None, *, backup=False):
     count different NS hostnames on the same address as independent."""
     r = resolver or dns.resolver.Resolver()
     names = {str(item.target).lower() for item in r.resolve(ZONE, "NS", lifetime=1.5)}
-    if names != set(DELEGATION):
+    if len(names)!=3 or BACKUP not in names or not all(n.endswith(".bunnydns.com.") for n in names):
         raise ValueError("Bunny delegation changed")
     def lookup(name):
         values = sorted({ip(item.address, 4) for item in r.resolve(name, "A", lifetime=1.5)})
@@ -120,15 +117,13 @@ def authority_addresses(resolver=None, *, backup=False):
         return tuple(values)
     selected = (*PRIMARY,BACKUP) if backup else PRIMARY
     with ThreadPoolExecutor(max_workers=5) as pool:
-        names = (*selected, *DASHBOARD_ALIAS.values())
+        names = selected
         resolved = dict(zip(names, pool.map(lookup, names)))
     if any(set(resolved[a]) & set(resolved[b]) for i,a in enumerate(selected) for b in selected[i+1:]):
         raise ValueError("shared authority address")
-    if any(resolved[ns] != resolved[alias] for ns,alias in DASHBOARD_ALIAS.items()):
-        raise ValueError("dashboard alias no longer matches delegated CDN authority")
-    # Check NS1 independently only when a primary answer is missing.
-    # Retain canonical delegated keys for comparison with current Manila code.
-    return {ns: resolved[DASHBOARD_ALIAS.get(ns,ns)][0] for ns in selected}
+    if any(resolved[ns] != REVIEWED[ns] for ns in selected):
+        raise ValueError("Bunny authority address changed")
+    return {ns: resolved[ns][0] for ns in selected}
 
 
 def compare(ecs_by_authority, manila_by_authority):
@@ -174,7 +169,7 @@ def survey(manila, *, profile="baseline", resolver=None, query=dns.query.udp):
 
     def result(rr,hint):
         names = (*PRIMARY,BACKUP) if (rr,hint) in fallback else PRIMARY
-        rows = {ns:{"source_name":DASHBOARD_ALIAS.get(ns,ns),**raw[rr,hint,ns]} for ns in names}
+        rows = {ns:{"source_name":ns,**raw[rr,hint,ns]} for ns in names}
         observations = {ns:row["reply"] for ns,row in rows.items()}
         return {"observations":rows,"comparison":compare(observations,manila.get(rr,{}))}
     return {rr:{hint:result(rr,hint) for hint in hints} for rr in FAMILIES}

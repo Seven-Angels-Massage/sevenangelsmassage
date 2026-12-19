@@ -1,7 +1,7 @@
 import {address,check,domain,family,types} from './native_inventory.mjs';
 const source='sam-apex-redirect.b-cdn.net', base='https://api.globalping.io/v1/measurements';
-// Kiki and Coco via the corresponding delegated CDN names.
-export const bunnyAuthorities=Object.freeze(['ns3.bunnydns.com','ns2.bunnydns.com']);
+// Use the approved hostnames directly.
+export const bunnyAuthorities=Object.freeze(['kiki.bunny.net','coco.bunny.net']);
 export const bunnyBackup='ns1.bunnydns.com';
 const servers=[...bunnyAuthorities,bunnyBackup];
 const secure='https://www.'+domain+'/';

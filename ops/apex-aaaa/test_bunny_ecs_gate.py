@@ -67,7 +67,7 @@ class GateTests(TestCase):
         self.assertEqual(len([1 for _,_,asn,_ in self.issued if not asn]),50)
 
     def test_two_independent_sources_required_for_every_hint(self):
-        self.assertEqual(ecs.AUTHORITIES, ("ns3.bunnydns.com.","ns2.bunnydns.com."))
+        self.assertEqual(ecs.AUTHORITIES, ("kiki.bunny.net.","coco.bunny.net."))
         for ns in ecs.AUTHORITIES:
             row = self.matrix["AAAA"][ecs.NARROW_HINTS[-1]]["observations"][ns]
             prior = row["reply"]
@@ -144,10 +144,10 @@ class GateTests(TestCase):
         import dns.edns
 
         resolver = Mock()
-        servers = dict(zip(ecs.DELEGATION,("157.53.226.1","109.104.147.1","91.200.176.1")))
-        servers.update({alias:servers[ns] for ns,alias in ecs.DASHBOARD_ALIAS.items()})
+        servers = {ns:v[0] for ns,v in ecs.REVIEWED.items()}
         resolver.resolve.side_effect = lambda name,kind,**kw: (
-            [Mock(target=ns) for ns in ecs.DELEGATION] if kind=="NS" else [Mock(address=servers[name])])
+            [Mock(target=ns) for ns in (ecs.BACKUP,"other-a.bunnydns.com.","other-b.bunnydns.com.")]
+            if kind=="NS" else [Mock(address=servers[name])])
         calls = []
         def query(q,address,timeout):
             kind = dns.rdatatype.to_text(q.question[0].rdtype)
@@ -176,3 +176,30 @@ class GateTests(TestCase):
         servers[ecs.BACKUP]=servers[ecs.PRIMARY[0]]
         with self.assertRaisesRegex(ValueError,"shared authority"):
             ecs.survey({},profile="narrow",resolver=resolver,query=query)
+
+    def test_country_comparison_is_distinct_from_isp_proof_and_never_selects_writes(self):
+        def run(mode):
+            def responder(ip, protocol, asn, deadline):
+                if asn=="PH":
+                    kind = "AAAA" if ":" in ip else "A"
+                    asn = 9299 if mode=="single" or self.ips[kind].index(ip)%2 else 17639
+                elif asn and mode=="drift":
+                    asn = 4775
+                return self.measure(ip,protocol,asn,deadline)
+            with patch.object(gate,"collect",return_value=(self.matrix,self.feeds,ASNS-{139831},250)), \
+                 patch.object(gate,"measure",side_effect=responder):
+                return warm_probe.dispatch("bunny-country",{},lambda n:True)
+        r = run("ok")
+        self.assertEqual(r["status"],"country-comparison")
+        self.assertEqual(r["counts"],{"A":13,"AAAA":12})
+        self.assertEqual(r["networks"],{"A":2,"AAAA":2})
+        self.assertEqual(r["measurements"],150)
+        self.assertEqual(r["selected"],{})
+        self.assertEqual(run("single")["reason"],"insufficient-diversity")
+        self.assertEqual(run("drift")["reason"],"country-evidence")
+        self.fault = "tls"
+        self.assertEqual(run("ok")["reason"],"endpoint")
+        self.issued.clear()
+        del self.matrix["A"][ecs.NARROW_HINTS[1]]
+        self.assertEqual(run("ok")["status"],"hold")
+        self.assertFalse(self.issued)

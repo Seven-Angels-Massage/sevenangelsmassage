@@ -183,6 +183,8 @@ class Service:
     def start(self):
         if self.started or self.stop.is_set():
             raise RuntimeError("Service instance cannot be restarted")
+        if self.actor=="northflank" and self.probes is not None:
+            self.probes.ensure_hot()
         self.started=True
         for name,fn in (("control",self.control_loop),("heartbeat",self.heartbeat_loop),
                         ("monitor",self.monitor_loop),
@@ -217,8 +219,14 @@ class Service:
     def alive(self):
         return self.started and not self.stop.is_set() and all(t.is_alive() for t in self.threads)
 
+    def ready(self):
+        return (self.alive() and self.cycles.status()=="ready"
+                and (self.actor!="northflank" or self.probes is None or self.probes.hot_ready()))
+
     def monitor_loop(self):
         while not self.stop.wait(5):
+            if self.actor=="northflank" and self.probes is not None:
+                self.probes.maintain_hot()
             label=self.cycles.transition()
             if label:
                 self.emit(label)
@@ -379,7 +387,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path=="/ready" and self.server.server_address[0]=="127.0.0.1":
             svc=self.server.service
-            self.finish_with(204 if svc.alive() and svc.cycles.status()=="ready" else 503)
+            self.finish_with(204 if svc.ready() else 503)
         elif self.path!="/health":
             self.finish_with(404)
         else:

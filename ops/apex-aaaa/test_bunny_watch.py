@@ -290,7 +290,7 @@ class BunnyWatcherTests(unittest.TestCase):
             result = watcher.start_candidates(watcher.empty(), watcher.chat.utcnow())
         self.assertEqual(result, {"A": [ipv4], "AAAA": sorted([ipv6_a, ipv6_b])})
         self.assertEqual(lookup.call_count, 4)
-        self.assertCountEqual([c.args[3] for c in lookup.call_args_list], ["ns3.bunnydns.com","ns2.bunnydns.com"]*2)
+        self.assertCountEqual([c.args[3] for c in lookup.call_args_list], ["kiki.bunny.net","coco.bunny.net"]*2)
         self.assertTrue(all(call.kwargs["poll_interval"] == watcher.START_POLL_SECONDS
                             for call in health.call_args_list))
         self.assertEqual({call.args[1] for call in health.call_args_list}, {ipv4, ipv6_a, ipv6_b})

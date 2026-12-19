@@ -49,6 +49,14 @@ class ImageService(IntegratedService):
     def make_coordinator(self,path):
         return SocketCoordinator(path,self.keys)
 
+    def test_all_six_through_runtime_with_signed_shadow_reports(self):
+        # Match the resident startup contract. Track boot separately.
+        began = time.monotonic()
+        self.components.prewarm()
+        self.assertTrue(self.probes.hot_ready())
+        print("BROKER_PREWARM_SECONDS",round(time.monotonic()-began,3),flush=True)
+        super().test_all_six_through_runtime_with_signed_shadow_reports()
+
     def test_hot_stopped_and_runtime_reconstruction(self):
         for i,n in enumerate((32,4,25)):
             self.change(n,"STOP",i)
@@ -67,6 +75,7 @@ class ImageService(IntegratedService):
             server=Server(("127.0.0.1",0),service)
             thread=Thread(target=server.serve_forever,kwargs={"poll_interval":.05},daemon=True)
             service.start();thread.start()
+            self.assertTrue(components.probes.hot_ready())
             started=time.monotonic()
             try:
                 while time.monotonic()-started<seconds:

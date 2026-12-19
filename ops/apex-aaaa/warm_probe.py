@@ -20,8 +20,8 @@ import controller as dns
 import ipv6_witness
 import managed_discovery
 
-TASKS = frozenset({"cf-start", "bunny-start", "bunny-ecs", "A", "AAAA", "bunny", "publication"})
-BUDGETED = frozenset({"bunny-start", "bunny", "bunny-ecs"})
+TASKS = frozenset({"cf-start", "bunny-start", "bunny-ecs", "bunny-country", "A", "AAAA", "bunny", "publication"})
+BUDGETED = frozenset({"bunny-start", "bunny", "bunny-ecs", "bunny-country"})
 MAX_FRAME = 128 * 1024
 CHECK_INTERVAL = 5.0
 POLL = .10
@@ -114,15 +114,68 @@ class Supervisor:
             for slot in slots.values():
                 self._discard(slot)
 
-    def _replace(self, task):
+    def ensure_hot(self):
+        if not self.warming:
+            self.prewarm()
+        # A full restart rehearsal can consume preloaded children before
+        # opening the listener. Wait for their acknowledged replacements.
+        deadline = monotonic()+65
+        while not self.hot_ready() and not self.shutdown.is_set() and monotonic()<deadline:
+            self.maintain_hot()
+            self.shutdown.wait(.1)
+        if not self.hot_ready():
+            raise dns.ControllerError("Managed probes unavailable at startup")
+
+    def hot_ready(self):
+        # Readiness is independent of provider liveness. No DNS/API polling.
         with self.lock:
-            self.refill.pop(task, None)
-            if self.shutdown.is_set() or task in self.idle:
+            if not self.warming or self.shutdown.is_set():
+                return False
+            return all(task in self.idle and self.idle[task][1].poll() is None
+                       and self.idle[task][2] == child_env(self.env,task)
+                       for task in ("cf-start","bunny-start"))
+
+    def maintain_hot(self):
+        # A dead slot or changed child profile must be re-imported, never reused.
+        stale = []
+        with self.lock:
+            if not self.warming or self.shutdown.is_set():
                 return
-            try:
-                self.idle[task] = self._spawn(task, preload=True)
-            except (OSError, subprocess.SubprocessError):
-                pass  # Cold launch remains available. Never resubmit a request.
+            for task, slot in list(self.idle.items()):
+                if slot[1].poll() is not None or slot[2] != child_env(self.env,task):
+                    stale.append(self.idle.pop(task))
+            for task in ("cf-start","bunny-start"):
+                self._schedule(task)
+        for slot in stale:
+            self._discard(slot)
+
+    def _replace(self, task):
+        # Import outside the supervisor lock. STOP must stay responsive.
+        slot = None
+        try:
+            with self.lock:
+                if self.shutdown.is_set() or task in self.idle:
+                    return
+            slot = self._spawn(task,ready=True)
+            conn, process, env = slot
+            deadline = monotonic()+60
+            while not self.shutdown.is_set() and monotonic()<deadline:
+                if not select.select([conn],[],[],.1)[0]:
+                    continue
+                if conn.recv(1)!=b"!":
+                    return
+                with self.lock:
+                    if (not self.shutdown.is_set() and task not in self.idle
+                            and process.poll() is None and env==child_env(self.env,task)):
+                        self.idle[task], slot = slot, None
+                return
+        except (OSError, subprocess.SubprocessError):
+            pass
+        finally:
+            if slot:
+                self._discard(slot)
+            with self.lock:
+                self.refill.pop(task,None)
 
     def _take(self, task):
         with self.lock:
@@ -260,13 +313,13 @@ def dispatch(task, payload, reserve):
         if set(cp) != {"A", "AAAA"}:
             raise dns.ControllerError("Incomplete warm Cloudflare checkpoint")
         return apex_switch.cloudflare_start_discover(cp, witness=ipv6_witness.start_if_enabled())
-    if task == "bunny-ecs":
+    if task in {"bunny-ecs","bunny-country"}:
         # A separate, cancellable qualification, never a switch or schedule.
         # No caller-selected IP, resolver, endpoint, credential or ASN.
         if payload != {}:
             raise dns.ControllerError("Unexpected ECS input")
         import bunny_ecs_gate
-        return bunny_ecs_gate.qualify(reserve)
+        return bunny_ecs_gate.qualify(reserve,compare_country=task=="bunny-country")
     if task == "bunny-start":
         import apex_switch
         import bunny_edge_shadow
@@ -300,6 +353,7 @@ def child_main(fd):
         ack = os.environ.pop("APEX_IMPORT_ACK", "") == "1"
         if ack or os.environ.pop("APEX_PRELOAD", "") == "1":
             import apex_switch
+            import bunny_edge_shadow
         if ack:
             conn.sendall(b"!")
         spec = read_frame(stream)

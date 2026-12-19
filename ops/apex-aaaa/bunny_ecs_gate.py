@@ -50,6 +50,8 @@ def available():
 def measure(ip, protocol, asn, deadline):
     """One POST per protocol/location set. No retries, no fallback region."""
     locations = [{"country":"PH", "asn":asn}] if asn else [{"magic":"Asia"}, {"magic":"Europe"}]
+    if asn == "PH":
+        locations = [{"country":"PH"}]
     opts = {"protocol":protocol, "request":{"host":edge.APEX, "method":"HEAD", "path":"/"}}
     spec = {"type":"http", "target":ip, "locations":locations,
             "limit":len(locations), "measurementOptions":opts}
@@ -108,21 +110,73 @@ def candidates(matrix, feeds, asns):
     return pairs, missing
 
 
-def qualify(reserve):
+def country_pool(matrix,feeds):
+    """Comparison only. Never imply a matching access ISP from a country result."""
+    selected = {}
+    for k,version in ecs.FAMILIES.items():
+        if set(matrix[k])!=set(ecs.NARROW_HINTS):
+            raise ValueError("missing PH hint")
+        pool = set()
+        for data in matrix[k].values():
+            replies = data["observations"]
+            regional.validate_sources(replies)
+            covered = 0
+            for row in replies.values():
+                if row.get("negative"):
+                    raise ValueError("negative authority")
+                if row["reply"] is None:
+                    continue
+                ips = {edge.literal(ip,version) for ip in row["reply"]["records"]} & feeds[k]
+                if ips:
+                    covered += 1
+                    pool.update(ips)
+            if covered != 2:
+                raise ValueError("missing authority")
+        selected[k] = sorted(pool)
+    return selected
+
+
+def country_pair(ip,deadline):
+    # Let a PH probe with actual family support perform the first hop.
+    # Bind the second to its actual ASN. Never infer support from /probes.
+    first = measure(ip,"HTTP","PH",deadline)
+    if not isinstance(first,list) or len(first)!=1:
+        return None
+    probe = first[0]["probe"]
+    asn = probe["asn"]
+    if (type(asn) is not int or asn<=0 or probe["country"]!="PH"
+            or edge.pinned_result(first[0]["result"],ip,"HTTP")!="pass"):
+        return None
+    second = measure(ip,"HTTPS",asn,deadline)
+    if not isinstance(second,list) or len(second)!=1:
+        return None
+    proof = regional.qualified_asns(ip,[{"protocol":"HTTP","row":first[0]},
+                                       {"protocol":"HTTPS","row":second[0]}])
+    return asn if proof=={asn} else None
+
+
+def qualify(reserve, *, compare_country=False):
     try:
-        return _qualify(reserve)
+        return _qualify(reserve,compare_country)
     except (OSError, ValueError, KeyError, TypeError, AttributeError, dns.exception.DNSException):
         return {"status":"hold", "reason":"invalid-evidence", "selected":{}}
 
 
-def _qualify(reserve):
+def _qualify(reserve,compare_country):
     """Called only through the parent-debited, credential-free probe task."""
     start = monotonic()
     def held(reason, **details):
         return {"status":"hold", "reason":reason, "selected":{}, **details}
     try:
         matrix, feeds, asns, remaining = collect()
-        pairs, missing = candidates(matrix, feeds, asns)
+        if compare_country:
+            pool = country_pool(matrix,feeds)
+            if len(asns)<2 or any(len(group)<2 for group in pool.values()):
+                return held("insufficient-diversity")
+            pairs = {(ip,"PH") for group in pool.values() for ip in group}
+            missing = {}
+        else:
+            pairs, missing = candidates(matrix, feeds, asns)
     except (OSError, ValueError, KeyError, TypeError, AttributeError, dns.exception.DNSException):
         return held("discovery")
     if missing or not pairs:
@@ -138,9 +192,14 @@ def _qualify(reserve):
             return held("reservation")
     jobs = [(ip,p,asn) for ip,asn in [(i,None) for i in ips]+sorted(pairs)
             for p in ("HTTP","HTTPS")]
-    with ThreadPoolExecutor(max_workers=WORKERS) as pool:
-        futures = {job:pool.submit(measure,*job,start+MAX_AGE) for job in jobs}
+    with ThreadPoolExecutor(max_workers=WORKERS) as executor:
+        if compare_country:
+            jobs = [j for j in jobs if j[2] is None]
+            ph = {ip:executor.submit(country_pair,ip,start+MAX_AGE) for ip in ips}
+        futures = {job:executor.submit(measure,*job,start+MAX_AGE) for job in jobs}
         results = {job:f.result() for job,f in futures.items()}
+        if compare_country:
+            witnesses = {ip:f.result() for ip,f in ph.items()}
     if not 0 <= monotonic()-start < MAX_AGE:
         return held("expired")
     checked = {}
@@ -152,6 +211,8 @@ def _qualify(reserve):
                     {r.get("probe",{}).get("continent") for r in rows} != {"AS","EU"} or
                     any(edge.pinned_result(r.get("result"),ip,protocol)!="pass" for r in rows)):
                 return held("endpoint", address=ip)
+            if compare_country:
+                continue
             for peer,asn in pairs:
                 if peer != ip:
                     continue
@@ -160,9 +221,22 @@ def _qualify(reserve):
                         local[0].get("probe",{}).get("asn") != asn):
                     return held("regional-unavailable", address=ip)
                 evidence.append({"protocol":protocol,"row":local[0]})
+        if compare_country:
+            if witnesses[ip] not in asns:
+                return held("country-evidence")
+            continue
         checked[ip] = regional.qualified_asns(ip,evidence)
         if checked[ip] != {asn for peer,asn in pairs if peer==ip}:
             return held("regional-evidence", address=ip)
+    if compare_country:
+        diversity = {k:len({witnesses[ip] for ip in group}) for k,group in pool.items()}
+        if min(diversity.values())<2:
+            return held("insufficient-diversity")
+        # No address selection or authorizing output. Keep this distinct
+        # from the existing per-ISP and actual Manila acceptance paths.
+        return {"status":"country-comparison","selected":{},"networks":diversity,
+                "counts":{k:len(group) for k,group in pool.items()},"measurements":cost,
+                "elapsed_ms":round(1000*(monotonic()-start),2)}
     selected = {}
     for kind in ecs.FAMILIES:
         proof = regional.shortlist(kind,matrix[kind],feeds[kind],checked)

@@ -30,16 +30,17 @@ async function fixture(scope='25',fault='',used=220){
     context(){return {owner,epoch:++context===2&&fault==='transfer'?4:epoch,control,cp};},
     edges(k){return new Set(fault==='unlisted'?[]:[...desired[k],'84.17.46.52','84.17.46.53']);},
     manila(k,n){
+      assert.ok(['kiki.bunny.net','coco.bunny.net','ns1.bunnydns.com'].includes(n));
       calls++;
       if(n.startsWith('ns1')){
         assert.ok(['one','both','backup-fails'].includes(fault));
         if(fault==='backup-fails')return null;
       }
-      if(fault==='negative'&&n.startsWith('ns3'))return [];
+      if(fault==='negative'&&n==='kiki.bunny.net')return [];
       if(fault==='no-quorum')return null;
-      if(['both','backup-fails'].includes(fault)&&n.startsWith('ns2'))return null;
-      if(fault==='one'&&k==='AAAA'&&n.startsWith('ns3'))return null;
-      if(fault==='rotating'&&k==='A')return [n.startsWith('ns3')?'84.17.46.51':'84.17.46.52'];
+      if(['both','backup-fails'].includes(fault)&&n==='coco.bunny.net')return null;
+      if(fault==='one'&&k==='AAAA'&&n==='kiki.bunny.net')return null;
+      if(fault==='rotating'&&k==='A')return [n==='kiki.bunny.net'?'84.17.46.51':'84.17.46.52'];
       return desired[k];
     },
     bunnyRedirect(ip){calls++;return fault!=='bad-redirect'&&ip!=='84.17.46.53';},
