@@ -28,9 +28,14 @@ export async function authenticate(body,token,e,mark=()=>{}){
   const {exp,nbf,iat}=claims, now=Math.floor(Date.now()/1000);
   check([exp,nbf,iat].every(Number.isSafeInteger)&&iat<=now+5&&now-iat<=100&&exp>now&&nbf<=now+5);
   mark('issuer-request');
-  const jwks=await fetch(issuer+'/.well-known/jwks',{redirect:'error',signal:AbortSignal.timeout(6000)});
+  // This Workers compatibility date supports manual redirects. Never follow them.
+  const cancel=new AbortController(),timer=setTimeout(()=>cancel.abort(),6000);
+  let jwks;
+  try{
+    jwks=await fetch(issuer+'/.well-known/jwks',{redirect:'manual',signal:cancel.signal});
+  }finally{clearTimeout(timer);}
   mark('issuer-status');
-  check(jwks.status===200);
+  check(jwks.status===200&&!jwks.redirected);
   mark('issuer-key');
   const keys=(await jwks.json()).keys.filter(k=>k.kid===header.kid&&k.kty==='RSA'&&k.use==='sig');
   check(keys.length===1);

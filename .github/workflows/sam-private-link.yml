@@ -6,7 +6,7 @@ on:
 permissions: {}
 jobs:
   check:
-    if: github.repository_id == '1123555108' && github.event.before == '4ee82fde63c0966f1b939fc217f52a851d2b2011' && github.run_attempt == 1
+    if: github.repository_id == '1123555108' && github.event.before == '736562129d7b8906fe872e896c934ab2d977ff61' && github.run_attempt == 1
     runs-on: ubuntu-24.04
     timeout-minutes: 3
     permissions:
