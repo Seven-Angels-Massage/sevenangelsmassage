@@ -1,0 +1,48 @@
+name: Private apex connection
+on:
+  push:
+    branches: [dns/northflank-warm-preflight]
+    paths: ['.github/workflows/sam-private-link.yml']
+permissions: {}
+jobs:
+  check:
+    if: github.repository_id == '1123555108' && github.event.before == '3cac8477dbee908428ca701aa4b24dd28c3050b6' && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    permissions:
+      id-token: write
+    steps:
+      - name: Verify GitHub identity and the private broker's signed refusal
+        shell: bash
+        run: |
+          node --input-type=module <<'NODE'
+          import {createHash,randomBytes,verify,createPublicKey} from 'node:crypto';
+          import assert from 'node:assert/strict';
+          const env=process.env;
+          const url='https://sam-apex-actions-gateway.sevenangelsmassage.workers.dev/v1/private-readiness';
+          const pub=createPublicKey({key:Buffer.from('302a300506032b65700321006f342fe22e92585ced139f7064ef07f0ffce9ee2dc624915ac2b6a53627fec9e','hex'),type:'spki',format:'der'});
+          const opts={redirect:'error',signal:AbortSignal.timeout(90000)};
+          const body=JSON.stringify({op:'check-disabled',sha:env.GITHUB_SHA,run:env.GITHUB_RUN_ID,nonce:randomBytes(24).toString('hex')});
+          const digest=createHash('sha256').update(body).digest('hex');
+          const target=new URL(env.ACTIONS_ID_TOKEN_REQUEST_URL);
+          assert.equal(target.protocol,'https:');
+          target.searchParams.set('audience',url+'/'+digest);
+          const result=await fetch(target,{...opts,headers:{authorization:'Bearer '+env.ACTIONS_ID_TOKEN_REQUEST_TOKEN}});
+          assert.equal(result.status,200);
+          const {value}=await result.json();
+          assert.ok(typeof value==='string'&&value.split('.').length===3);
+          const send=(payload,token=value)=>fetch(url,{...opts,method:'POST',body:payload,headers:{'content-type':'application/json',authorization:'Bearer '+token}});
+          assert.equal((await send(body,'invalid')).status,404);
+          assert.equal((await send(body.replace('check-disabled','check-mismatch'))).status,404);
+          console.log('Job identity issued. Unsigned and altered requests refused.');
+          for(const status of [423,409]){
+            const r=await send(body);
+            console.log('Broker HTTP',r.status);
+            assert.equal(r.status,status);
+            const signature=r.headers.get('x-sam-proof');
+            assert.ok(/^[a-f0-9]{128}$/.test(signature));
+            assert.ok(verify(null,Buffer.from('sam-private-link-v1\n'+status+'\n'+digest),pub,Buffer.from(signature,'hex')));
+            assert.equal(await r.text(),'');
+          }
+          console.log('Verified private broker signature, disabled admission and signed replay refusal.');
+          NODE
