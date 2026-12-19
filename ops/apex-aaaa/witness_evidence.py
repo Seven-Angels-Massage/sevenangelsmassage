@@ -40,7 +40,20 @@ def _hsts(value):
     parts = [p.strip().lower() for p in value.split(";")]
     ages = [m[1] for p in parts if (m := re.fullmatch(r"max-age\s*=\s*(\d{1,12})", p))]
     return (len(ages) == 1 and sum(p.startswith("max-age") for p in parts) == 1
-            and int(ages[0]) >= 31536000 and {"includesubdomains", "preload"} <= set(parts))
+            and int(ages[0]) >= 31536000 and parts.count("includesubdomains") == 1
+            and parts.count("preload") == 1)
+
+
+def _forced_http(r):
+    clear = r["forced_http"]
+    return (clear["label"] == r["label"] and _ip(clear["ip"]) == _ip(r["ip"])
+            and _ip(clear["remote"]) == _ip(r["ip"]) and clear["peer"] is True
+            and clear["passed"] is True and clear["tls"] is None
+            and type(clear["curl_exit"]) is int and clear["curl_exit"] == 0
+            and type(clear["http"]) is int and clear["http"] == 301
+            and clear["location"] == "https://sevenangelsmassage.com/"
+            and type(clear["curl_ms"]) in (int, float) and math.isfinite(clear["curl_ms"])
+            and clear["curl_ms"] >= 0)
 
 
 def corroborates(group, expected, response):
@@ -72,7 +85,7 @@ def corroborates(group, expected, response):
             and type(r["curl_exit"]) is int and r["curl_exit"] == 0
             and type(r["http"]) is int and r["http"] == 301
             and _ip(r["ip"]) == _ip(r["remote"]) and r["location"] == REDIRECT
-            and _hsts(r["hsts"])
+            and _hsts(r["hsts"]) and _forced_http(r)
             and type(r["curl_ms"]) in (int, float) and math.isfinite(r["curl_ms"])
             and r["curl_ms"] >= 0 for r in probes
         )

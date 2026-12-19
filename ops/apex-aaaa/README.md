@@ -587,8 +587,10 @@ credentials or DNS writes.
 
 ### Phase 1D.9 warm-host shadow qualification (not a writer)
 
-Northflank Free is an existing IPv4-only diagnostic host; its service
-currently has no public ingress, no DNS credentials and no GitHub webhook.
+Northflank Free is an IPv4-only diagnostic host. A separate, read-only
+public HTTPS shadow receiver has been qualified using two signed GitHub
+ping deliveries; the temporary Issues-only webhook was then disabled.
+The receiver has no DNS or GitHub write credentials.
 `warm_shadow.py` is an isolated standard-library HTTP receiver for measuring
 signed GitHub issue delivery to a warm process. It binds loopback by default,
 limits body size and request timeout, requires a dedicated random secret,
@@ -610,3 +612,30 @@ anonymous access. Keep working GitHub Actions as production writer until
 a supervised cutover; the shadow receiver neither replaces Actions nor
 changes DNS. No paid resources or existing WWW VM changes are required for
 the local diagnostic.
+
+### Warm admission and planner parity — offline candidate
+
+`warm_preflight.py` is a local qualification adapter, not an HTTP handler,
+service deployment or write authorization. It reuses the signed event
+validation, current issue revision and pending STOP priority gate, and the
+same `apex_switch.plan_switch` used by Actions. It calculates plans from
+supplied snapshots and rechecks priority after planning. Unknown/stale
+inputs, pending STOPs, authentication failures and missing ordinary recovery
+inventory cannot return an admitted preview. The synthetic tests compare
+all six STOP/START plans against the existing planner without provider writes.
+
+Before integration, benchmark the combined #44/#43 Actions build using a
+separately approved sequential STOP/START rehearsal for #32, #4 and #25,
+restoring each group before proceeding. Use event-to-admission,
+event-to-both-API receipt, ordinary inventory persistence, managed signed
+Hazel/Nick completion, and separately observed deSEC NS1/NS2 convergence.
+The new operational gate is not equivalent to the older NS1 foreground
+gate; retain common metrics. Ping RTT is not switch time.
+
+A preview is never durable deduplication, exclusive ownership, a provider
+receipt, or proof that a mutation is safe. Before a warm writer can be
+considered, qualify authenticated event delivery and restart recovery,
+cross-runtime fencing that cannot hand off an uncertain in-flight write,
+durable inventory/receipts and reconciliation, restricted credentials,
+and managed IPv6 witness authorization. The ordinary receiver stays
+disconnected from the planner and the disabled hook stays disabled.

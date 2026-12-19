@@ -170,11 +170,13 @@ def planned_changes(rows, saved, issue):
             raise ControllerError("The current ordinary apex set differs from the saved STOP inventory")
         for address in current:
             del expected[address]
-        return {"deletes": [{"id": identifier} for identifier, _ in current.values()]}, expected
+        # Match the private broker's canonical address order regardless of
+        # API listing order. Each ID remains bound to its verified address.
+        return {"deletes": [{"id": current[ip][0]} for ip in sorted(current)]}, expected
     if issue.state != "open":
         raise ControllerError("Ordinary apex issue state was not verified")
     expected.update(wanted)
-    return {"posts": [row for address, row in wanted.items() if address not in current]}, expected
+    return {"posts": [wanted[ip] for ip in sorted(wanted.keys() - current.keys())]}, expected
 
 
 def apply(api, saved, issue, read_control=control):

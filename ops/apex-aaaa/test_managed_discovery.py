@@ -197,3 +197,11 @@ class ManagedDiscoveryTests(unittest.TestCase):
     def test_ordinary_switch_never_invokes_managed_discovery(self):
         import apex_switch as s
         self.assertNotIn(32,s.MANAGED)
+
+class DependencyDiagnosticTests(unittest.TestCase):
+    def test_identify_unreadable_control_without_response_data(self):
+        def read(token, *, issue_number, issue_id):
+            return dns.MaintenanceState("unknown" if issue_number == 25 else "open","private detail")
+        with patch.dict(os.environ,GITHUB_TOKEN="test"),patch.object(dns,"read_maintenance_state",read):
+            with self.assertRaisesRegex(dns.ControllerError,"^Managed discovery control unavailable: #25$"):
+                m.control_snapshot()

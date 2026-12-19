@@ -2,7 +2,7 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const http = require("node:http");
-const {publicV6, parseHeaders, probe, handler} = require("./probe.cjs");
+const {publicV6, parseHeaders, probe, managedProbe, handler} = require("./probe.cjs");
 const good = "HTTP/2 301\r\nlocation: https://www.sevenangelsmassage.com/\r\nstrict-transport-security: max-age=31536000; includeSubDomains; preload\r\n\r\n";
 const ip = "2606:4700:3034::6815:4157";
 const run = (raw, metrics, err = null) => (_name, args, options, cb) => {
@@ -47,4 +47,37 @@ test("HTTP routes only allow fixed GET, missing source fails closed", async () =
     assert.equal(a.passed,false); assert.equal(a.instance,b.instance);
     assert.equal(b.request,a.request+1); assert.equal(calls,6);
   } finally {await new Promise(r=>srv.close(r));}
+});
+
+test("managed witness requires separate port 80 forced HTTPS proof", async () => {
+  for (const [code, location, expected] of [
+    [301, "https://sevenangelsmassage.com/", true],
+    [308, "https://www.sevenangelsmassage.com/", false],
+    [301, "https://www.sevenangelsmassage.com/", false],
+    [308, "https://sevenangelsmassage.com/", false],
+    [200, "https://www.sevenangelsmassage.com/", false],
+    [301, "http://sevenangelsmassage.com/", false]
+  ]) {
+    const seen = [];
+    const result = await managedProbe("cloudflare", "sevenangelsmassage.com", ip, true,
+      (name, args, options, cb) => {
+        const clear = args.at(-1).startsWith("http://");
+        seen.push(clear);
+        assert.ok(args.includes("sevenangelsmassage.com:" + (clear ? "80" : "443") + ":[" + ip + "]"));
+        const raw = clear ? "HTTP/1.1 " + code + "\r\nlocation: " + location + "\r\n\r\n" : good;
+        return run(raw, (clear ? code : 301) + "|0|" + ip + "|0.010")(name,args,options,cb);
+      });
+    assert.equal(result.passed, expected);
+    assert.equal(result.forced_http.passed, expected);
+    assert.deepEqual(seen.sort(), [false,true]);
+  }
+});
+
+test('standalone witness launcher contains the reviewed DNS codec',()=>{
+  const code=require('./pack.cjs').bundle();
+  assert.ok(code.includes('function dnsReaders()')&&!code.includes('../apex-coordinator/'));
+  const sandbox={exports:{},require,module:{exports:{}},process:{env:{}}};
+  new (require('node:vm').Script)(code).runInNewContext(sandbox);
+  assert.equal(typeof sandbox.module.exports.signedWitness,'function');
+  assert.equal(sandbox.module.exports.provision({}),null);
 });

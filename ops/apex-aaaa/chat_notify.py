@@ -79,7 +79,7 @@ REASONS["DESEC_API_HTTP_429"] = "deSEC API rate-limited (HTTP 429); no retry in 
 
 
 DUAL_REASONS = {
-    "DUAL_SYNC": "Desired apex AAAA set obtained exclusively from Cloudflare cloudflare subdomain; see destination verification",
+    "DUAL_SYNC": "Managed addresses obtained from the Cloudflare source shown above; see destination verification",
     "DUAL_STOP": "STOP requested; managed apex AAAA withdrawal",
     "DUAL_SOURCE_NODATA": "Both authorities for {source} returned NODATA throughout the confirmation window",
     "DUAL_DNS_DOWN": "Cloudflare source AAAA and zone SOA unreachable throughout confirmation; independent authoritative root SOA control passed",

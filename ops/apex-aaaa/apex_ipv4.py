@@ -227,7 +227,7 @@ def observe(state, now, sleep=None, diagnostics=None, *, allow_closed_history=Fa
 
 
 def run(state,apply=False,*,environ=None,reader=None,cf_api=None,ds_api=None,invalidate=None,now=None,observer=observe,
-        restore_ownership=None,mirror_only=False,bulk=None):
+        restore_ownership=None,mirror_only=False,bulk=None,probe_runner=None):
     env=os.environ if environ is None else environ
     now=now or datetime.now(timezone.utc);state=deepcopy(validate(state))
     reader=reader or (lambda:c.read_maintenance_state(env.get("GITHUB_TOKEN","")))
@@ -249,8 +249,9 @@ def run(state,apply=False,*,environ=None,reader=None,cf_api=None,ds_api=None,inv
     elif observer is observe:
         details = {}
         import managed_discovery
-        if apply and managed_discovery.enabled():
-            proof = managed_discovery.run("A", {"state": state, "now": n.stamp(now)})
+        if probe_runner is not None or (apply and managed_discovery.enabled()):
+            probe = probe_runner or managed_discovery.run
+            proof = probe("A", {"state": state, "now": n.stamp(now)})
             state.update(proof["state"])
             details = proof["diagnostics"]
             action, desired, reason, rounds = proof["answer"]
