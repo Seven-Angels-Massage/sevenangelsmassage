@@ -20,7 +20,7 @@ class CandidateTests(TestCase):
     def test_pin_both_families_without_provider_prefix_and_keep_tls_verify(self):
         for value, pin in (("8.8.8.8", "8.8.8.8"), ("2620:fe::fe", "[2620:fe::fe]")):
             def response(args, **kwargs):
-                return SimpleNamespace(returncode=0, stdout=HEADER + "\nSAM_METRICS:301|0|" + value + "\n")
+                return SimpleNamespace(returncode=0, stdout=(HEADER if args[-1].startswith("https:") else HEADER.replace("www.","")) + "\nSAM_METRICS:301|0|" + value + "\n")
             with self.subTest(value=value), patch.object(candidate.subprocess, "run", side_effect=response) as run:
                 self.assertTrue(candidate.https_ok(value))
             calls = {call.args[0][-1]: call.args[0] for call in run.call_args_list}
@@ -45,7 +45,7 @@ class CandidateTests(TestCase):
                              (0, HEADER, "301|1|"+ip), (0, HEADER, "301|0|2620:fe::1")):
             def response(args, **kwargs):
                 if args[-1].startswith("http://"):
-                    return SimpleNamespace(returncode=0, stdout=HEADER+"\nSAM_METRICS:301|0|"+ip)
+                    return SimpleNamespace(returncode=0, stdout=HEADER.replace("www.","")+"\nSAM_METRICS:301|0|"+ip)
                 return SimpleNamespace(returncode=code, stdout=header+"\nSAM_METRICS:"+metrics)
             with patch.object(candidate.subprocess, "run", side_effect=response):
                 self.assertFalse(candidate.https_ok(ip))
@@ -57,7 +57,9 @@ class CandidateTests(TestCase):
     def test_http_upgrade_is_independently_mandatory(self):
         ip = "2620:fe::fe"
         for code, location, expected in ((301, "https://"+dns.DOMAIN+"/", True),
-                                         (308, candidate.DESTINATION, True),
+                                         (308, candidate.DESTINATION, False),
+                                         (301, candidate.DESTINATION, False),
+                                         (308, candidate.HTTPS_APEX, False),
                                          (302, candidate.DESTINATION, False),
                                          (301, "http://"+dns.DOMAIN+"/", False),
                                          (200, candidate.DESTINATION, False),

@@ -88,8 +88,8 @@ async function scenario(t,fault='',owner='actions',paired=false){
       assert.ok(args.includes(ip.includes(':')?'-6':'-4'));
       const peer=fault==='peer'&&!ip.includes(':')?'1.1.1.1':ip;
       const tls=fault==='tls'&&ip.includes(':')&&!clear?'1':'0';
-      const status=fault==='http'&&clear?'200':clear?'308':'301';
-      const target=clear?domain:'www.'+domain;
+      const status=fault==='http'&&clear?'200':clear&&fault==='upgrade308'?'308':'301';
+      const target=clear&&fault!=='skip-apex'?domain:'www.'+domain;
       const sts=fault==='hsts'?'':'strict-transport-security: max-age=31536000; includeSubDomains; preload\r\n';
       done(null,'HTTP/2 '+status+'\r\nlocation: https://'+target+'/\r\n'+sts+'\r\n\nSAM_METRICS:'+status+'|'+tls+'|'+peer+'|0.025\n');
     }});
@@ -306,7 +306,7 @@ for(const actor of ['actions','northflank'])test(actor+' signed broker to dual-s
   assert.deepEqual(f.stats(),{lookups:1,curls:6,discovery:1,source:2,posts:1,auth:1});
 });
 for(const fault of ['sts-redirect','iam-redirect','service-redirect','private','empty','many','duplicate','tls','peer','http','hsts','sts','iam','request','stale',
-    'tamper','substitution','wrong-peer','removed','mismatch','local-tls','dns','eligibility']){
+    'upgrade308','skip-apex','tamper','substitution','wrong-peer','removed','mismatch','local-tls','dns','eligibility']){
   test('hold without retry on '+fault,async t=>{
     const f=await scenario(t,fault);
     await assert.rejects(f.execute());
@@ -384,11 +384,17 @@ test('regional enrollment binds two preflight replicas, one retired read and fre
   assert.equal(r.owner,'actions');
   assert.equal(r.reserved,130);
   assert.match(r.receipt,/^[a-f0-9]{64}$/);
-  assert.equal(f.stats().discovery,3);
+  assert.equal(f.stats().discovery,0);
   assert.equal(f.stats().posts,3);
   assert.equal(f.proof(),undefined);
 });
-for(const fault of ['single','drift','version','release','final']){
+test('a regional cache split cannot veto two direct signed preflights or the final check',async t=>{
+  const f=await scenario(t,'authority-regional-drift');
+  assert.equal((await f.stage()).installed,false);
+  assert.equal(f.stats().discovery,0);
+  assert.equal(f.stats().posts,3);
+});
+for(const fault of ['single','version','release','final']){
   test('hold regional review on '+fault+' without retry',async t=>{
     const f=await scenario(t,'authority-regional-'+fault);
     await assert.rejects(f.stage(),/^Error: Regional enrollment review held$/);

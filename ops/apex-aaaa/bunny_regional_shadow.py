@@ -1,4 +1,4 @@
-"""Draft only: country+ASN pinned HTTP(S) qualification and ECS shortlist.
+"""Draft only: country+ASN pinned HTTP(S) qualification and coverage.
 
 Inputs must be from one fresh, authenticated HTTPS observation batch. This
 does not schedule Globalping, bind a controller or approve any DNS mutation.
@@ -120,14 +120,8 @@ def plan_measurements(rrtype, observations, edge_feed, available_asns, *,
 
 
 def shortlist(rrtype, observations, edge_feed, regional_asns):
-    """Greedy covering set, then remove redundant members; never truncate.
-
-    Each published candidate must be feed-member and region-eligible. Each
-    of nine hints must retain coverage of two different delegated authority
-    replies using candidates proven via its actual ISP ASN. Rotating sets may
-    be represented by different IPs; don't force intersection. An incomplete
-    cover yields no candidate plan. This is a conservative *shadow policy*
-    for comparison, not yet a replacement for production Globalping.
+    """Keep every qualified IP. Two distinct authorities per hint are required.
+    Different passing IPs may cover rotating replies. Never emit a partial plan.
     """
     family = FAMILIES[rrtype]
     if edge_feed is None or set(observations) != set(NARROW_HINTS):
@@ -149,22 +143,6 @@ def shortlist(rrtype, observations, edge_feed, regional_asns):
     def uncovered(pairs):
         return [hint for hint in NARROW_HINTS if sum(h == hint for h, _ in pairs) < 2]
 
-    def score(pairs):
-        return sum(min(2,sum(h == hint for h, _ in pairs)) for hint in NARROW_HINTS)
-
-    chosen, covered = [], set()
-    while uncovered(covered):
-        remaining = [ip for ip in coverage if ip not in chosen]
-        if not remaining:
-            return {"selected": [], "uncovered": uncovered(covered), "complete": False}
-        best = min(remaining, key=lambda ip: (-score(covered | coverage[ip]), int(ipaddress.ip_address(ip))))
-        if score(covered | coverage[best]) <= score(covered):
-            return {"selected": [], "uncovered": uncovered(covered), "complete": False}
-        chosen.append(best)
-        covered |= coverage[best]
-    # Remove only demonstrably redundant addresses, not a fixed numeric cap.
-    for ip in chosen[:]:
-        without = set().union(*(coverage[x] for x in chosen if x != ip))
-        if not uncovered(without):
-            chosen.remove(ip)
-    return {"selected": sorted(chosen), "uncovered": [], "complete": True}
+    missing = uncovered(set().union(*coverage.values()))
+    return {"selected": [] if missing else sorted(coverage),
+            "uncovered": missing, "complete": not missing}

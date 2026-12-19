@@ -52,7 +52,9 @@ test("HTTP routes only allow fixed GET, missing source fails closed", async () =
 test("managed witness requires separate port 80 forced HTTPS proof", async () => {
   for (const [code, location, expected] of [
     [301, "https://sevenangelsmassage.com/", true],
-    [308, "https://www.sevenangelsmassage.com/", true],
+    [308, "https://www.sevenangelsmassage.com/", false],
+    [301, "https://www.sevenangelsmassage.com/", false],
+    [308, "https://sevenangelsmassage.com/", false],
     [200, "https://www.sevenangelsmassage.com/", false],
     [301, "http://sevenangelsmassage.com/", false]
   ]) {

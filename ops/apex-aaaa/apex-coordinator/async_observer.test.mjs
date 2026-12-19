@@ -28,6 +28,7 @@ async function fixture(scope='25',fault='',used=220){
   const pins={broker:await pin(b),observer:await pin(o),audit:await pin(a)};
   const read={
     context(){return {owner,epoch:++context===2&&fault==='transfer'?4:epoch,control,cp};},
+    edges(k){return new Set(fault==='unlisted'?[]:[...desired[k],'84.17.46.52','84.17.46.53']);},
     manila(k,n){
       calls++;
       if(fault==='no-quorum'&&!n.startsWith('ns1'))return null;
@@ -97,7 +98,7 @@ test('unchanged routine consumes supplied snapshots only',async()=>{
   assert.deepEqual((await f.execute()).mirror,[]);
   assert.equal(f.stats().calls,0);
 });
-for(const fault of ['signature','bad-ack','expired','transfer','no-quorum','bad-redirect','incident','tls','source','limit']){
+for(const fault of ['signature','bad-ack','expired','transfer','no-quorum','bad-redirect','incident','tls','source','limit','unlisted']){
   test('hold observation on '+fault,async()=>{
     const f=await fixture(['tls','source'].includes(fault)?'4':'25',fault,fault==='limit'?250:220);
     await assert.rejects(f.execute());

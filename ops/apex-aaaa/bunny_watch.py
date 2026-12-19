@@ -20,7 +20,7 @@ import time
 from urllib.parse import urlencode
 
 import chat_notify as chat
-from candidate_https import hsts_ok, SECURE_LOCATIONS
+from candidate_https import hsts_ok, HTTPS_APEX
 from bunny_tls import certificate_ok
 from dual_controller import TTL, confirmation_rounds
 
@@ -217,8 +217,8 @@ def forced_http_result(result, ip):
     if not isinstance(raw, dict):
         return "fail"
     headers = {key.lower(): value for key, value in raw.items()}
-    return ("pass" if len(headers) == len(raw) and result.get("statusCode") in (301, 308)
-            and headers.get("location") in SECURE_LOCATIONS else "fail")
+    return ("pass" if len(headers) == len(raw) and result.get("statusCode") == 301
+            and headers.get("location") == HTTPS_APEX else "fail")
 
 
 def probe(http, ip, *, poll_interval=ROUTINE_POLL_SECONDS):
@@ -478,9 +478,9 @@ def observe(state, now, *, published=None, sleep=None, reserve_probe=None):
         changing_ips = {ip for rrtype, addresses in stable.items()
                         if rrtype in changes or addresses != state["confirmed"].get(rrtype)
                         for ip in addresses}
-        priority = {ip for ip in changing_ips if ip in candidates and
-                    (candidates[ip]["checked_at"] is None or
-                     now - chat.parsed_time(candidates[ip]["checked_at"]) >= VERIFICATION_MAX_AGE)}
+        # A v3 cached pass may predate the strict two-hop rule. Require
+        # fresh results on a change even when the prior sample is recent.
+        priority = changing_ips & candidates.keys()
         targets = sorted(priority)
         if survey_due:
             targets += sorted(published - priority)

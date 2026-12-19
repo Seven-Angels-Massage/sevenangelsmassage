@@ -1,5 +1,4 @@
 import {address,check,domain,family,fitCandidateCache,labels,same,types,view} from './native_inventory.mjs';
-import {dnsReaders} from './authority_dns.mjs';
 import {regionalReader} from './regional_reader.mjs';
 
 const owned=(rows,id,k)=>Object.values(rows).filter(r=>r.type===k&&r.comment===labels[id][k]).map(r=>r.content).sort();
@@ -35,20 +34,13 @@ function stableCandidate(kv,identity,now){
   return count===6&&now-prior.first>=300000;
 }
 export function managedReader({context,sourceReady,confirmChange,observations,send=fetch,clock=Date.now,delay=pause,
-  resolve=signal=>dnsReaders().corroborate(signal,send),regional=regionalReader({send,clock,delay})}){
-  // One instance per signed challenge. No cross-owner cache or authority.
-  let discovery;
-  const discover=signal=>discovery??=resolve(signal).then(safePair);
+  resolve,regional=regionalReader({send,clock,delay})}){
   return {
-    context,sourceReady,confirmChange,discover,
-    authoritative(k,payload,seed){
-      // Recursive corroboration only. Direct AA and SOA checks are mandatory
-      // in the independently signed v2 witness for a managed change.
-      return {records:seed[k],dns:true,tlsFailure:false};
-    },
+    context,sourceReady,confirmChange,signedSource:true,
+    edges:(...args)=>regional.edges(...args),
     manila:(...args)=>regional.manila(...args),
     bunnyRedirect:(...args)=>regional.bunnyRedirect(...args),
-    async plan(scope,{initial,sample,control,cp},spend,signal,confirm){
+    async plan(scope,{initial,sample,control,cp},spend,signal,confirm,sourceSample=resolve){
       check(['routine','bunny'].includes(scope));
       const payload=structuredClone(cp.payload),b=payload.bunny,rows=view(sample);
       const now=clock(),stamp=new Date(now).toISOString();
@@ -80,7 +72,7 @@ export function managedReader({context,sourceReady,confirmChange,observations,se
           check(types.every(k=>!owned(rows,'4',k).length));return;
         }
         let seed;
-        try{seed=await discover(signal);}
+        try{seed=safePair(await sourceSample(signal));}
         catch(e){if(observations)stableCandidate(observations,null,now);throw e;}
         const prior=owned(rows,'4','A');
         if(prior.length>1&&seed.A.length===1&&!prior.includes(seed.A[0])){
@@ -93,7 +85,7 @@ export function managedReader({context,sourceReady,confirmChange,observations,se
           // Routine changes retain four observations with five-second gaps.
           // Explicit START never enters the timer path.
           for(let i=1;i<4;i++){
-            await delay(5000);check(!signal.aborted&&same(seed,await resolve(signal)));
+            await delay(5000);check(!signal.aborted&&same(seed,safePair(await sourceSample(signal))));
           }
           const desired=await confirm('4');
           check(same(seed,desired));reconcile('4',desired);
@@ -147,6 +139,10 @@ export function managedReader({context,sourceReady,confirmChange,observations,se
         }else if(due&&cp.healthRoom-used>=4*current.length){
           // Defer as a group if the entire survey cannot fit. Preserve
           // the old survey timestamp, health and incidents until observed.
+          await Promise.all(types.map(async k=>{
+            const feed=await regional.edges(k,signal);
+            check(desired[k].every(ip=>feed.has(ip)));
+          }));
           const checks=await Promise.all(current.map(async ip=>{
             await reserve(4);
             return [ip,await regional.health(ip,signal)];

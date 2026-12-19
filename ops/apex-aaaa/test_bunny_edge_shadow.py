@@ -23,7 +23,10 @@ class TestEdgeShadow(unittest.TestCase):
                   "tls":{"authorized":True,"protocol":"TLSv1.3", "subject":{"alt":"DNS:sevenangelsmassage.com"}, "createdAt":"2020-01-01T00:00:00Z", "expiresAt":"2099-01-01T00:00:00Z"},
                   "headers":{"location":DESTINATION,"strict-transport-security":"max-age=31536000; includeSubDomains; preload"}}
         self.assertEqual(pinned_result(result,ip,"HTTPS"),"pass")
-        self.assertEqual(pinned_result(result,ip,"HTTP"),"pass")
+        self.assertEqual(pinned_result(result,ip,"HTTP"),"fail")
+        clear = {**result,"headers":{"location":"https://"+APEX+"/"}}
+        self.assertEqual(pinned_result(clear,ip,"HTTP"),"pass")
+        self.assertEqual(pinned_result({**clear,"statusCode":308},ip,"HTTP"),"fail")
         self.assertEqual(pinned_result(result,"84.17.38.228","HTTPS"),"unknown")
         self.assertEqual(pinned_result({**result,"tls":{"authorized":False}},ip,"HTTPS"),"fail")
         for sts in ("max-age=31536000; includeSubDomains","max-age=1; includeSubDomains; preload",

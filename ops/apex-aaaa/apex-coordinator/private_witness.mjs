@@ -74,7 +74,7 @@ function validate(result,request,at,now,mode){
     const pub=mode==='publication';
     const names=['hazel.ns.cloudflare.com','nick.ns.cloudflare.com'];
     if(pub)names.push('ns1.desec.io','ns2.desec.org');
-    check(same(result.authority,{mode,rounds:pub?1:4,names}));
+    check(same(result.authority,{mode,rounds:mode==='start'?4:1,names}));
     delete result.authority;
   }
   check(exact(result,['request','at','started','finished','A','AAAA','results'])&&
@@ -87,7 +87,7 @@ function validate(result,request,at,now,mode){
     check(Array.isArray(ips)&&ips.length>0&&ips.length<=(mode==='publication'?64:8)&&new Set(ips).size===ips.length);
     sets[k]=ips.map(ip=>address(ip,k)).sort();
   }
-  if(mode==='publication'){check(same(result.results,[]));return sets;}
+  if(mode==='publication'||mode==='source'){check(same(result.results,[]));return sets;}
   const pending=new Set([...sets.A,...sets.AAAA]);
   check(Array.isArray(result.results)&&result.results.length===pending.size);
   for(const row of result.results){
@@ -101,8 +101,7 @@ function validate(result,request,at,now,mode){
       check(peer===ip);
     }
     check(row.tls===true&&row.http===301&&row.location==='https://www.'+domain+'/'&&
-      clear.tls===null&&[301,308].includes(clear.http)&&
-      [row.location,'https://'+domain+'/'].includes(clear.location));
+      clear.tls===null&&clear.http===301&&clear.location==='https://'+domain+'/');
     hsts(row.hsts);
   }
   check(!pending.size);
@@ -124,9 +123,16 @@ export async function privateWitness({config,identityKey,key,clock=Date.now,send
     const signature=await crypto.subtle.sign(alg,privateKey,nonce);
     check(await crypto.subtle.verify(alg,publicKey,signature,nonce));
   }
-  return Object.freeze({profile,async confirm({request,at,signal,publication=false},discover,recordReplica){
-    const mode=pins.authority===2?(publication?'publication':'start'):undefined;
+  return Object.freeze({profile,direct:pins.authority===2,
+    async confirm({request,at,signal,publication=false,source=false},discover,recordReplica){
+    check(!(publication&&source));
+    const mode=pins.authority===2?(publication?'publication':source?'source':'start'):undefined;
+    // Only the signed, direct Hazel/Nick witness may supply its own set.
+    // Publication always needs an independently supplied inventory.
+    const directOnly=discover===undefined;
+    check(!directOnly||mode==='start'||mode==='source');
     check(!publication||mode==='publication');
+    check(!source||mode==='source');
     binary(request,32);
     const start=clock();
     check(Number.isSafeInteger(at)&&start>=at&&start-at<30000);
@@ -159,7 +165,7 @@ export async function privateWitness({config,identityKey,key,clock=Date.now,send
       return result;
     }
     try{
-      const [result,expected]=await Promise.race([cancel,Promise.all([collect(),discover(controller.signal)])]);
+      const [result,expected]=await Promise.race([cancel,Promise.all([collect(),directOnly?undefined:discover(controller.signal)])]);
       check(!controller.signal.aborted&&clock()>=start);
       let instance;
       if(pins.deployment){
@@ -171,8 +177,8 @@ export async function privateWitness({config,identityKey,key,clock=Date.now,send
         delete result.replica;
       }
       const confirmed=validate(result,request,at,clock(),mode);
-      check(same(expected,confirmed));
-      if(instance&&!publication)recordReplica(instance);
+      if(!directOnly)check(same(expected,confirmed));
+      if(instance&&mode==='start')recordReplica(instance);
       return confirmed;
     }catch{throw Error('independent dual-stack evidence held');}
     finally{clearTimeout(timer);signal.removeEventListener('abort',stop);stop();}

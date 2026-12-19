@@ -1,5 +1,5 @@
 """Read-only Bunny edge feed observations and pinned HTTP/HTTPS comparison.
-Never imported by the production write gate. A feed match alone is not proof
+The draft warm reader checks fresh feeds. A feed match alone is not proof
 of client reachability or Manila GeoDNS suitability.
 """
 import ipaddress
@@ -66,8 +66,7 @@ def pinned_result(result, address, protocol):
             return "fail"
         code = result.get("statusCode")
         if protocol == "HTTP":
-            # Both direct-to-www and apex-to-HTTPS redirects enforce SSL.
-            return "pass" if code in (301, 308) and headers["location"] in (DESTINATION, "https://" + APEX + "/") else "fail"
+            return "pass" if code == 301 and headers["location"] == "https://" + APEX + "/" else "fail"
         if protocol != "HTTPS":
             return "unknown"
         tls = result.get("tls")
@@ -81,3 +80,17 @@ def pinned_result(result, address, protocol):
         return "pass" if (code == 301 and headers["location"] == DESTINATION and certificate_ok(tls, APEX) and valid) else "fail"
     except (ValueError, TypeError, AttributeError):
         return "unknown"
+
+
+def require_membership(desired):
+    """One fresh read per changing family. A missing feed never prunes a set."""
+    from concurrent.futures import ThreadPoolExecutor
+    families = {"A":4, "AAAA":6}
+    if not desired or not set(desired) <= families.keys():
+        raise ValueError("Unknown or empty edge plan")
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        feeds = {k:pool.submit(fetch_feed,families[k]) for k in desired}
+        for k,values in desired.items():
+            if not values or membership(values,feeds[k].result(),families[k])["unlisted"]:
+                raise ValueError("Bunny edge membership held")
+    return desired

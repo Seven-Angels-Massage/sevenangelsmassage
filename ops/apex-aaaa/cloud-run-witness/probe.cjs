@@ -47,8 +47,8 @@ function parseHeaders(raw, requireRedirect, forcedHttp = false) {
   if (!requireRedirect) return { valid: true, status: Number(code[1]) };
   const loc = fields.get("location") || [];
   if (forcedHttp) {
-    return { valid: ["301", "308"].includes(code[1]) && loc.length === 1 &&
-      ["https://" + DOMAIN + "/", "https://www." + DOMAIN + "/"].includes(loc[0]),
+    return { valid: code[1] === "301" && loc.length === 1 &&
+      loc[0] === "https://" + DOMAIN + "/",
       status: Number(code[1]), location: loc.length === 1 ? loc[0] : null };
   }
   const sts = fields.get("strict-transport-security") || [];
@@ -109,7 +109,9 @@ async function discover() {
   const resolver = new dns.Resolver({ timeout: 1500, tries: 1 });
   return Promise.all(Object.entries(SOURCES).map(async ([label, host]) => {
     try {
-      const values = [...new Set(await resolver.resolve6(host))].sort();
+      // The legacy IPv6 fallback must also cover the direct Cloudflare set.
+      const values = label === "cloudflare" ? (await authorityLookup("start")).AAAA :
+        [...new Set(await resolver.resolve6(host))].sort();
       if (!values.length || values.length > MAX_SOURCE_ANSWERS || values.some(x => !publicV6(x))) {
         return { label, host, values: [], error: "empty, non-global or exceeds diagnostic bound" };
       }
@@ -199,7 +201,7 @@ function signedWitness({observer, signer, pin, deployment, authoritative, lookup
       /^[a-f0-9]{128}$/.test(signature) && Object.keys(envelope).length === 2);
     ensure(crypto.verify(null,Buffer.from("sam-apex-witness-request-v1\n"+body),peer,Buffer.from(signature,"hex")));
     const {request,at,mode} = JSON.parse(body);
-    ensure((!replica&&mode===undefined) || (authoritative && ["start","publication"].includes(mode)));
+    ensure((!replica&&mode===undefined) || (authoritative && ["start","source","publication"].includes(mode)));
     ensure(typeof request === "string" && /^[a-f0-9]{64}$/.test(request) && Number.isSafeInteger(at) &&
       body === JSON.stringify({request,at,mode}));
     const started=now();
@@ -210,7 +212,7 @@ function signedWitness({observer, signer, pin, deployment, authoritative, lookup
     const rows = mode ? await authoritative(mode) : await lookup();
     const publication=mode==="publication";
     const A = publication?rows.A:fixedAddresses("A",rows.A), AAAA = publication?rows.AAAA:fixedAddresses("AAAA",rows.AAAA);
-    const results = publication?[]:await Promise.all([...A,...AAAA].map(ip=>managedProbe("cloudflare",DOMAIN,ip,true,run)));
+    const results = publication||mode==="source"?[]:await Promise.all([...A,...AAAA].map(ip=>managedProbe("cloudflare",DOMAIN,ip,true,run)));
     const finished=now();
     ensure(finished >= started && finished-started < 12000 && finished-at < 30000 &&
       results.every(r=>r.passed && r.forced_http.passed));
@@ -307,11 +309,8 @@ module.exports = { publicV4, signedWitness, mountedWitness, provision, publicV6,
 // Explicit operator diagnostic. No account access, HTTP handler or writer.
 // Exercise only fixed public DNS questions, without invoking the live service.
 if (require.main === module && process.argv[2] === "--dns-only") {
-  const readers=authorityReaders();
   (async()=>{
-    const signal=AbortSignal.timeout(14000);
-    const [independent,answer]=await Promise.all([readers.corroborate(signal),authorityLookup("start")]);
-    ensure(["A","AAAA"].every(k=>JSON.stringify(independent[k])===JSON.stringify(answer[k])));
+    const answer=await authorityLookup("start");
     console.log("SOURCE_MATCH",answer.authority.rounds,answer.A.length,answer.AAAA.length);
     const pub=await authorityLookup("publication");
     console.log("PUBLICATION_MATCH",pub.authority.names.length,pub.A.length,pub.AAAA.length);

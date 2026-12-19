@@ -50,8 +50,8 @@ def _forced_http(r):
             and _ip(clear["remote"]) == _ip(r["ip"]) and clear["peer"] is True
             and clear["passed"] is True and clear["tls"] is None
             and type(clear["curl_exit"]) is int and clear["curl_exit"] == 0
-            and type(clear["http"]) is int and clear["http"] in (301, 308)
-            and clear["location"] in (REDIRECT, "https://sevenangelsmassage.com/")
+            and type(clear["http"]) is int and clear["http"] == 301
+            and clear["location"] == "https://sevenangelsmassage.com/"
             and type(clear["curl_ms"]) in (int, float) and math.isfinite(clear["curl_ms"])
             and clear["curl_ms"] >= 0)
 

@@ -113,12 +113,13 @@ class BunnyWatcherTests(unittest.TestCase):
                 "tls":{"authorized":True,"protocol":"TLSv1.3", "subject":{"alt":"DNS:sevenangelsmassage.com"}, "createdAt":"2020-01-01T00:00:00Z", "expiresAt":"2099-01-01T00:00:00Z"},
                 "headers":{"Location":watcher.DESTINATION,
                            "Strict-Transport-Security":"max-age=31536000; includeSubDomains; preload"}}
-        for bad, expected in ((good,"pass"), ({**good,"statusCode":200},"fail"),
-                              ({**good,"resolvedAddress":"2400:52e0:1500::1096:1"},"unknown")):
+        clear = {**good,"headers":{"Location":"https://"+watcher.APEX+"/"}}
+        for bad, expected in ((clear,"pass"), (good,"fail"), ({**clear,"statusCode":308},"fail"),
+                              ({**clear,"statusCode":200},"fail"), ({**clear,"resolvedAddress":"2400:52e0:1500::1096:1"},"unknown")):
             def measure(_http, _kind, _ip, options, regions, **kw):
                 self.assertEqual(regions, ("Asia","Europe"))
                 self.assertEqual(options["request"]["host"], watcher.APEX)
-                return [good, good] if options["protocol"] == "HTTPS" else [good,bad]
+                return [good, good] if options["protocol"] == "HTTPS" else [clear,bad]
             with patch.object(watcher,"measure",side_effect=measure) as run:
                 self.assertEqual(watcher.probe(Mock(),ip),expected)
                 self.assertEqual(run.call_count,2)

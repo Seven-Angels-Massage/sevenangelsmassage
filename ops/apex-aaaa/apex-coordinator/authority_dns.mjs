@@ -85,20 +85,25 @@ export function dnsReaders(){
       }catch{return null;}
     }));
     const good=results.filter(Boolean);
-    requireDNS(!signal.aborted&&good.length>=2&&good.every(x=>equal(x,good[0])));
-    return good[0];
+    // Only a nameserver address is bootstrapped by majority. A cached
+    // www answer is diagnostic only, never a candidate or a write veto.
+    const agreement=good.find(x=>good.filter(y=>equal(x,y)).length>=2);
+    requireDNS(!signal.aborted&&agreement&&
+      (auth.includes(host)||good.every(x=>equal(x,agreement))));
+    return agreement;
   }
   async function corroborate(signal,send){
     const [A,AAAA]=await Promise.all(['A','AAAA'].map(k=>consensus(source,k,signal,send)));
     return {A,AAAA};
   }
   async function observe(mode,signal,query,send,pause=ms=>new Promise(resolve=>setTimeout(resolve,ms))){
-    requireDNS(['start','publication'].includes(mode));
+    requireDNS(['start','source','publication'].includes(mode));
     const pub=mode==='publication',names=pub?auth:cf;
     const endpoints=await Promise.all(names.map(n=>consensus(n,'A',signal,send)));
     const targets=endpoints.flat();
     requireDNS(new Set(targets).size===targets.length&&endpoints.every(x=>x.length<=12));
-    const rounds=pub?1:4;
+    // A single DNS-only sample can trigger confirmation, never START.
+    const rounds=mode==='start'?4:1;
     let first;
     for(let i=0;i<rounds;i++){
       if(i)await pause(700);

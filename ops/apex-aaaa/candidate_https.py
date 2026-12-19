@@ -7,7 +7,7 @@ import subprocess
 import controller as dns
 
 DESTINATION = f"https://www.{dns.DOMAIN}/"
-SECURE_LOCATIONS = (f"https://{dns.DOMAIN}/", DESTINATION)
+HTTPS_APEX = f"https://{dns.DOMAIN}/"
 
 
 def hsts_ok(value):
@@ -51,7 +51,7 @@ def _probe(ip, secure):
             fields.setdefault(key.lower(), []).append(data.strip())
         location = fields.get("location", [])
         if not secure:
-            return code in ("301", "308") and len(location) == 1 and location[0] in SECURE_LOCATIONS
+            return code == "301" and location == [HTTPS_APEX]
         sts = fields.get("strict-transport-security", [])
         return code == "301" and location == [DESTINATION] and len(sts) == 1 and hsts_ok(sts[0])
     except (OSError, subprocess.SubprocessError, TypeError, ValueError, IndexError):

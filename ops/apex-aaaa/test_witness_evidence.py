@@ -21,7 +21,7 @@ def sample():
             dict(label=label, ip=ip, remote=ip, passed=True, tls=True, peer=True,
                  curl_exit=0, curl_ms=350.1, http=301, location=URL, hsts=HSTS,
                  forced_http=dict(label=label, ip=ip, remote=ip, passed=True, peer=True, tls=None,
-                                  curl_exit=0, curl_ms=100, http=301, location=URL))
+                                  curl_exit=0, curl_ms=100, http=301, location="https://sevenangelsmassage.com/"))
             for label, ip in [("cloudflare", CF1), ("cloudflare", CF2), ("bunny", BUNNY)]
         ],
     }
@@ -80,7 +80,7 @@ class WitnessEvidenceTests(TestCase):
         s = sample()
         del s["results"][0]["forced_http"]
         self.assertFalse(corroborates("cloudflare", [CF1, CF2], s))
-        for key, value in (("http", 200), ("location", "http://sevenangelsmassage.com/"),
+        for key, value in (("http", 200), ("http", 308), ("location", URL), ("location", "http://sevenangelsmassage.com/"),
                            ("remote", CF2), ("passed", False), ("peer", False), ("curl_exit", 7)):
             s = sample()
             s["results"][0]["forced_http"][key] = value

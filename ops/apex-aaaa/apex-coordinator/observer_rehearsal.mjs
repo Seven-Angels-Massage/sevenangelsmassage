@@ -32,6 +32,8 @@ export async function receiverFixture(ctx,broker,audit){
   const send=async(url,opts)=>{
     const base='https://api.globalping.io/v1/measurements';
     check(opts.redirect==='manual');
+    if(url==='https://api.bunny.net/system/edgeserverlist')return Response.json(desired.A);
+    if(url==='https://api.bunny.net/system/edgeserverlist/ipv6')return Response.json(desired.AAAA);
     if(opts.method==='POST'){
       check(url===base);
       const id=String(++posts);queue.set(id,JSON.parse(opts.body));
@@ -44,7 +46,7 @@ export async function receiverFixture(ctx,broker,audit){
       status:'finished',statusCode:0,rawOutput:';; flags: qr aa;',
       answers:desired[o.query.type].map(value=>({name:target+'.',type:o.query.type,value}))}}]:
       ['AS','EU'].map(continent=>({probe:{continent},result:{status:'finished',statusCode:301,
-        resolvedAddress:target,headers:{location:'https://www.'+domain+'/',
+        resolvedAddress:target,headers:{location:'https://'+(o.protocol==='HTTPS'?'www.':'')+domain+'/',
           'strict-transport-security':'max-age=31536000; includeSubDomains; preload'},
         tls:{authorized:true,protocol:'TLSv1.3',subject:{alt:'DNS:'+domain},
           createdAt:'2020-01-01T00:00:00Z',expiresAt:'2040-01-01T00:00:00Z'}}}));

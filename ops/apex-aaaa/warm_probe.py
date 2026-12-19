@@ -20,8 +20,8 @@ import controller as dns
 import ipv6_witness
 import managed_discovery
 
-TASKS = frozenset({"cf-start", "bunny-start", "A", "AAAA", "bunny", "publication"})
-BUDGETED = frozenset({"bunny-start", "bunny"})
+TASKS = frozenset({"cf-start", "bunny-start", "bunny-ecs", "A", "AAAA", "bunny", "publication"})
+BUDGETED = frozenset({"bunny-start", "bunny", "bunny-ecs"})
 MAX_FRAME = 128 * 1024
 CHECK_INTERVAL = 5.0
 POLL = .10
@@ -260,15 +260,29 @@ def dispatch(task, payload, reserve):
         if set(cp) != {"A", "AAAA"}:
             raise dns.ControllerError("Incomplete warm Cloudflare checkpoint")
         return apex_switch.cloudflare_start_discover(cp, witness=ipv6_witness.start_if_enabled())
+    if task == "bunny-ecs":
+        # A separate, cancellable qualification, never a switch or schedule.
+        # No caller-selected IP, resolver, endpoint, credential or ASN.
+        if payload != {}:
+            raise dns.ControllerError("Unexpected ECS input")
+        import bunny_ecs_gate
+        return bunny_ecs_gate.qualify(reserve)
     if task == "bunny-start":
         import apex_switch
-        return apex_switch.candidates(25, token="", bunny_checkpoint=payload["checkpoint"], reserve_probe=reserve)
+        import bunny_edge_shadow
+        desired = apex_switch.candidates(25, token="", bunny_checkpoint=payload["checkpoint"], reserve_probe=reserve)
+        if set(desired) != {"A","AAAA"} or not all(desired.values()):
+            return {}
+        return bunny_edge_shadow.require_membership(desired)
     if task == "bunny":
         import bunny_watch
         from chat_notify import parsed_time
         state = payload["state"]
         checks, alerts, desired = bunny_watch.observe(state, parsed_time(payload["now"]),
                          published=payload["published"], reserve_probe=reserve)
+        if desired:
+            import bunny_edge_shadow
+            bunny_edge_shadow.require_membership(desired)
         return {"state": state, "checks": checks, "alerts": [asdict(a) for a in alerts],
                 "desired": {k: sorted(v) for k, v in desired.items()}}
     if task == "publication":

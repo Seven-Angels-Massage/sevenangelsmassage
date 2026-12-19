@@ -90,3 +90,22 @@ test('one question per authority at a time, alternating its addresses on each ro
   await observe('start',signal,query,multi,async()=>{});
   assert.deepEqual(used,['1','2','3','4','1','2','3','4']);
 });
+
+test('signed routine source queries only authorities for www, despite one divergent NS bootstrap',async()=>{
+  const names=[],queries=[];
+  const bootstrapOnly=async(url,{body})=>{
+    const name=host(body);
+    assert.ok(['hazel.ns.cloudflare.com','nick.ns.cloudflare.com'].includes(name));
+    names.push(name);
+    const n=name.startsWith('hazel.')?1:2;
+    return wire(body,{aa:false,sign:false,ip:[162,159,38,n+(names.filter(v=>v===name).length===3?5:0)]});
+  };
+  const r=await observe('source',signal,async(ip,p)=>{
+    queries.push([host(p),kind(p)]);return answer(p);
+  },bootstrapOnly);
+  assert.equal(names.length,6);
+  assert.equal(queries.length,6);
+  assert.equal(queries.filter(([n])=>n===source).length,4);
+  assert.equal(r.authority.names.length,2);
+  await assert.rejects(observe('source',signal,async(ip,p)=>answer(p,{aa:false}),bootstrap));
+});

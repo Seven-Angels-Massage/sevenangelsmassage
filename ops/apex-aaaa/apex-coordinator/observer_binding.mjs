@@ -22,12 +22,15 @@ export async function isolatedObserver({env,storage,read,managed,clock=Date.now,
   // Empty readers are used only for profile attestation and preparation.
   if(config.deployment){
     check(!read||Object.keys(read).length===0);
-    const resolve=regionalResolver(env,config.deployment,clock);
-    read=managed?managedReader({...managed,resolve}):Object.freeze({});
+    // Preserve the pinned deployment identity. The visibility reader
+    // has no RPC on the eligibility path, including during enrollment.
+    regionalResolver(env,config.deployment,clock);
+    read=managed?managedReader(managed):Object.freeze({});
   }else{
     check(env.APEX_REGIONAL_STORE===undefined);
     if(managed)read=managedReader(managed);
   }
+  if(managed)check(config.authority===2);
   const pins={observer:config.observer,broker:env.APEX_REQUEST_PUBLIC_KEY,audit:env.APEX_AUDIT_PUBLIC_KEY};
   check(!Object.values(pins).includes(config.witness));
   const key=await load(env.SAM_OBSERVER_PKCS8,'Ed25519');

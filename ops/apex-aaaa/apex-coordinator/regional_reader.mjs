@@ -15,7 +15,7 @@ export function redirectStatus(row,ip,https,now){
   if(!row.headers||typeof row.headers!=='object'||Array.isArray(row.headers))return 'fail';
   const raw=Object.entries(row.headers),h=Object.fromEntries(raw.map(([k,v])=>[k.toLowerCase(),v]));
   if(raw.length!==Object.keys(h).length)return 'fail';
-  if(!https)return [301,308].includes(row.statusCode)&&[secure,'https://'+domain+'/'].includes(h.location)?'pass':'fail';
+  if(!https)return row.statusCode===301&&h.location==='https://'+domain+'/'?'pass':'fail';
   const sts=h['strict-transport-security'];
   if(row.statusCode!==301||h.location!==secure||!validTLS(row.tls,now)||typeof sts!=='string')return 'fail';
   const parts=sts.toLowerCase().split(';').map(s=>s.trim()),age=parts.filter(x=>x.startsWith('max-age'));
@@ -73,6 +73,23 @@ export function regionalReader({send=fetch,clock=Date.now,delay=ms=>new Promise(
     return rows.map(r=>dnsAnswer(r,k));
   };
   return {
+    async edges(k,signal){
+      check(types.includes(k)&&!signal.aborted);
+      const url='https://api.bunny.net/system/edgeserverlist'+(k==='AAAA'?'/ipv6':'');
+      const r=await send(url,{method:'GET',redirect:'manual',signal,headers:{accept:'application/json'}});
+      check(r.status===200&&!r.redirected);
+      const raw=await r.text();
+      check(raw.length<=1048576);
+      const rows=JSON.parse(raw);
+      check(Array.isArray(rows)&&rows.length>0&&rows.length<=20000);
+      return new Set(rows.map(ip=>{
+        if(k==='AAAA'){
+          check(typeof ip==='string'&&/^[0-9a-fA-F:]{2,39}$/.test(ip));
+          ip=new URL('https://['+ip+']/').hostname.slice(1,-1);
+        }
+        return address(ip,k);
+      }));
+    },
     async manila(k,ns,signal){
       try{return (await dns(k,ns,['Manila'],signal))[0];}
       catch{check(!signal.aborted);return null;}

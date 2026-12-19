@@ -9,7 +9,7 @@ const now=Date.parse('2026-12-16T00:00:00Z');
 const bunny={A:['84.17.46.52'],AAAA:['2400:52e0:1500::1094:1']};
 const cloud={A:['104.21.65.87'],AAAA:['2606:4700:3034::6815:4157']};
 const ok=(ip,secure=true)=>({status:'finished',resolvedAddress:ip,statusCode:301,
-  headers:{location:'https://www.'+domain+'/','strict-transport-security':'max-age=31536000; includeSubDomains; preload'},
+  headers:{location:'https://'+(secure?'www.':'')+domain+'/','strict-transport-security':'max-age=31536000; includeSubDomains; preload'},
   tls:secure?{authorized:true,protocol:'TLSv1.3',subject:{alt:'DNS:'+domain},createdAt:'2026-12-01T00:00:00Z',expiresAt:'2027-01-01T00:00:00Z'}:undefined});
 const signal=new AbortController().signal;
 function fixture({active='25',next=bunny,fault='',health='pass',due=false,more=false}={}){
@@ -33,6 +33,7 @@ function fixture({active='25',next=bunny,fault='',health='pass',due=false,more=f
   const reader=managedReader({clock:()=>now,delay:async t=>delays.push(t),
     resolve:async()=>{resolves++;return fault==='last'&&resolves===4?cloud:next;},
     regional:{
+      edges:async k=>new Set(fault==="unlisted"?[]:current[k]),
       manila:async(k,n)=>fault==='missing'&&n.startsWith('ns2')?null:next[k],
       health:async ip=>ip.endsWith('53')?health:'pass',survey:async k=>next[k]
     }});
@@ -213,7 +214,7 @@ test('regional result requires Manila identity, region diversity and one POST pe
     const id=url.split('/').at(-1),{type,target}=requests.get(id);
     const results=type==='dns'?[{probe:{city:'Manila',country:fault==='city'?'US':'PH'},result:{
       rawOutput:';; flags: qr aa;',statusCode:0,status:'finished',answers:[{name:target+'.',type:'A',value:bunny.A[0]}]}}]:
-      ['AS',fault==='dup'?'AS':'EU'].map(continent=>({probe:{continent},result:ok(target)}));
+      ['AS',fault==='dup'?'AS':'EU'].map(continent=>({probe:{continent},result:ok(target,requests.get(id).measurementOptions.protocol==='HTTPS')}));
     return Response.json({type,id,target,results,status:'finished'});
   }});
   assert.deepEqual(await r.manila('A','ns1.bunnydns.com',signal),bunny.A);
@@ -247,6 +248,7 @@ test('a full simulated day protects every Manila pair, health checks and the STA
     cp.healthRoom=routineHeadroom(kv,t);
     cp.headroom=routineHeadroom(kv,t,2);
     const reader=managedReader({clock:()=>t,delay:async()=>{},regional:{
+      edges:async k=>new Set(bunny[k]),
       manila:async k=>bunny[k],health:async()=>{health++;return 'pass';},
       survey:async k=>{regional++;return bunny[k];}
     }});
@@ -272,4 +274,26 @@ test('rotating answers cannot use the next minute of protected Manila capacity',
   await assert.rejects(f.run());
   assert.equal(f.stats().spent,2);
   assert.equal(f.stats().confirmed,0);
+});
+
+test('official membership is per family, fresh, canonical and redirect-free',async()=>{
+  let calls=0;
+  const reader=regionalReader({send:async(url,opt)=>{
+    assert.equal(opt.redirect,'manual');
+    assert.equal(url,'https://api.bunny.net/system/edgeserverlist/ipv6');
+    return new Response(JSON.stringify([++calls===1?'2400:52e0:1500:0:0:0:1094:1':'127.0.0.1']));
+  }});
+  assert.ok((await reader.edges('AAAA',signal)).has(bunny.AAAA[0]));
+  await assert.rejects(reader.edges('AAAA',signal));
+  assert.equal(calls,2);
+});
+test('the first hop cannot skip the apex or return another redirect code',()=>{
+  for(const ip of [...bunny.A,...bunny.AAAA]){
+    const first=ok(ip,false);
+    assert.equal(redirectStatus(first,ip,false,now),'pass');
+    for(const statusCode of [302,307,308]){
+      assert.equal(redirectStatus({...first,statusCode},ip,false,now),'fail');
+    }
+    assert.equal(redirectStatus(ok(ip),ip,false,now),'fail');
+  }
 });

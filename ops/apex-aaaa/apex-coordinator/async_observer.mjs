@@ -45,6 +45,14 @@ function addresses(values,k){
 // from at least two authorities, never just two IPs from one authority.
 async function bunnyStart(read,payload,spend,signal){
   const groups=await Promise.all(types.map(async k=>{
+    const [listed,group]=await Promise.all([
+      read.edges(k,signal),
+      select(k)
+    ]);
+    check(group.ips.every(ip=>listed.has(ip)));
+    return group;
+  }));
+  async function select(k){
     const replies=(await Promise.all([1,2,3].map(async n=>{
       await spend(1);
       const reply=await read.manila(k,'ns'+n+'.bunnydns.com',signal);
@@ -54,7 +62,7 @@ async function bunnyStart(read,payload,spend,signal){
     const all=[...new Set(replies.flat())].sort();
     const common=all.filter(ip=>replies.filter(r=>r.includes(ip)).length>=2);
     return {k,replies,ips:common.length?common:all,rotating:!common.length};
-  }));
+  }
   // Check both families and quarantine before spending on HTTPS.
   for(const {ips} of groups)for(const ip of ips){
     const health=payload.bunny.published[ip];
@@ -72,8 +80,10 @@ async function bunnyStart(read,payload,spend,signal){
 
 async function cloudflareStart(read,payload,signal,corroborate){
   if(corroborate){
-    // This independent authority reader can supply only locally checked
-    // candidates. The witness resolves the fixed source for itself.
+    // The signed dual-stack service performs four direct rounds and
+    // both pinned endpoint probes. Routine DNS-only samples cannot qualify.
+    if(read.signedSource)return corroborate();
+    // Independent local direct readers still have veto authority.
     return corroborate(async stop=>{
       const seed=await read.discover(stop);
       return Object.fromEntries(await Promise.all(types.map(async k=>{
@@ -93,7 +103,7 @@ async function cloudflareStart(read,payload,signal,corroborate){
   })));
 }
 
-async function evidence(read,q,initial,sample,control,cp,spend,signal,corroborate,publication){
+async function evidence(read,q,initial,sample,control,cp,spend,signal,corroborate,publication,sourceSample){
   const result={sourceReady:true,publicationVerified:true,verified:{},retirementVerified:{}};
   const needsSource=q.scope==='4'||q.scope==='routine'&&control['4'].mode==='START';
   // Steady-state DNS discovery needs no www API read. Check the source
@@ -115,7 +125,7 @@ async function evidence(read,q,initial,sample,control,cp,spend,signal,corroborat
     for(const ip of Object.values(result.desired).flat())mark(ip,q.scope);
   }else{
     // The routine planner is an independent trusted reader, never a wake parameter.
-    const plan=structuredClone(await read.plan(q.scope,structuredClone({initial,sample,control,cp}),spend,signal,start));
+    const plan=structuredClone(await read.plan(q.scope,structuredClone({initial,sample,control,cp}),spend,signal,start,sourceSample));
     check(exact(plan,['add','retire','mirror','checkpoint'])&&plan.checkpoint.generation===q.generation);
     const {add,retire,mirror}=plan;
     check([add,retire,mirror].every(Array.isArray)&&add.every(r=>mirror.includes(r.content)));
@@ -252,7 +262,13 @@ export async function asyncObserver({storage,key,pins,read,clock=Date.now,witnes
           const expected=Object.fromEntries(types.map(k=>[k,initial[k]?.records??[]]));
           await witness.confirm({request:await sha256('publication:'+hash),at:q.at,signal,publication:true},()=>expected);
         }:null;
-        const result=await evidence(read,q,initial,sample,control,cp,spend,signal,corroborate,publication);
+        let round=0;
+        const sourceSample=witness?.direct?async()=>{
+          check(q.scope==='routine'&&++round<=4);
+          current();
+          return witness.confirm({request:await sha256('source:'+round+':'+hash),at:q.at,signal,source:true});
+        }:undefined;
+        const result=await evidence(read,q,initial,sample,control,cp,spend,signal,corroborate,publication,sourceSample);
         if(replica)result.replica=replica;
         if(witness)result.witnessProfile=witness.profile;
         open=false;

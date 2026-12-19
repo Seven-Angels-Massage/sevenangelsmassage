@@ -15,7 +15,9 @@ def sample(asn=9299):
          "result":{"status":"finished","resolvedAddress":IP,"statusCode":301,
                    "headers":{"location":edge.DESTINATION,"strict-transport-security":"max-age=31536000; includeSubDomains; preload"},
                    "tls":{"authorized":True,"protocol":"TLSv1.3", "subject":{"alt":"DNS:sevenangelsmassage.com"}, "createdAt":"2020-01-01T00:00:00Z", "expiresAt":"2099-01-01T00:00:00Z"}}}
-    return [{"protocol":protocol,"row":deepcopy(row)} for protocol in ("HTTP","HTTPS")]
+    clear = deepcopy(row)
+    clear["result"]["headers"] = {"location":"https://"+edge.APEX+"/"}
+    return [{"protocol":"HTTP","row":clear},{"protocol":"HTTPS","row":row}]
 
 
 def matrix():
@@ -33,10 +35,10 @@ class RegionTests(TestCase):
         s=sample();s[1]["row"]["result"]["tls"]["authorized"]=False
         self.assertEqual(region.qualified_asns(IP,s),set())
 
-    def test_trim_redundant_only_and_hold_missing_isp(self):
+    def test_retain_all_qualified_and_hold_missing_isp(self):
         answers=matrix()
         r=region.shortlist("AAAA",answers,{IP,IP2},{IP:ASNS,IP2:ASNS})
-        self.assertEqual(r,{"selected":[IP],"uncovered":[],"complete":True})
+        self.assertEqual(r,{"selected":[IP,IP2],"uncovered":[],"complete":True})
         r=region.shortlist("AAAA",answers,{IP,IP2},{IP:{9299},IP2:{9299}})
         self.assertFalse(r["complete"]);self.assertEqual(r["selected"],[])
         self.assertIn("2405:8d40:4400::/48",r["uncovered"])
