@@ -9,7 +9,7 @@ const headers={'cache-control':'no-store, no-transform','x-content-type-options'
 const deny=()=>new Response(null,{status:404,headers});
 const text=new TextEncoder();
 const hex=b=>Array.from(new Uint8Array(b),x=>x.toString(16).padStart(2,'0')).join('');
-async function bounded(request,n){
+export async function bounded(request,n){
   const rd=request.body.getReader(),buf=new Uint8Array(n);
   let i=0;
   try{

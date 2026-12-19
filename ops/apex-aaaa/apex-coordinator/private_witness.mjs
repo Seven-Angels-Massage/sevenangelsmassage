@@ -12,7 +12,13 @@ const subject='sam-apex-private-observer-v1';
 const sts='https://sts.googleapis.com/v1/token';
 const identity='https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/'+invoker+':generateIdToken';
 const audience='https:'+provider;
-const endpoint=service+'/v1/cloudflare';
+// Pin the production tag separately from the Google ID-token audience.
+// Unknown production releases must never fall through to the default route.
+function endpointFor(deployment){
+  if(!deployment?.release?.startsWith('sam-apex-ipv6-witness-prod-'))return service+'/v1/cloudflare';
+  check(deployment.release==='sam-apex-ipv6-witness-prod-02'&&deployment.version===1);
+  return 'https://prod---sam-apex-ipv6-witness-796339105798.us-central1.run.app/v1/cloudflare';
+}
 const bytes=s=>new TextEncoder().encode(s);
 const hex=b=>Array.from(new Uint8Array(b),v=>v.toString(16).padStart(2,'0')).join('');
 const b64=b=>btoa(String.fromCharCode(...new Uint8Array(b))).replaceAll('+','-').replaceAll('/','_').replace(/=+$/,'');
@@ -35,6 +41,7 @@ export async function witnessProfile(config){
     [jwk.x,jwk.y].every(v=>typeof v==='string'&&/^[\w-]{43}$/.test(v))&&
     typeof jwk.kid==='string'&&/^[\w-]{1,64}$/.test(jwk.kid));
   await crypto.subtle.importKey('jwk',jwk,{name:'ECDSA',namedCurve:'P-256'},false,['verify']);
+  const endpoint=endpointFor(d);
   return digest({version:d?3:direct?2:1,...(d?{deployment:d}:{}),endpoint,provider,issuer,subject,invoker,audience,observer,witness,jwk});
 }
 
@@ -113,6 +120,7 @@ function validate(result,request,at,now,mode){
 export async function privateWitness({config,identityKey,key,clock=Date.now,send=fetch,diagnostics}){
   const pins=structuredClone(config);
   const profile=await witnessProfile(pins);
+  const endpoint=endpointFor(pins.deployment);
   const verify=await crypto.subtle.importKey('jwk',pins.jwk,{name:'ECDSA',namedCurve:'P-256'},false,['verify']);
   const ed=v=>crypto.subtle.importKey('raw',binary(v,32),'Ed25519',false,['verify']);
   const observer=await ed(pins.observer),witness=await ed(pins.witness);
@@ -196,3 +204,4 @@ export async function privateWitness({config,identityKey,key,clock=Date.now,send
     finally{clearTimeout(timer);signal.removeEventListener('abort',stop);stop();}
   }});
 }
+

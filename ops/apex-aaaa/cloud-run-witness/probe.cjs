@@ -318,7 +318,11 @@ function handler(probeFn = managedProbe, discoverFn = discover, witness = null) 
 }
 
 if ((require.main === module && process.argv[2] !== "--dns-only") || process.env.SAM_PROBE_SOURCE) {
-  http.createServer(handler(managedProbe,discover,provision(process.env))).listen(Number(process.env.PORT || "8080"), "0.0.0.0");
+  // The managed runtime also supplies unrelated platform variables.
+  // Keep every SAM_ field so the mounted loader still rejects extra credentials.
+  const inputs=Object.fromEntries(Object.entries(process.env).filter(([k])=>
+    k.startsWith("SAM_")||["K_SERVICE","K_CONFIGURATION","K_REVISION","PORT"].includes(k)));
+  http.createServer(handler(managedProbe,discover,provision(inputs))).listen(Number(process.env.PORT || "8080"), "0.0.0.0");
 }
 
 module.exports = { publicV4, signedWitness, mountedWitness, provision, publicV6, parseHeaders, probe, managedProbe, handler };
@@ -333,3 +337,4 @@ if (require.main === module && process.argv[2] === "--dns-only") {
     console.log("PUBLICATION_MATCH",pub.authority.names.length,pub.A.length,pub.AAAA.length);
   })().catch(e=>{console.error("DNS_HELD",e.code||e.message);process.exitCode=1;});
 }
+
