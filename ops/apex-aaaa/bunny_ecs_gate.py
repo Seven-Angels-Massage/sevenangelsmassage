@@ -27,8 +27,11 @@ def request(path, payload=None):
     with build_opener(edge.NoRedirect()).open(req, timeout=4) as res:
         if res.status not in (200, 202) or res.geturl() != req.full_url:
             raise ValueError("Invalid measurement transport")
-        data = res.read(2**21 + 1)
-        if len(data) > 2**21:
+        # The public inventory grows with every probe. Keep individual
+        # measurement and quota responses under the original bounded cap.
+        cap = 8 * 1024**2 if path == "probes" and payload is None else 2**21
+        data = res.read(cap + 1)
+        if len(data) > cap:
             raise ValueError("Oversized measurement")
         return json.loads(data)
 
@@ -77,12 +80,28 @@ def measure(ip, protocol, asn, deadline):
     return []
 
 
-def collect():
+def collect(diagnostics=None):
     """Run narrow ECS, both feeds, probe inventory and free quota in parallel."""
     with ThreadPoolExecutor(max_workers=5) as pool:
         dns = pool.submit(ecs.survey, {}, profile="narrow")
         feeds = {k:pool.submit(edge.fetch_feed, v) for k,v in ecs.FAMILIES.items()}
         probes, budget = pool.submit(available), pool.submit(limits)
+        tasks = {"ecs":dns, "ph":probes, "quota":budget, **feeds}
+        if diagnostics is not None:
+            for name,task in tasks.items():
+                error = task.exception()
+                if error is None:
+                    diagnostics[name] = task.result() if name=="quota" else len(task.result())
+                else:
+                    # Report only fixed local labels. No upstream payloads.
+                    message = str(error)
+                    diagnostics[name] = message if message in {
+                        "Bunny delegation changed","shared authority address",
+                        "Bunny authority address changed","missing authority address",
+                        "Missing free measurement budget","Oversized measurement",
+                        "invalid feed","invalid feed list","non-public or wrong-family address",
+                        "Invalid measurement transport","non-string address"
+                    } else type(error).__name__
         return dns.result(), {k:v.result() for k,v in feeds.items()}, probes.result(), budget.result()
 
 

@@ -25,6 +25,38 @@ concurrency:
   queue: max
 
 jobs:
+  country-comparison:
+    name: Read-only Philippine evidence comparison
+    if: >-
+      github.event_name == 'pull_request' &&
+      github.event.pull_request.number == 45 &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.head.ref == 'dns/northflank-warm-preflight' &&
+      github.run_attempt == 1
+    permissions:
+      contents: read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 2
+          sparse-checkout: ops/apex-aaaa
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: "3.12"
+      - name: Run one bounded diagnostic on the reviewed revision
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "$(git log -1 --format=%s)" == 'Separate Philippine discovery evidence and bound public probe inventory' &&
+                "$(git rev-parse HEAD^)" == '2d8d2da912fd53d048f302688f487db0b2ecea6a' ]]; then
+            python -m pip install --disable-pip-version-check --no-input -r ops/apex-aaaa/requirements.txt
+            python -u ops/apex-aaaa/qualify_bunny_country.py
+          fi
+
   checks:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -33,7 +65,6 @@ jobs:
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
-          fetch-depth: 3
           sparse-checkout: |
             ops/apex-aaaa
             .github/workflows
@@ -46,21 +77,6 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "24"
-      - name: Compare Philippine Bunny coverage once on the reviewed draft
-        if: >-
-          github.event_name == 'pull_request' &&
-          github.event.pull_request.number == 45 &&
-          github.event.pull_request.head.repo.full_name == github.repository &&
-          github.event.pull_request.head.ref == 'dns/northflank-warm-preflight' &&
-          github.run_attempt == 1
-        shell: bash
-        run: |
-          set -euo pipefail
-          if [[ "$(git log -1 --format=%s HEAD^2)" == 'Integrate private managed provider claims and qualify Philippine coverage' &&
-                "$(git rev-parse HEAD^2^)" == '24a2b29ba607e6a9d5f493671ff6128bb10af2ae' ]]; then
-            python -u ops/apex-aaaa/qualify_bunny_country.py
-          fi
-
       - name: Test decisions and write scope
         run: python -m unittest discover -s ops/apex-aaaa -p 'test_*.py' -v
       - name: Test Windows credential setup without credentials

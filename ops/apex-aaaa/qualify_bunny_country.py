@@ -13,18 +13,23 @@ from bunny_edge_shadow import pinned_result
 
 def compare():
     start = monotonic()
-    report = {"result": "hold", "writes": 0}
+    report = {"result":"hold", "writes":0, "discovery":{}}
     lock = Lock()
     charges = 0
     def done(reason):
         report.update(reason=reason, reserved=charges, elapsed=round(monotonic()-start,3))
         return report
     try:
-        matrix, feeds, asns, left = gate.collect()
+        matrix, feeds, asns, left = gate.collect(report["discovery"])
         report["free_before"] = left
         report["ph_networks"] = len(asns)
         report["unrepresented_hints"] = sum(not bool(HINT_ASNS[h] & asns) for h in NARROW_HINTS)
         report["ecs_fallback"] = sum(BACKUP in r["observations"] for rows in matrix.values() for r in rows.values())
+        for k in FAMILIES:
+            observations = [r for h in matrix[k].values() for r in h["observations"].values()]
+            report["direct_"+k] = dict(usable=sum(bool(r["reply"]) for r in observations),
+                negative=sum(bool(r.get("negative")) for r in observations),
+                required=len(NARROW_HINTS)*2)
         pool = gate.country_pool(matrix,feeds)
         report["ecs_unique"] = {k:len(ips) for k,ips in pool.items()}
         if left < gate.RESERVE + 6:

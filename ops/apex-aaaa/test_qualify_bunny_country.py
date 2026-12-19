@@ -31,3 +31,26 @@ class CountryCheck(unittest.TestCase):
             problem=set()
             r=q.compare()
             self.assertEqual((r["reason"],r["reserved"]),("manila-quorum",4))
+
+    def test_source_failure_reports_only_local_labels_and_never_spends(self):
+        with patch.object(q.gate.ecs,"survey",side_effect=ValueError("upstream body")), \
+             patch.object(q.gate.edge,"fetch_feed",return_value={"x"}), \
+             patch.object(q.gate,"limits",return_value=250), \
+             patch.object(q.gate,"available",return_value={1,2}), \
+             patch.object(q.watch,"discover") as dns:
+            r=q.compare()
+            self.assertEqual(r["discovery"],{"ecs":"ValueError","quota":250,"ph":2,"A":1,"AAAA":1})
+            self.assertEqual(r["reserved"],0)
+            self.assertNotIn("upstream",str(r))
+            dns.assert_not_called()
+
+    def test_inventory_only_has_a_larger_read_bound(self):
+        with patch.object(q.gate,"build_opener") as factory:
+            response=factory.return_value.open.return_value.__enter__.return_value
+            response.status=200
+            response.read.return_value=b"[]" + b" "*(2**21)
+            response.geturl.return_value=q.gate.API+"probes"
+            self.assertEqual(q.gate.request("probes"),[])
+            response.geturl.return_value=q.gate.API+"limits"
+            with self.assertRaises(ValueError):
+                q.gate.request("limits")
