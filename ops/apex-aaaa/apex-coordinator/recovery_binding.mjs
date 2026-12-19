@@ -9,7 +9,11 @@ export async function recoveryGrant(keyPin){
 export function recoveryBinding(env){
   const rpc=env.APEX_RECOVERY_SERVICE;
   check(env.APEX_PRIVATE_RECOVERY===undefined&&env.SAM_RECOVERY_PKCS8===undefined&&
-    ['identify','read','replace'].every(k=>typeof rpc?.[k]==='function'));
+    ['identify','read',env.APEX_ORDINARY_ADMISSION==='enabled'?'replaceClaim':'replace'].every(k=>typeof rpc?.[k]==='function'));
+  // RPC stubs can synthesize method proxies. Bind an explicit local allowlist.
+  if(env.APEX_ORDINARY_ADMISSION==='enabled')return Object.freeze({
+    identify:()=>rpc.identify(),read:grant=>rpc.read(grant),replaceClaim:msg=>rpc.replaceClaim(msg)
+  });
   return rpc;
 }
 
@@ -20,10 +24,14 @@ const reviewed=Object.freeze({
   rollback:Object.freeze({app:6278197,installation:194448156,
     pin:'550325acb30250b4e596e581b782a918a5de83dd96153d233d3ac1bde1018f23'})
 });
-export async function reviewedRecoveryGrant(role,keyPin){
+export function reviewedIdentity(role,keyPin){
   check(typeof role==='string'&&Object.hasOwn(reviewed,role));
   const identity=reviewed[role];
   check(keyPin===identity.pin);
+  return identity;
+}
+export async function reviewedRecoveryGrant(role,keyPin){
+  const identity=reviewedIdentity(role,keyPin);
   return digest({version:1,app:identity.app,installation:identity.installation,
     repository,owner,name,path,branch:'main',keyPin});
 }

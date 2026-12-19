@@ -17,15 +17,15 @@ export function protectedStore(ctx,env,options){
 // Explicitly separate installation. The read-only host cannot acquire a
 // write method by changing a flag, and a missing binding is a hard stop.
 export function managedStore(ctx,env,{clock=Date.now,send=fetch}={}){
-  check(env.ADMISSION==='managed-only'&&typeof env.MANAGED_PERMIT?.consume==='function');
+  check(['managed-only','managed-and-ordinary'].includes(env.ADMISSION)&&typeof env.MANAGED_PERMIT?.consume==='function');
   return buildStore(ctx,env,true,{clock,send});
 }
 function buildStore(ctx,env,managed,{clock=Date.now,send=fetch,rehearsal}={}){
-  const role=env.ROLE;
+  const role=env.ROLE,mode=managed?env.ADMISSION:'disabled';
   const owner=env.STORE.idFromName('sam-apex-provider-v1/'+role);
   function guard(expires){
     const now=clock(),from=managed?0:Number(env.START),until=Number(env.END);
-    check(['enrollment','rollback'].includes(role)&&env.ROLE===role&&env.ADMISSION===(managed?'managed-only':'disabled')&&
+    check(['enrollment','rollback'].includes(role)&&env.ROLE===role&&env.ADMISSION===mode&&
       ctx.id.equals(owner)&&Number.isSafeInteger(now)&&Number.isSafeInteger(from)&&
       (managed||Number.isSafeInteger(until)&&until-from<=300000&&from<=now&&now<until)&&
       Number.isSafeInteger(expires)&&expires>now);
@@ -38,7 +38,7 @@ function buildStore(ctx,env,managed,{clock=Date.now,send=fetch,rehearsal}={}){
     check(cf.id===env.CF_ID&&de.id===env.DE_ID&&de.policy===env.DE_POLICY&&
       [cf.proof,de.proof,de.policy].every(s=>typeof s==='string'&&/^[a-f0-9]{64}$/.test(s))&&
       cf.proof!==de.proof&&typeof env.NS==='string'&&env.NS.length>0);
-    const info={role,domain,expires:Math.min(cf.exp,de.exp),cloudflare:cf.proof,desec:de.proof};
+    const info={...(mode==='managed-and-ordinary'?{ordinary:true}:{}),role,domain,expires:Math.min(cf.exp,de.exp),cloudflare:cf.proof,desec:de.proof};
     return {cf,de,info};
   }
   async function call(cloud,grant,transport,{url,method,body}){
@@ -84,7 +84,7 @@ function buildStore(ctx,env,managed,{clock=Date.now,send=fetch,rehearsal}={}){
     }
   };
   if(managed){
-    const dispatch=privateDispatch({role,identify,
+    const dispatch=privateDispatch({role,identify,allowOrdinary:mode==='managed-and-ordinary',
       consume:(seal,claim)=>env.MANAGED_PERMIT.consume(seal,claim),
       submit:async(stage,grant,op)=>(await call(stage==='cloudflare',grant,send,op)).res});
     host.dispatch=async input=>{
@@ -135,7 +135,7 @@ export function managedProviderHosts(WorkerEntrypoint,DurableObject){
     fetch(){return new Response(null,{status:404});}
     #store(){
       const {ROLE,STORE,ADMISSION}=this.env;
-      check(ADMISSION==='managed-only'&&['enrollment','rollback'].includes(ROLE));
+      check(['managed-only','managed-and-ordinary'].includes(ADMISSION)&&['enrollment','rollback'].includes(ROLE));
       return STORE.getByName('sam-apex-provider-v1/'+ROLE);
     }
     identify(){return this.#store().identify();}

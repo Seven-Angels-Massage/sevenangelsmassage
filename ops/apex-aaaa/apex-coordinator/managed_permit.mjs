@@ -1,6 +1,8 @@
 // Broker-local authority. Only redemption is available on the separate,
 // private provider return binding. Never expose arming through an RPC.
 import {check,digest,exact,labels,ordinary,pair,same,view,protectedA,types} from './native_inventory.mjs';
+import {isOrdinary,ordinaryScope} from './ordinary_scope.mjs';
+import {validatePrior} from './ordinary_recovery.mjs';
 import {transition} from './state.mjs';
 
 const key=stage=>'managed-permit-v1:'+stage;
@@ -26,28 +28,43 @@ export function managedScope(s){
   }
 }
 
-export function managedPermits(storage,role,pins,clock=Date.now){
+export function providerScope(s,allowOrdinary,stage){
+  if(!isOrdinary(s.active))return managedScope(s);
+  check(allowOrdinary===true);
+  ordinaryScope(s,stage);
+}
+
+export function managedPermits(storage,role,pins,clock=Date.now,allowOrdinary=false){
   const kv=storage.kv;
   const grants={cloudflare:pins.cloudflare,desec:pins.desec,recovery:pins.recovery};
   check(['enrollment','rollback'].includes(role)&&new Set(Object.values(grants)).size===3);
-  function current(c){
+  function current(c,prior,checkpoint){
     const s=kv.get('apex-v1'),a=s?.active,l=kv.get('operator-ledger-v1');
-    check(stages.includes(c.stage)&&l?.handoff===null&&l.enrolled.owner===s.owner&&
+    const regular=isOrdinary(a);
+    check((stages.includes(c.stage)||regular&&c.stage==='recovery')&&l?.handoff===null&&l.enrolled.owner===s.owner&&
       same(l.enrolled.grants,grants)&&Object.values(grants).every(g=>
         typeof g==='string'&&/^[0-9a-f]{64}$/.test(g)&&!/^0+$/.test(g)&&kv.get('retired-grant-v1:'+g)===undefined));
     check(s.owner===a.actor&&s.epoch===a.epoch&&same(c,{stage:c.stage,epoch:a.epoch,actor:a.actor,
       source:a.plan.source,target:a.plan.targets[c.stage]})&&
-      (c.stage==='cloudflare'||a.stages.cloudflare==='verified'));
+      (regular||c.stage==='cloudflare'||a.stages.cloudflare==='verified'));
     transition(s,c.actor,{op:'guard',epoch:c.epoch,stage:c.stage,source:c.source});
-    managedScope(s);
+    providerScope(s,allowOrdinary,c.stage);
     const j=a.plan.journal;
-    return {role,claim:c,grant:grants[c.stage],before:j.before,
+    if(c.stage==='recovery'){
+      if(prior!==undefined){
+        check(checkpoint===s.ordinaryCheckpoint.digest);
+        if(a.kind==='switch')check(same(j.detail.prior_recovery,prior));
+      }
+      return {role,claim:c,grant:grants.recovery,prior,target:j.targets.recovery};
+    }
+    return {...(regular?{scope:'ordinary'}:{}),role,claim:c,grant:grants[c.stage],before:j.before,
       initial:c.stage==='cloudflare'?null:pair(j.initial),target:j.targets[c.stage]};
   }
   async function arm(request){
     const msg=structuredClone(request),claim=msg.claim,seal=await digest(msg);
+    const cp=claim.stage==='recovery'?await validatePrior(msg.prior):undefined;
     storage.transactionSync(()=>{
-      check(same(current(claim),msg));
+      check(same(current(claim,msg.prior,cp),msg));
       const prior=kv.get(key(claim.stage)),now=clock();
       check(Number.isSafeInteger(now)&&(prior===undefined||
         Number.isSafeInteger(prior.claim?.epoch)&&prior.claim.epoch<claim.epoch));

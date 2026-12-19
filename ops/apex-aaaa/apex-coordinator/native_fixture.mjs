@@ -10,7 +10,7 @@ const random=()=>hex(crypto.getRandomValues(new Uint8Array(32)));
 const ok=(x,tag)=>{if(!x)throw Error(tag);};
 const bytes=new TextEncoder();
 const ids={'4':6669544465,'25':6850530419,'32':6871017840};
-export async function exercise(storage,v,actor,fault='',latency=0,installer,protectedRole){
+export async function exercise(storage,v,actor,fault='',latency=0,installer,protectedRole,full=false){
   const {kv}=storage, initial=v.requests[0].plan.journal;
   let rows=structuredClone(initial.before),sets=structuredClone(initial.initial),saved=v.recovery,control;
   const tokens={},grants={},calls=[];
@@ -135,12 +135,13 @@ export async function exercise(storage,v,actor,fault='',latency=0,installer,prot
   if(protectedRole){
     const {fixtureProviders}=await import('./managed_store_fixture.mjs');
     options.credentials={issues:tokens.issues};
-    options.providerEnv=await fixtureProviders(storage,protectedRole,tokens,grants,clock,transport,fault);
+    options.providerEnv=await fixtureProviders(storage,protectedRole,tokens,grants,clock,transport,fault,full?file:null);
     options.transport=(url,opt)=>{
-      ok(url.startsWith('https://api.github.com/')&&opt.method==='GET','broker transport must be issue-only');
+      ok(url.startsWith('https://api.github.com/repos/Seven-Angels-Massage/sevenangelsmassage/issues/')&&opt.method==='GET'||
+        wake&&[options.delivery.chat,options.delivery.heartbeat].includes(url),'broker transport must be issue-only');
       return transport(url,opt);
     };
-    options.recoveryService={read:()=>{throw Error('unexpected recovery read');},
+    options.recoveryService=full?options.providerEnv.APEX_RECOVERY_SERVICE:{read:()=>{throw Error('unexpected recovery read');},
       replace:()=>{throw Error('unexpected recovery write');}};
   }
   let broker=await nativeBroker(storage,options);
@@ -212,8 +213,8 @@ export async function exercise(storage,v,actor,fault='',latency=0,installer,prot
     const step=async stage=>{
       const cmd={op:'dispatch',...args,stage};
       const status=(await request(cmd)).result?.status;
-      if(protectedRole&&fault&&(stage==='desec'||fault!=='throttle')){
-        const expected=['lost','throttle'].includes(fault)?1:0;
+      if(protectedRole&&fault&&!wake&&(stage==='desec'||fault!=='throttle')){
+        const expected=['lost','throttle','mismatch','wrong-receipt'].includes(fault)?1:0;
         broker=await nativeBroker(storage,options);
         ok(status==='held'&&!(await request(cmd)).accepted&&sends===expected,'protected replay '+fault+' '+status+' '+sends);
         if(fault==='throttle')ok(kv.get('native-desec-hold-v1').until>clock(),'missing throttle hold');
@@ -240,16 +241,23 @@ export async function exercise(storage,v,actor,fault='',latency=0,installer,prot
   if(fault&&!wake){await run(v.requests[0]);return {fault,sends};}
   for(const r of v.requests){
     await run(r);
-    if(protectedRole){
+    if(full&&r.issue==='32'){
+      for(const [ip,row] of Object.entries(initial.before)){
+        if(v.state.ordinaryCheckpoint.records.includes(ip))continue;
+        ok(same(row,rows[ip])&&sets[row[1].type].records.includes(ip),'managed address changed');
+      }
+      ok(same(saved,r.plan.journal.targets.recovery),'snapshot mismatch');
+    }
+    if(protectedRole&&!full){
       for(const ip of v.state.ordinaryCheckpoint.records){
         ok(same(initial.before[ip],rows[ip]),'ordinary record or ID changed');
         ok(sets[rows[ip][1].type].records.includes(ip),'ordinary mirror removed');
       }
-      broker=await nativeBroker(storage,options);
     }
+    if(protectedRole)broker=await nativeBroker(storage,options);
   }
   ok(same(view(rows),view(initial.before))&&same(sets,initial.initial)&&same(saved,v.recovery),'restoration');
-  if(protectedRole){
+  if(protectedRole&&!full){
     ok(same(calls,Array(4).fill(['cloudflare','desec']).flat()),'managed sends');
     return {role:protectedRole,actor,sends,restored:true};
   }
@@ -316,5 +324,14 @@ export async function exercise(storage,v,actor,fault='',latency=0,installer,prot
   rows=v.normal.plan.journal.before;
   await run(v.normal);
   ok(sends===16&&sets.A.records.includes('8.8.8.8'),'ordinary sync');
+  if(full){
+    const targets=v.normal.plan.journal.targets;
+    ok(same(calls.slice(-2).sort(),['desec','recovery'])&&same(saved,targets.recovery),'ordinary-only sends');
+    for(const type of ['A','AAAA']){
+      ok(same(sets[type].records,targets.desec[type].records)&&
+        !same(sets[type].records,initial.initial[type].records),'dual-stack convergence');
+    }
+    ok(same(state().ordinaryCheckpoint,v.normal.plan.ordinaryCheckpoint),'ordinary checkpoint');
+  }
   return {...result,ordinarySync:true};
 }

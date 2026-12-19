@@ -77,7 +77,11 @@ for await(const part of process.stdin)raw+=part;
 const v=JSON.parse(raw);
 const protectedRuns=v.managed?[...['enrollment','rollback'].flatMap(role=>
   ['','wrong-seal','expired','retired','handoff','lost','throttle'].map(fault=>[role,fault]))]:[];
-for(const actor of ['actions','northflank'])for(const [role,fault] of [...protectedRuns,...['','tamper','lost','mismatch','wrong-path','missing-file','wrong-receipt',...(actor==='actions'&&v.wakes?['wake']:[])].map(f=>[null,f])]){
+const ordinaryRuns=v.dual?['enrollment','rollback'].flatMap(role=>
+  ['','wrong-seal','expired','retired','handoff','lost','mismatch','wrong-receipt','wrong-path','missing-file','tamper','wake']
+    .map(fault=>[role,fault,true])):[];
+for(const actor of ['actions','northflank'])for(const [role,fault,full] of [...protectedRuns,...ordinaryRuns,...['','tamper','lost','mismatch','wrong-path','missing-file','wrong-receipt',...(actor==='actions'&&v.wakes?['wake']:[])].map(f=>[null,f])]){
+  if(full&&fault==='wake'&&actor!=='actions')continue;
   const db=new DatabaseSync(':memory:');
   db.exec('CREATE TABLE _cf_KV(k TEXT PRIMARY KEY,v TEXT) WITHOUT ROWID');
   const storage={getAlarm:async()=>null,kv:{
@@ -86,7 +90,13 @@ for(const actor of ['actions','northflank'])for(const [role,fault] of [...protec
     put:(k,v)=>db.prepare('INSERT OR REPLACE INTO _cf_KV VALUES(?,?)').run(k,JSON.stringify(v))
   },sql:{exec(q,...args){const stmt=db.prepare(q);if(!q.startsWith('SELECT'))stmt.run(...args);return {toArray:()=>stmt.all(...args)};}},
   transactionSync(fn){db.exec('BEGIN');try{const v=fn();db.exec('COMMIT');return v;}catch(e){db.exec('ROLLBACK');throw e;}}};
-  const result=await exercise(storage,role?v.managed:fault==="wake"?v:(v.independent??v),actor,fault,!role&&actor==='northflank'?5:0,install,role);
+  const result=await exercise(storage,full?(fault==='wake'?v:v.dual):role?v.managed:fault==="wake"?v:(v.independent??v),actor,fault,!role&&actor==='northflank'?5:0,full?null:install,role,full);
+  if(full){
+    if(!fault)assert.equal(result.ordinarySync,true);
+    if(fault==='wake')assert.equal(result.scheduled.length,3);
+    console.log('ordinary-store',role,actor,fault||'dual-stack');
+    db.close();continue;
+  }
   if(role){
     console.log('managed-store',role,actor,fault||'restored',result.sends);
     db.close();continue;

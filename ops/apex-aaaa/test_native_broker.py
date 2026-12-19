@@ -14,7 +14,7 @@ import test_warm_provider_adapters as fixture
 from warm_broker import Capture
 
 
-def vectors(*, matched=False, managed=False):
+def vectors(*, matched=False, managed=False, dual=False):
     f=fixture.AdaptersTests()
     f.setUp()
     if matched:
@@ -34,6 +34,10 @@ def vectors(*, matched=False, managed=False):
                 raise AssertionError('reference switch failed')
     if managed:return result
     f.modify_ordinary()
+    if dual:
+        f.wire.cf.rows={k:r for k,r in f.wire.cf.rows.items()
+                        if r["content"]!=fixture.fixtures.SwitchTests.ordinary_aaaa}
+        f.wire.cf.rows["e"*32]=fixture.fixtures.row("2001:4860:4860::8888","manual v6")
     result['normal']=planner.ordinary_normal()
     return result
 
@@ -42,6 +46,7 @@ class NativeBroker(TestCase):
     def test_private_native_execution(self):
         script=Path(__file__).parent/'apex-coordinator/native_check.mjs'
         v=vectors(matched=True)
+        v["dual"]=vectors(dual=True)
         v["independent"]=vectors()
         v["managed"]=vectors(managed=True)
         key=secrets.token_hex(32)
@@ -59,6 +64,8 @@ class NativeBroker(TestCase):
         p=subprocess.run(['node',script],input=json.dumps(v),capture_output=True,text=True,timeout=40)
         self.assertEqual(p.returncode,0,p.stderr)
         self.assertIn('native verified',p.stdout)
+        self.assertEqual(p.stdout.count('ordinary-store '),46)
+        self.assertEqual(p.stdout.count(' dual-stack'),4)
         self.assertEqual(p.stdout.count('managed-store '),28)
         self.assertEqual(p.stdout.count(' restored 8'),4)
         replies=json.loads(next(line[9:] for line in p.stdout.splitlines() if line.startswith('receipts ')))

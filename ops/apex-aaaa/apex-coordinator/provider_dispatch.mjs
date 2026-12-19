@@ -46,11 +46,13 @@ export async function providerOperation(input){
 
 // The installer supplies the trusted claim ledger and transport, never
 // the controller. A missing permit, partial response or timeout is terminal.
-export function privateDispatch({role,identify,consume,submit}){
+export function privateDispatch({role,identify,consume,submit,allowOrdinary=false}){
   check(['enrollment','rollback'].includes(role)&&[identify,consume,submit].every(x=>typeof x==='function'));
   return async input=>{
     const request=structuredClone(input);
-    const op=await providerOperation(request),{claim,grant}=request;
+    const {scope,...operation}=request;
+    if(Object.hasOwn(request,'scope'))check(allowOrdinary===true&&scope==='ordinary');
+    const op=await providerOperation(operation),{claim,grant}=request;
     const identity=await identify();
     check(role===request.role&&identity.role===role&&identity[claim.stage]===grant);
     const seal=await digest(request);
@@ -65,8 +67,8 @@ export function privateDispatch({role,identify,consume,submit}){
   };
 }
 
-export async function submitClaim(service,role,grant,claim,before,initial,target,permits){
-  const message=structuredClone({role,grant,claim,before,initial:claim.stage==='desec'?pair(initial):null,target});
+export async function submitClaim(service,role,grant,claim,before,initial,target,permits,ordinary=false){
+  const message=structuredClone({...(ordinary?{scope:'ordinary'}:{}),role,grant,claim,before,initial:claim.stage==='desec'?pair(initial):null,target});
   const seal=permits?await permits.arm(message):await digest(message);
   const response=await service.dispatch(message);
   check(response instanceof Response&&!response.redirected);

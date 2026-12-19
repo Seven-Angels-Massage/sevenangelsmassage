@@ -1,6 +1,6 @@
 // Private recovery service only. No HTTP listener, token-returning RPC,
 // general signing method or caller-selected URLs. Never bind to a controller.
-import {app,installation,repository,owner,name,path,recoveryGrant} from './recovery_binding.mjs';
+import {app as primary,installation as primaryInstallation,repository,owner,name,path,recoveryGrant,reviewedIdentity,reviewedRecoveryGrant} from './recovery_binding.mjs';
 import {check,exact,same,encode,recovery,blobSha} from './native_inventory.mjs';
 const bytes=new TextEncoder();
 const toHex=b=>Array.from(new Uint8Array(b),v=>v.toString(16).padStart(2,'0')).join('');
@@ -9,14 +9,13 @@ const part=x=>b64(bytes.encode(JSON.stringify(x)));
 const algorithm='RSASSA-PKCS1-v1_5';
 const readScope={contents:'read',metadata:'read'};
 const installed={contents:'write',metadata:'read'};
-const base='/app/installations/'+installation;
 const file='/repos/'+name+'/contents/'+path;
 const validRepo=r=>r?.id===repository&&r.full_name===name&&r.owner?.id===owner&&
   r.private===false&&r.archived===false&&r.disabled===false&&r.fork===false&&r.default_branch==='main';
 const single=rows=>Array.isArray(rows)&&rows.length===1&&validRepo(rows[0]);
 const held=()=>{throw Error('recovery service held');};
 
-export async function recoveryService({key,publicKey,clock=Date.now,send=fetch,allowWrite=false,
+export async function recoveryService({key,publicKey,role,clock=Date.now,send=fetch,allowWrite=false,
     settle=()=>new Promise(resolve=>setTimeout(resolve,5000))}){
   check(typeof allowWrite==='boolean');
   const permissions=allowWrite?installed:readScope;
@@ -24,7 +23,10 @@ export async function recoveryService({key,publicKey,clock=Date.now,send=fetch,a
     key.algorithm.hash.name==='SHA-256'&&key.algorithm.modulusLength>=2048&&same(key.usages,['sign'])&&
     publicKey?.type==='public'&&publicKey.algorithm.name===algorithm);
   const pin=toHex(await crypto.subtle.digest('SHA-256',await crypto.subtle.exportKey('spki',publicKey)));
-  const id=await recoveryGrant(pin),challenge=bytes.encode('sam-recovery-key-check-v1\n'+crypto.randomUUID());
+  const {app,installation}=role===undefined?{app:primary,installation:primaryInstallation}:reviewedIdentity(role,pin);
+  const base='/app/installations/'+installation;
+  const id=role===undefined?await recoveryGrant(pin):await reviewedRecoveryGrant(role,pin);
+  const challenge=bytes.encode('sam-recovery-key-check-v1\n'+crypto.randomUUID());
   check(await crypto.subtle.verify(algorithm,publicKey,await crypto.subtle.sign(algorithm,key,challenge),challenge));
   let lease,last=0,closed=false,busy=false;
   function now(){

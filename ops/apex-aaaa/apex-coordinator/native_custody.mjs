@@ -53,6 +53,11 @@ export async function prepareCustody(env){
   for(const [k,value] of Object.entries(secrets))(stages.includes(k)?grants:access)[k]=await sha256(value);
   // Public pins only. Never install either new private key on the broker.
   check(['SAM_WITNESS_PKCS8','SAM_OBSERVER_PKCS8','SAM_WIF_PKCS8'].every(k=>env[k]===undefined));
+  // Include the optional ordinary capability in the operator-reviewed profile.
+  if(env.APEX_ORDINARY_ADMISSION==='enabled'){
+    check(isolated);
+    access.ordinary=await sha256('sam-ordinary-claims-v1/'+env.APEX_RECOVERY_ROLE);
+  }
   if(env.APEX_WITNESS_PROFILE!==undefined){
     const config=JSON.parse(env.APEX_WITNESS_PROFILE);
     check(config.observer===roles.observer&&!Object.values(roles).includes(config.witness));

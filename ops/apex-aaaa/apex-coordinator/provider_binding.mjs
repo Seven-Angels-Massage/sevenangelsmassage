@@ -12,7 +12,9 @@ export async function identifyStore(env,clock=Date.now){
     typeof service?.read==='function');
   const recovery=await reviewedRecoveryGrant(role,env.APEX_RECOVERY_KEY_PIN);
   const proof=structuredClone(await service.identify());
-  check(exact(proof,['role','domain','expires','cloudflare','desec'])&&proof.role===role&&proof.domain===domain&&
+  const full=env.APEX_ORDINARY_ADMISSION==='enabled';
+  check(exact(proof,['role','domain','expires','cloudflare','desec',...(full?['ordinary']:[])])&&
+    (!full||proof.ordinary===true)&&proof.role===role&&proof.domain===domain&&
     Number.isSafeInteger(proof.expires)&&proof.expires>clock()&&
     [proof.cloudflare,proof.desec].every(pin)&&new Set([proof.cloudflare,proof.desec,recovery]).size===3);
   return Object.freeze({cloudflare:proof.cloudflare,desec:proof.desec,recovery});
