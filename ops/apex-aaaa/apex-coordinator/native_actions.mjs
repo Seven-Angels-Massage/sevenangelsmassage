@@ -10,7 +10,7 @@ const bytes=s=>new TextEncoder().encode(s);
 const validKey=s=>typeof s==='string'&&/^[0-9a-f]{64}$/.test(s);
 const macKey=k=>crypto.subtle.importKey('raw',unhex(k),{name:'HMAC',hash:'SHA-256'},false,['sign','verify']);
 const signed=(purpose,body)=>bytes('sam-apex-actions-v1\n'+purpose+'\n'+body);
-async function authenticated(raw,sig,key){
+export async function authenticated(raw,sig,key){
   check(validKey(key)&&validKey(sig)&&typeof raw==='string'&&bytes(raw).length<=2048);
   check(await crypto.subtle.verify('HMAC',await macKey(key),unhex(sig),signed('wake',raw)));
   const r=JSON.parse(raw);
