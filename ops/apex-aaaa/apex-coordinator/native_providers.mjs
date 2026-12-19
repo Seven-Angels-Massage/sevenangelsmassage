@@ -1,3 +1,4 @@
+import {managedPermits,managedScope} from './managed_permit.mjs';
 import {submitClaim} from './provider_dispatch.mjs';
 import {storeReader,cf,ds} from './provider_binding.mjs';
 import {observerCapabilities} from './observer_runtime.mjs';
@@ -44,6 +45,8 @@ export async function nativeBroker(storage,{admission,credentials,grants,provide
   const tokens={...credentials},pins={...grants};
   const isolated=providerEnv!==undefined;
   if(isolated)check(Object.keys(tokens).length===1&&Object.hasOwn(tokens,'issues'));
+  const permits=isolated&&providerEnv.APEX_PRIVATE_ADMISSION==='enabled'?
+    managedPermits(storage,providerEnv.APEX_RECOVERY_ROLE,pins,clock):null;
   const remote=isolated?await storeReader(providerEnv,pins,clock):null;
   const direct=isolated?['issues']:['cloudflare','desec','issues'];
   check(tokens.recovery===undefined&&typeof pins.recovery==='string'&&/^[a-f0-9]{64}$/.test(pins.recovery));
@@ -139,6 +142,7 @@ export async function nativeBroker(storage,{admission,credentials,grants,provide
         const regular=c.kind==='ordinary-normal',manual=c.kind==='switch';
         check(manual||regular||c.kind==='routine');
         const ordinaryGroup=regular||c.issue==='32';
+        if(isolated)check(permits&&!ordinaryGroup);
         check(manual?Object.hasOwn(ids,c.issue)&&c.mode===c.control[c.issue].mode&&
           !same(s.applied[c.issue],c.control[c.issue]):same(s.applied,c.control));
         const [before,prior,issues]=await Promise.all([cloud(),ordinaryGroup?saved():null,controls()]);
@@ -156,6 +160,7 @@ export async function nativeBroker(storage,{admission,credentials,grants,provide
         const proof=ordinaryGroup?null:await evidence({kind:c.kind,scope:c.kind==='routine'?c.plan.journal.detail.scope:undefined,issue:c.issue,mode:c.mode,
           control:structuredClone(issues.control),epoch:s.epoch,before:structuredClone(before),initial:structuredClone(initial)});
         const targets=await derive(s,c,{before,initial,saved:prior,issues},proof);
+        if(isolated)managedScope({...s,active:{...c,stages:{cloudflare:'reserved',desec:'reserved'}}});
         if(!manual){
           // Transition from offline proposal to a separate confirmed change.
           // A timer, forged proposal or metadata-only edit cannot open deSEC.
@@ -203,6 +208,8 @@ export async function nativeBroker(storage,{admission,credentials,grants,provide
       },
       async prepare(c){
         const s=read(),a=s.active,j=a.plan.journal,target=j.targets[stage];
+        if(isolated)check(permits&&stage!=='recovery'&&(a.kind==='routine'||
+          a.kind==='switch'&&['4','25'].includes(a.issue)));
         check(a.actor===c.actor&&a.epoch===c.epoch&&await digest(target)===c.target);
         const [rows,prior,issues]=await Promise.all([
           shared(c,'inventory',cloud),stage==='desec'?mirror():stage==='recovery'?saved():null,
@@ -235,7 +242,7 @@ export async function nativeBroker(storage,{admission,credentials,grants,provide
         if(!send)return {target:c.target,kind:'no-op'};
         if(isolated&&stage!=='recovery'){
           const invoke=()=>submitClaim(providerEnv.APEX_PROVIDER_SERVICE,providerEnv.APEX_RECOVERY_ROLE,
-            pins[stage],c,j.before,j.initial,target);
+            pins[stage],c,j.before,j.initial,target,permits);
           send=async()=>{
             const res=stage==='desec'?await desecRequest(storage,clock,invoke):await invoke();
             check(res.status===200);
@@ -276,6 +283,7 @@ export async function nativeBroker(storage,{admission,credentials,grants,provide
 export function nativeCoordinatorClass(DurableObject,localEvidence){
   return class ApexPrivateBroker extends DurableObject {
     #broker;
+    #redeem;
     constructor(ctx,env){
       super(ctx,env);
       check(ctx.id.equals(env.APEX_PRIVATE_BROKER.idFromName('sam-apex-private-v1')));
@@ -305,6 +313,7 @@ export function nativeCoordinatorClass(DurableObject,localEvidence){
         const admission={APEX_ADMISSION_ACTIONS_KEY:env.APEX_ADMISSION_ACTIONS_KEY,
           APEX_ADMISSION_NORTHFLANK_KEY:env.APEX_ADMISSION_NORTHFLANK_KEY};
         const isolated=Object.hasOwn(env,'APEX_PROVIDER_SERVICE');
+        if(isolated)this.#redeem=managedPermits(ctx.storage,env.APEX_RECOVERY_ROLE,pins).consume;
         this.#broker=await nativeBroker(ctx.storage,{admission,observer,grants:pins,wakeKey:env.APEX_ACTIONS_WAKE_KEY,
           delivery:{chat:env.APEX_PRIVATE_CHAT,heartbeat:env.APEX_PRIVATE_HEARTBEAT},
           ...(isolated?{providerEnv:env,credentials:{issues:env.APEX_PRIVATE_ISSUE_READER}}:{
@@ -313,6 +322,7 @@ export function nativeCoordinatorClass(DurableObject,localEvidence){
           evidence:input=>localEvidence(ctx.storage,input)});
       });
     }
+    consumeManaged(seal,claim){return !!this.#broker&&this.#redeem?.(seal,claim)===true;}
     actionsWake(raw,signature){return this.#broker?.actionsWake?.(raw,signature)??null;}
     brokerRequest(envelope){return this.#broker?.request(envelope)??{accepted:false,result:null};}
   };

@@ -14,7 +14,7 @@ import test_warm_provider_adapters as fixture
 from warm_broker import Capture
 
 
-def vectors(*, matched=False):
+def vectors(*, matched=False, managed=False):
     f=fixture.AdaptersTests()
     f.setUp()
     if matched:
@@ -22,7 +22,7 @@ def vectors(*, matched=False):
     result=dict(state=deepcopy(f.coordinator.state),recovery=deepcopy(f.wire.store),
                 desired={'4':fixture.fixtures.SwitchTests.cf,'25':fixture.fixtures.SwitchTests.bunny},requests=[])
     planner=Capture(f.coordinator.rpc,lambda:deepcopy(f.controls),f.provider)
-    for n in (32,4,25):
+    for n in ((4,25) if managed else (32,4,25)):
         for mode,t in [('STOP',fixture.STOP),('START',fixture.START)]:
             f.controls[str(n)]=dict(mode=mode,revision=t)
             state=(dns.MaintenanceState('closed',closed_at=t,updated_at=t) if mode=='STOP'
@@ -32,6 +32,7 @@ def vectors(*, matched=False):
             result['requests'].append(deepcopy(request))
             if not f.runner.switch(n,state,desired=desired)[1]:
                 raise AssertionError('reference switch failed')
+    if managed:return result
     f.modify_ordinary()
     result['normal']=planner.ordinary_normal()
     return result
@@ -42,6 +43,7 @@ class NativeBroker(TestCase):
         script=Path(__file__).parent/'apex-coordinator/native_check.mjs'
         v=vectors(matched=True)
         v["independent"]=vectors()
+        v["managed"]=vectors(managed=True)
         key=secrets.token_hex(32)
         v.update(wakeKey=key,revision='1'*40,wakes=[])
         for i,r in enumerate(v['requests']):
@@ -57,6 +59,8 @@ class NativeBroker(TestCase):
         p=subprocess.run(['node',script],input=json.dumps(v),capture_output=True,text=True,timeout=40)
         self.assertEqual(p.returncode,0,p.stderr)
         self.assertIn('native verified',p.stdout)
+        self.assertEqual(p.stdout.count('managed-store '),28)
+        self.assertEqual(p.stdout.count(' restored 8'),4)
         replies=json.loads(next(line[9:] for line in p.stdout.splitlines() if line.startswith('receipts ')))
         scheduled=json.loads(next(line[10:] for line in p.stdout.splitlines() if line.startswith('scheduled ')))
         self.assertEqual(len(scheduled),3)

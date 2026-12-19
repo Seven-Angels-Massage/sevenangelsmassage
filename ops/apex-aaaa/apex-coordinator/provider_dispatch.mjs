@@ -65,11 +65,12 @@ export function privateDispatch({role,identify,consume,submit}){
   };
 }
 
-export async function submitClaim(service,role,grant,claim,before,initial,target){
+export async function submitClaim(service,role,grant,claim,before,initial,target,permits){
   const message=structuredClone({role,grant,claim,before,initial:claim.stage==='desec'?pair(initial):null,target});
-  const seal=await digest(message);
+  const seal=permits?await permits.arm(message):await digest(message);
   const response=await service.dispatch(message);
   check(response instanceof Response&&!response.redirected);
+  if(permits)check(permits.spent(seal,message.claim));
   if(response.status===429)return response;
   check(response.status===200);
   const proof=await response.json();

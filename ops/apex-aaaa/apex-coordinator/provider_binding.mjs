@@ -7,7 +7,8 @@ const pin=v=>typeof v==='string'&&/^[0-9a-f]{64}$/.test(v)&&!/^0+$/.test(v);
 export async function identifyStore(env,clock=Date.now){
   const role=env.APEX_RECOVERY_ROLE,service=env.APEX_PROVIDER_SERVICE;
   check(!Object.hasOwn(env,'APEX_PRIVATE_CLOUDFLARE')&&!Object.hasOwn(env,'APEX_PRIVATE_DESEC')&&
-    env.APEX_PRIVATE_ADMISSION==='disabled'&&typeof service?.identify==='function'&&
+    (env.APEX_PRIVATE_ADMISSION==='disabled'||env.APEX_PRIVATE_ADMISSION==='enabled'&&
+      typeof service?.dispatch==='function')&&typeof service?.identify==='function'&&
     typeof service?.read==='function');
   const recovery=await reviewedRecoveryGrant(role,env.APEX_RECOVERY_KEY_PIN);
   const proof=structuredClone(await service.identify());
@@ -46,6 +47,7 @@ export function storePath(op){
 // checked before and after the private baseline without granting a writer.
 export async function reviewStore(env,input,clock=Date.now){
   if(!Object.hasOwn(env,'APEX_PROVIDER_SERVICE'))return;
+  check(env.APEX_PRIVATE_ADMISSION==='disabled');
   const pins=await identifyStore(env,clock);
   const read=await storeReader(env,pins,clock);
   const [cfRows,source,dsRows]=await Promise.all(['apex','source','mirror'].map(async op=>{

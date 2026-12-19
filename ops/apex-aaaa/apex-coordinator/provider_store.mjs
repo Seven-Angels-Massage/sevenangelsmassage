@@ -1,4 +1,4 @@
-// Hosts below expose only reads. An isolated rehearsal may inject its own
+// Original hosts expose only reads. An isolated rehearsal may inject its own
 // one-use ledger and synthetic transport. There is no default write transport.
 import {privateDispatch} from './provider_dispatch.mjs';
 import {check,domain,exact} from './native_inventory.mjs';
@@ -10,14 +10,24 @@ const bytes=s=>Uint8Array.from(atob(s),c=>c.charCodeAt(0));
 const hash=async b=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',b)),
   x=>x.toString(16).padStart(2,'0')).join('');
 
-export function protectedStore(ctx,env,{clock=Date.now,send=fetch,rehearsal}={}){
+export function protectedStore(ctx,env,options){
+  return buildStore(ctx,env,false,options);
+}
+
+// Explicitly separate installation. The read-only host cannot acquire a
+// write method by changing a flag, and a missing binding is a hard stop.
+export function managedStore(ctx,env,{clock=Date.now,send=fetch}={}){
+  check(env.ADMISSION==='managed-only'&&typeof env.MANAGED_PERMIT?.consume==='function');
+  return buildStore(ctx,env,true,{clock,send});
+}
+function buildStore(ctx,env,managed,{clock=Date.now,send=fetch,rehearsal}={}){
   const role=env.ROLE;
   const owner=env.STORE.idFromName('sam-apex-provider-v1/'+role);
   function guard(expires){
-    const now=clock(),from=Number(env.START),until=Number(env.END);
-    check(['enrollment','rollback'].includes(role)&&env.ROLE===role&&env.ADMISSION==='disabled'&&
+    const now=clock(),from=managed?0:Number(env.START),until=Number(env.END);
+    check(['enrollment','rollback'].includes(role)&&env.ROLE===role&&env.ADMISSION===(managed?'managed-only':'disabled')&&
       ctx.id.equals(owner)&&Number.isSafeInteger(now)&&Number.isSafeInteger(from)&&
-      Number.isSafeInteger(until)&&until-from<=300000&&from<=now&&now<until&&
+      (managed||Number.isSafeInteger(until)&&until-from<=300000&&from<=now&&now<until)&&
       Number.isSafeInteger(expires)&&expires>now);
   }
   async function load(){
@@ -73,7 +83,15 @@ export function protectedStore(ctx,env,{clock=Date.now,send=fetch,rehearsal}={})
       }catch{throw Error('Private provider read held');}
     }
   };
-  if(rehearsal!==undefined){
+  if(managed){
+    const dispatch=privateDispatch({role,identify,
+      consume:(seal,claim)=>env.MANAGED_PERMIT.consume(seal,claim),
+      submit:async(stage,grant,op)=>(await call(stage==='cloudflare',grant,send,op)).res});
+    host.dispatch=async input=>{
+      try{return await dispatch(input);}
+      catch{throw Error('Private dispatch held');}
+    };
+  }else if(rehearsal!==undefined){
     check(typeof rehearsal.transport==='function'&&rehearsal.transport!==fetch);
     const dispatch=privateDispatch({role,identify,consume:rehearsal.consume,
       submit:async(stage,grant,op)=>(await call(stage==='cloudflare',grant,rehearsal.transport,op)).res});
@@ -101,6 +119,28 @@ export function providerHosts(WorkerEntrypoint,DurableObject){
     }
     identify(){return this.#store().identify();}
     read(input){return this.#store().read(input);}
+  }
+  return {ProviderStore,Service};
+}
+
+// Installed only in the two private provider services after supervised
+// provisioning. No external route, caller-defined URL or recovery writer.
+export function managedProviderHosts(WorkerEntrypoint,DurableObject){
+  class ProviderStore extends DurableObject{
+    identify(){return managedStore(this.ctx,this.env).identify();}
+    read(input){return managedStore(this.ctx,this.env).read(input);}
+    dispatch(input){return managedStore(this.ctx,this.env).dispatch(input);}
+  }
+  class Service extends WorkerEntrypoint{
+    fetch(){return new Response(null,{status:404});}
+    #store(){
+      const {ROLE,STORE,ADMISSION}=this.env;
+      check(ADMISSION==='managed-only'&&['enrollment','rollback'].includes(ROLE));
+      return STORE.getByName('sam-apex-provider-v1/'+ROLE);
+    }
+    identify(){return this.#store().identify();}
+    read(input){return this.#store().read(input);}
+    dispatch(input){return this.#store().dispatch(input);}
   }
   return {ProviderStore,Service};
 }

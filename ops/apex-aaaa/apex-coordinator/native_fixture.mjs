@@ -10,13 +10,14 @@ const random=()=>hex(crypto.getRandomValues(new Uint8Array(32)));
 const ok=(x,tag)=>{if(!x)throw Error(tag);};
 const bytes=new TextEncoder();
 const ids={'4':6669544465,'25':6850530419,'32':6871017840};
-export async function exercise(storage,v,actor,fault='',latency=0,installer){
+export async function exercise(storage,v,actor,fault='',latency=0,installer,protectedRole){
   const {kv}=storage, initial=v.requests[0].plan.journal;
   let rows=structuredClone(initial.before),sets=structuredClone(initial.initial),saved=v.recovery,control;
   const tokens={},grants={},calls=[];
   for(const k of ['cloudflare','desec','recovery','issues']){
     tokens[k]=random();grants[k]=await sha256(tokens[k]);
   }
+  if(protectedRole)grants.recovery=await (await import('./managed_store_fixture.mjs')).fixtureRecovery(protectedRole);
   const {issues,...writes}=grants;
   const admission={APEX_ADMISSION_ACTIONS_KEY:random(),APEX_ADMISSION_NORTHFLANK_KEY:random()};
   const wake=fault==='wake',receipts=[];
@@ -131,6 +132,17 @@ export async function exercise(storage,v,actor,fault='',latency=0,installer){
     options.delivery={chat:'https://chat.googleapis.com/v1/spaces/test/messages?key=mock&token=mock',
       heartbeat:'https://sm.hetrixtools.net/hb/?s=mock'};
   }
+  if(protectedRole){
+    const {fixtureProviders}=await import('./managed_store_fixture.mjs');
+    options.credentials={issues:tokens.issues};
+    options.providerEnv=await fixtureProviders(storage,protectedRole,tokens,grants,clock,transport,fault);
+    options.transport=(url,opt)=>{
+      ok(url.startsWith('https://api.github.com/')&&opt.method==='GET','broker transport must be issue-only');
+      return transport(url,opt);
+    };
+    options.recoveryService={read:()=>{throw Error('unexpected recovery read');},
+      replace:()=>{throw Error('unexpected recovery write');}};
+  }
   let broker=await nativeBroker(storage,options);
   async function request(c,role=actor){
     const body=JSON.stringify(c),nonce=random().slice(0,32),stamp=String(Date.now());
@@ -200,7 +212,14 @@ export async function exercise(storage,v,actor,fault='',latency=0,installer){
     const step=async stage=>{
       const cmd={op:'dispatch',...args,stage};
       const status=(await request(cmd)).result?.status;
-      if(fault&&!wake){
+      if(protectedRole&&fault&&(stage==='desec'||fault!=='throttle')){
+        const expected=['lost','throttle'].includes(fault)?1:0;
+        broker=await nativeBroker(storage,options);
+        ok(status==='held'&&!(await request(cmd)).accepted&&sends===expected,'protected replay '+fault+' '+status+' '+sends);
+        if(fault==='throttle')ok(kv.get('native-desec-hold-v1').until>clock(),'missing throttle hold');
+        trip=true;return;
+      }
+      if(fault&&!wake&&!protectedRole){
         broker=await nativeBroker(storage,options);
         ok(status==='held'&&!(await request(cmd)).accepted&&sends===1,'uncertain reissued');
         trip=true;return;
@@ -213,14 +232,27 @@ export async function exercise(storage,v,actor,fault='',latency=0,installer){
       if(trip)return;
       await Promise.all([step('cloudflare'),step('desec')]);
       if(r.mode==='START')await step('recovery');
-    }else{await step('cloudflare');await step('desec');}
+    }else{await step('cloudflare');if(trip)return;await step('desec');if(trip)return;}
     ok((await request({op:'complete',...args})).accepted,'complete');
     ok(state().active===null&&sets.A.records.includes('1.1.1.1'),'unrelated record');
   };
   ok(!(await request({op:'status'},actor==='actions'?'northflank':'actions')).accepted,'standby');
   if(fault&&!wake){await run(v.requests[0]);return {fault,sends};}
-  for(const r of v.requests)await run(r);
+  for(const r of v.requests){
+    await run(r);
+    if(protectedRole){
+      for(const ip of v.state.ordinaryCheckpoint.records){
+        ok(same(initial.before[ip],rows[ip]),'ordinary record or ID changed');
+        ok(sets[rows[ip][1].type].records.includes(ip),'ordinary mirror removed');
+      }
+      broker=await nativeBroker(storage,options);
+    }
+  }
   ok(same(view(rows),view(initial.before))&&same(sets,initial.initial)&&same(saved,v.recovery),'restoration');
+  if(protectedRole){
+    ok(same(calls,Array(4).fill(['cloudflare','desec']).flat()),'managed sends');
+    return {role:protectedRole,actor,sends,restored:true};
+  }
   ok(calls.length===14,'provider count');
   if(wake&&v.schedules){
     const scheduled=[];

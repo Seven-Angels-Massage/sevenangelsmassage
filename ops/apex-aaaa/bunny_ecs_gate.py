@@ -52,7 +52,7 @@ def measure(ip, protocol, asn, deadline):
     locations = [{"country":"PH", "asn":asn}] if asn else [{"magic":"Asia"}, {"magic":"Europe"}]
     if asn == "PH":
         locations = [{"country":"PH"}]
-    opts = {"protocol":protocol, "request":{"host":edge.APEX, "method":"HEAD", "path":"/"}}
+    opts = {"protocol":protocol, "request":{"host":edge.APEX, "method":"HEAD"}}
     spec = {"type":"http", "target":ip, "locations":locations,
             "limit":len(locations), "measurementOptions":opts}
     if monotonic() >= deadline:
