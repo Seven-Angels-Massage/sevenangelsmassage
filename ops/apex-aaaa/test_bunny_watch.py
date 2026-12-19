@@ -27,7 +27,7 @@ class BunnyWatcherTests(unittest.TestCase):
 
     def test_measurement_fast_poll_reuses_etag_and_handles_304(self):
         http = Mock()
-        result = {"status": "finished", "results": [{"result": {"status": "finished"}}]}
+        result = {"status": "finished", "results": [{"probe":{"country":"PH","city":"Manila"},"result": {"status": "finished"}}]}
         http.request.side_effect = [
             (202, {}, b'{"id":"test123"}'),
             (200, {"ETag": '"first"'}, b'{"status":"in-progress"}'),
@@ -192,7 +192,8 @@ class BunnyWatcherTests(unittest.TestCase):
               patch.object(watcher, "apex_records", side_effect=lambda _, rr: {ip} if rr == "A" else set()),
               patch.object(watcher, "probe") as probe):
             checks, alerts, desired = watcher.observe(state, now + timedelta(minutes=1))
-        self.assertEqual(lookup.call_count, 2)
+        self.assertEqual(lookup.call_count, 3)
+        self.assertEqual([c.args[1] for c in lookup.call_args_list if c.args[3] == watcher.BUNNY_BACKUP], ["AAAA"])
         self.assertTrue(all(call.args[2] == ("Manila",) for call in lookup.call_args_list))
         probe.assert_not_called()
         self.assertEqual((checks, alerts, desired), ({}, [], {}))
@@ -210,7 +211,7 @@ class BunnyWatcherTests(unittest.TestCase):
             with self.subTest(conflicting=conflicting):
                 state = watcher.empty()
                 state.update(surveyed_at=watcher.chat.stamp(now), confirmed={"A": [ip]})
-                observations = iter([{"89.187.162.1"}, conflicting, {"89.187.162.1"}, {"89.187.162.1"}])
+                observations = iter([{"89.187.162.1"}, conflicting, None, {"89.187.162.1"}, {"89.187.162.1"}])
                 with (patch.object(watcher, "discover", side_effect=lambda _, rr, *args, **kw: next(observations) if rr == "A" else None),
                       patch.object(watcher, "probe") as probe):
                     _, _, desired = watcher.observe(state, now, published={ip}, sleep=lambda _: None)
@@ -303,13 +304,34 @@ class BunnyWatcherTests(unittest.TestCase):
                 def source(_, rrtype, regions, resolver, *, evidence, poll_interval):
                     if rrtype == "A":
                         return {"169.150.207.217"}
-                    return {first: {ipv6}, second: reply}[resolver]
+                    return {first: {ipv6}, second: reply, watcher.BUNNY_BACKUP: None}[resolver]
 
                 with (patch.object(watcher, "discover", side_effect=source),
                       patch.object(watcher, "probe") as health):
                     result = watcher.start_candidates(watcher.empty(), watcher.chat.utcnow())
                 self.assertEqual(result, {})
                 health.assert_not_called()
+
+    def test_start_fallback_is_per_family_and_never_overrides_a_negative(self):
+        first, second = watcher.BUNNY_AUTHORITIES
+        backup = watcher.BUNNY_BACKUP
+        for missing, negative, expected in (([("A",first)],False,5),
+                ([("A",second),("AAAA",first)],False,6),
+                ([("AAAA",first)],True,4),([("A",first),("A",second)],False,4)):
+            def read(_, kind, regions, ns, **kw):
+                if (kind,ns) in missing:
+                    return set() if negative else None
+                return {"84.17.38.227" if kind=="A" else "2400:52e0:1500::1092:1"}
+            with patch.object(watcher,"discover",side_effect=read) as queries, patch.object(
+                    watcher,"probe",return_value="pass") as health:
+                result = watcher.start_candidates(watcher.empty(),watcher.chat.utcnow())
+                self.assertEqual(queries.call_count,expected)
+                self.assertEqual(sum(c.args[3]==backup for c in queries.call_args_list),expected-4)
+                self.assertEqual(bool(result),expected>4)
+                if expected==4:
+                    health.assert_not_called()
+        self.assertEqual(watcher.source_answer({"status":"finished","statusCode":3,
+                         "rawOutput":";; flags: qr aa;"},"AAAA"),set())
 
     def test_start_prefers_a_shared_address_over_rotating_candidates(self):
         shared = "2400:52e0:1500::1030:1"

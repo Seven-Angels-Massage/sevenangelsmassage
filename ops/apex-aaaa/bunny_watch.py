@@ -32,6 +32,7 @@ DESTINATION = "https://www." + APEX + "/"
 PUBLISHED_SEED = {"169.150.207.217", "2400:52e0:1500::1094:1"}
 REGIONS = ("Manila", "Singapore", "Europe", "North America")
 # Kiki and Coco, queried using the delegated b-cdn.net names.
+BUNNY_BACKUP = "ns1.bunnydns.com"
 BUNNY_AUTHORITIES = ("ns3.bunnydns.com", "ns2.bunnydns.com")
 GLOBALPING = "https://api.globalping.io/v1/measurements"
 ARTIFACT = "bunny-apex-watch-state-v1"
@@ -112,6 +113,13 @@ def measure(http, kind, target, options, regions, *, poll_interval=ROUTINE_POLL_
             if 200 <= status < 300:
                 result = chat.decode_json(body)
                 if isinstance(result, dict) and result.get("status") == "finished":
+                    if kind == "dns" and regions == ("Manila",):
+                        rows = result.get("results")
+                        if not isinstance(rows, list) or len(rows) != 1 or not isinstance(rows[0], dict):
+                            return []
+                        probe = rows[0].get("probe")
+                        if not isinstance(probe, dict) or probe.get("country") != "PH" or probe.get("city") != "Manila":
+                            return []
                     return [row["result"] for row in result.get("results", [])
                             if isinstance(row, dict) and isinstance(row.get("result"), dict)]
                 if isinstance(result, dict) and result.get("status") == "in-progress":
@@ -158,6 +166,8 @@ def authoritative_reply(result):
 
 
 def source_answer(result, rrtype):
+    if result.get("status") == "finished" and result.get("statusCode") == 3 and authoritative_reply(result):
+        return set()  # An authoritative NXDOMAIN never invites a replacement.
     if result.get("status") != "finished" or result.get("statusCode") != 0 or not authoritative_reply(result):
         return None
     rows = result.get("answers")
@@ -361,12 +371,18 @@ def start_candidates(state, now, *, reserve_probe=None):
     with ThreadPoolExecutor(max_workers=PROBES_PER_RUN) as pool:
         requests = {rrtype: [pool.submit(query, rrtype, resolver) for resolver in BUNNY_AUTHORITIES]
                     for rrtype in FAMILIES}
+        # Only an absent reply beside a positive reply can use NS1.
+        # Never replace a negative, a disagreement or an endpoint failure.
+        for rrtype, queries in requests.items():
+            primary = [job.result() for job in queries]
+            if primary.count(None) == 1 and any(primary):
+                queries.append(pool.submit(query, rrtype, BUNNY_BACKUP))
         candidates = {}
         for rrtype, queries in requests.items():
             replies = [job.result() for job in queries]
             values, rotating, reason = start_dns_candidates(replies)
             report = {source: sorted(reply) if reply is not None else None
-                      for source, reply in zip(BUNNY_AUTHORITIES, replies)}
+                      for source, reply in zip((*BUNNY_AUTHORITIES, BUNNY_BACKUP), replies)}
             print(f"Bunny {rrtype} Manila DNS · {json.dumps(report, sort_keys=True)}", flush=True)
             if reason:
                 print(f"Bunny {rrtype} START held · {reason}", flush=True)
@@ -418,9 +434,16 @@ def observe(state, now, *, published=None, sleep=None, reserve_probe=None):
         return discover(chat.Http(timeout=16), rrtype, regions, resolver, evidence=evidence)
 
     def sample(rrtype):
-        authorities = cycle(BUNNY_AUTHORITIES)
+        pair = list(BUNNY_AUTHORITIES)
+        slots = cycle((0, 1))
         def read(_):
-            records = lookup(rrtype, ("Manila",), next(authorities), evidence=True)
+            slot = next(slots)
+            records = lookup(rrtype, ("Manila",), pair[slot], evidence=True)
+            if records is None and BUNNY_BACKUP not in pair:
+                # Keep the alternate in the failed slot for this round only.
+                # Never allow the same authority to fill both slots.
+                pair[slot] = BUNNY_BACKUP
+                records = lookup(rrtype, ("Manila",), BUNNY_BACKUP, evidence=True)
             return sorted(records) if records is not None else None
         first = read(None)
         return first, confirm_manila(first, state["confirmed"].get(rrtype), read, sleep)

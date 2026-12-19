@@ -26,7 +26,8 @@ DELEGATION = ("ns1.bunnydns.com.", "ns2.bunnydns.com.", "ns3.bunnydns.com.")
 DASHBOARD_ALIAS = {"ns3.bunnydns.com.": "kiki.bunny.net.", "ns2.bunnydns.com.": "coco.bunny.net."}
 PRIMARY = ("ns3.bunnydns.com.", "ns2.bunnydns.com.")
 # Verify the entire b-cdn.net delegation, but query only Kiki and Coco.
-# Never substitute a third authority when either selected source fails.
+# Only one absent primary per family and hint may be replaced by NS1.
+BACKUP = "ns1.bunnydns.com."
 AUTHORITIES = ORDER = PRIMARY
 # Representative registered/routed Philippine ISP hints, not proof of
 # Manila location or client reachability. DITO /24 is within its announced
@@ -93,13 +94,19 @@ def observe_pair(rrtype, hint, address, *, query=dns.query.udp):
     start = monotonic()
     try:
         q = request(rrtype, hint)
-        result = validate_reply(q, query(q, ip(address, 4), timeout=0.8), rrtype, hint)
+        reply = query(q, ip(address, 4), timeout=0.8)
+        if (q.is_response(reply) and reply.flags & dns.flags.AA and not reply.flags & dns.flags.TC
+                and (reply.rcode() == dns.rcode.NXDOMAIN or
+                     (reply.rcode() == dns.rcode.NOERROR and not reply.answer))):
+            # A valid negative is a hold. Never search for a positive elsewhere.
+            return {"reply": None, "negative": True, "ms": round((monotonic()-start)*1000,3)}
+        result = validate_reply(q, reply, rrtype, hint)
     except (dns.exception.DNSException, OSError, ValueError, TypeError):
         result = None
     return {"reply": result, "ms": round((monotonic()-start)*1000, 3)}
 
 
-def authority_addresses(resolver=None):
+def authority_addresses(resolver=None, *, backup=False):
     """Verify exact delegation on each independent shadow experiment. Do not
     count different NS hostnames on the same address as independent."""
     r = resolver or dns.resolver.Resolver()
@@ -111,16 +118,17 @@ def authority_addresses(resolver=None):
         if not values:
             raise ValueError("missing authority address")
         return tuple(values)
+    selected = (*PRIMARY,BACKUP) if backup else PRIMARY
     with ThreadPoolExecutor(max_workers=5) as pool:
-        names = (*AUTHORITIES, *DASHBOARD_ALIAS.values())
+        names = (*selected, *DASHBOARD_ALIAS.values())
         resolved = dict(zip(names, pool.map(lookup, names)))
-    if any(set(resolved[a]) & set(resolved[b]) for i,a in enumerate(AUTHORITIES) for b in AUTHORITIES[i+1:]):
+    if any(set(resolved[a]) & set(resolved[b]) for i,a in enumerate(selected) for b in selected[i+1:]):
         raise ValueError("shared authority address")
     if any(resolved[ns] != resolved[alias] for ns,alias in DASHBOARD_ALIAS.items()):
         raise ValueError("dashboard alias no longer matches delegated CDN authority")
-    # Only the two independent, alias-verified endpoints are sampled.
+    # Check NS1 independently only when a primary answer is missing.
     # Retain canonical delegated keys for comparison with current Manila code.
-    return {ns: resolved[DASHBOARD_ALIAS.get(ns,ns)][0] for ns in ORDER}
+    return {ns: resolved[DASHBOARD_ALIAS.get(ns,ns)][0] for ns in selected}
 
 
 def compare(ecs_by_authority, manila_by_authority):
@@ -148,8 +156,25 @@ def survey(manila, *, profile="baseline", resolver=None, query=dns.query.udp):
         jobs = {(rr, hint, ns): pool.submit(observe_pair, rr, hint, address, query=query)
                 for rr in FAMILIES for hint in hints for ns, address in addresses.items()}
         raw = {k: j.result() for k, j in jobs.items()}
-    return {rr: {hint: {"observations": {ns: {"source_name": DASHBOARD_ALIAS.get(ns,ns),
-                                                **raw[rr, hint, ns]} for ns in ORDER},
-                       "comparison": compare({ns:raw[rr,hint,ns]["reply"] for ns in AUTHORITIES},
-                                             manila.get(rr, {}))}
-                 for hint in hints} for rr in FAMILIES}
+        fallback = {}
+        for rr in FAMILIES:
+            for hint in hints:
+                rows = {ns:raw[rr,hint,ns] for ns in PRIMARY}
+                missing = [ns for ns,row in rows.items() if row["reply"] is None]
+                if len(missing)==1 and not rows[missing[0]].get("negative"):
+                    fallback[rr,hint] = missing[0]
+        if fallback:
+            verified = authority_addresses(resolver,backup=True)
+            if any(verified[ns]!=addresses[ns] for ns in PRIMARY):
+                raise ValueError("Bunny endpoints changed during fallback")
+            jobs = {(rr,hint):pool.submit(observe_pair,rr,hint,verified[BACKUP],query=query)
+                    for rr,hint in fallback}
+            for key,job in jobs.items():
+                raw[(*key,BACKUP)] = {**job.result(),"fallback_for":fallback[key]}
+
+    def result(rr,hint):
+        names = (*PRIMARY,BACKUP) if (rr,hint) in fallback else PRIMARY
+        rows = {ns:{"source_name":DASHBOARD_ALIAS.get(ns,ns),**raw[rr,hint,ns]} for ns in names}
+        observations = {ns:row["reply"] for ns,row in rows.items()}
+        return {"observations":rows,"comparison":compare(observations,manila.get(rr,{}))}
+    return {rr:{hint:result(rr,hint) for hint in hints} for rr in FAMILIES}

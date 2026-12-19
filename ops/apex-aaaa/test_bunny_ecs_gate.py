@@ -133,3 +133,46 @@ class GateTests(TestCase):
         with patch("apex_switch.candidates",return_value=self.ips),patch.object(edge,"fetch_feed",return_value=set()):
             with self.assertRaises(ValueError):
                 warm_probe.dispatch("bunny-start",{"checkpoint":{}},lambda n:True)
+
+    def test_only_one_missing_hint_can_use_ns1_with_independent_positive_proof(self):
+        from unittest.mock import Mock
+        import dns.flags
+        import dns.message
+        import dns.rrset
+        import dns.rdatatype
+        import dns.rcode
+        import dns.edns
+
+        resolver = Mock()
+        servers = dict(zip(ecs.DELEGATION,("157.53.226.1","109.104.147.1","91.200.176.1")))
+        servers.update({alias:servers[ns] for ns,alias in ecs.DASHBOARD_ALIAS.items()})
+        resolver.resolve.side_effect = lambda name,kind,**kw: (
+            [Mock(target=ns) for ns in ecs.DELEGATION] if kind=="NS" else [Mock(address=servers[name])])
+        calls = []
+        def query(q,address,timeout):
+            kind = dns.rdatatype.to_text(q.question[0].rdtype)
+            option = q.options[0]
+            hint = f"{option.address}/{option.srclen}"
+            calls.append((kind,hint,address))
+            answer = dns.message.make_response(q)
+            answer.flags |= dns.flags.AA
+            if kind=="AAAA" and hint==ecs.NARROW_HINTS[0] and address==servers[ecs.PRIMARY[0]]:
+                if negative:
+                    answer.set_rcode(dns.rcode.NXDOMAIN)
+                    return answer
+                raise TimeoutError()
+            answer.use_edns(edns=0,payload=1232,options=[dns.edns.ECSOption(option.address,option.srclen,0)])
+            answer.answer.append(dns.rrset.from_text(ecs.SOURCE,30,"IN",kind,self.ips[kind][0]))
+            return answer
+        for negative in (True,False):
+            calls.clear()
+            self.matrix = ecs.survey({},profile="narrow",resolver=resolver,query=query)
+            self.assertEqual(len(calls),36 if negative else 37)
+            self.assertEqual([c for c in calls if c[-1]==servers[ecs.BACKUP]],
+                             [] if negative else [("AAAA",ecs.NARROW_HINTS[0],servers[ecs.BACKUP])])
+            self.assertEqual(self.execute()["status"],"hold" if negative else "qualified-sample")
+        self.matrix["AAAA"][ecs.NARROW_HINTS[0]]["observations"][ecs.BACKUP]["fallback_for"]=ecs.PRIMARY[1]
+        self.assertEqual(self.execute()["status"],"hold")
+        servers[ecs.BACKUP]=servers[ecs.PRIMARY[0]]
+        with self.assertRaisesRegex(ValueError,"shared authority"):
+            ecs.survey({},profile="narrow",resolver=resolver,query=query)

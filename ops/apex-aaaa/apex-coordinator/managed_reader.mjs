@@ -1,5 +1,5 @@
 import {address,check,domain,family,fitCandidateCache,labels,same,types,view} from './native_inventory.mjs';
-import {regionalReader,bunnyAuthorities} from './regional_reader.mjs';
+import {regionalReader,bunnyAuthorities,bunnyBackup} from './regional_reader.mjs';
 
 const owned=(rows,id,k)=>Object.values(rows).filter(r=>r.type===k&&r.comment===labels[id][k]).map(r=>r.content).sort();
 const byType=(ips,k)=>ips.filter(ip=>family(ip)===k).sort();
@@ -115,16 +115,26 @@ export function managedReader({context,sourceReady,confirmChange,observations,se
         const one=async(k,ns)=>{
           await reserve(1);
           const list=await regional.manila(k,ns,signal);
+          if(list===null)return null;
           check(list?.length&&same(list,unique(list)));
           for(const ip of list)seen.add(address(ip,k));
           return list;
         };
         const readings=await Promise.all(types.map(async k=>{
-          const [kiki,coco]=bunnyAuthorities;
-          const first=await one(k,kiki);
+          const pair=[...bunnyAuthorities];
+          const sample=async i=>{
+            let result=await one(k,pair[i]);
+            if(result===null&&!pair.includes(bunnyBackup)){
+              pair[i]=bunnyBackup;
+              result=await one(k,bunnyBackup);
+            }
+            check(result!==null);
+            return result;
+          };
+          const first=await sample(0);
           if(!same(first,owned(rows,'25',k))||!same(first,b.confirmed[k])){
-            for(const ns of [coco,kiki,coco]){
-              await delay(5000);check(!signal.aborted&&same(first,await one(k,ns)));
+            for(const slot of [1,0,1]){
+              await delay(5000);check(!signal.aborted&&same(first,await sample(slot)));
             }
           }
           return [k,first];

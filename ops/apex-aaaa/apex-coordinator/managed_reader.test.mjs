@@ -34,7 +34,7 @@ function fixture({active='25',next=bunny,fault='',health='pass',due=false,more=f
     resolve:async()=>{resolves++;return fault==='last'&&resolves===4?cloud:next;},
     regional:{
       edges:async k=>new Set(fault==="unlisted"?[]:current[k]),
-      manila:async(k,n)=>fault==='missing'&&n.startsWith('ns2')?null:next[k],
+      manila:async(k,n)=>(fault==='missing'&&!n.startsWith('ns3')||fault==='fallback'&&n.startsWith('ns2'))?null:next[k],
       health:async ip=>ip.endsWith('53')?health:'pass',survey:async k=>next[k]
     }});
   const run=(scope='routine')=>reader.plan(scope,{initial,sample,control,cp},async n=>{
@@ -135,6 +135,9 @@ test('Bunny change requires stable Manila and independent checks, no same-step r
   assert.deepEqual(plan.mirror,next.A);assert.deepEqual(plan.retire,[]);
   assert.deepEqual(plan.checkpoint.payload.bunny.reported_publication,bunny);
   assert.equal(f.stats().spent,5);
+  const rescued=fixture({fault:'fallback',next});
+  assert.deepEqual((await rescued.run()).mirror,next.A);
+  assert.equal(rescued.stats().spent,6);
   await assert.rejects(fixture({fault:'missing',next}).run());
   await assert.rejects(fixture({next:{...bunny,A:[protectedA]}}).run());
 });
@@ -218,7 +221,6 @@ test('regional result requires Manila identity, region diversity and one POST pe
     return Response.json({type,id,target,results,status:'finished'});
   }});
   assert.deepEqual(await r.manila('A','ns3.bunnydns.com',signal),bunny.A);
-  assert.equal(await r.manila('A','ns1.bunnydns.com',signal),null);
   assert.equal(await r.health(bunny.A[0],signal),'pass');assert.equal(requests.size,3);
   fault='city';assert.equal(await r.manila('A','ns3.bunnydns.com',signal),null);
   fault='dup';await assert.rejects(r.health(bunny.A[0],signal));

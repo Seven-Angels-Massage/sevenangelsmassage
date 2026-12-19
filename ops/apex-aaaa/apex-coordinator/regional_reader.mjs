@@ -2,7 +2,8 @@ import {address,check,domain,family,types} from './native_inventory.mjs';
 const source='sam-apex-redirect.b-cdn.net', base='https://api.globalping.io/v1/measurements';
 // Kiki and Coco via the corresponding delegated CDN names.
 export const bunnyAuthorities=Object.freeze(['ns3.bunnydns.com','ns2.bunnydns.com']);
-const servers=bunnyAuthorities;
+export const bunnyBackup='ns1.bunnydns.com';
+const servers=[...bunnyAuthorities,bunnyBackup];
 const secure='https://www.'+domain+'/';
 function validTLS(tls,now){
   const parse=s=>typeof s==='string'&&/(Z|[+-]\d\d:\d\d)$/.test(s)?Date.parse(s):NaN;
@@ -26,6 +27,7 @@ export function redirectStatus(row,ip,https,now){
 }
 function dnsAnswer(row,k){
   const flags=/^;; flags: ([^;\r\n]+);/m.exec(row.rawOutput)?.[1]?.split(/\s+/);
+  if(row.status==='finished'&&row.statusCode===3&&flags?.includes('aa')&&!flags.includes('tc'))return [];
   check(row.status==='finished'&&row.statusCode===0&&flags?.includes('aa')&&!flags.includes('tc')&&
     Array.isArray(row.answers)&&row.answers.length<=16);
   // A complete empty answer vetoes a START even when two other servers agree.

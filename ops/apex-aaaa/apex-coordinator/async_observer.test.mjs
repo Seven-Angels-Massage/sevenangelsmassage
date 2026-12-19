@@ -31,9 +31,14 @@ async function fixture(scope='25',fault='',used=220){
     edges(k){return new Set(fault==='unlisted'?[]:[...desired[k],'84.17.46.52','84.17.46.53']);},
     manila(k,n){
       calls++;
-      assert.ok(['ns3.bunnydns.com','ns2.bunnydns.com'].includes(n));
-      if(fault==='no-quorum'&&n.startsWith('ns2'))return null;
-      if(fault==='no-kiki'&&n.startsWith('ns3'))return null;
+      if(n.startsWith('ns1')){
+        assert.ok(['one','both','backup-fails'].includes(fault));
+        if(fault==='backup-fails')return null;
+      }
+      if(fault==='negative'&&n.startsWith('ns3'))return [];
+      if(fault==='no-quorum')return null;
+      if(['both','backup-fails'].includes(fault)&&n.startsWith('ns2'))return null;
+      if(fault==='one'&&k==='AAAA'&&n.startsWith('ns3'))return null;
       if(fault==='rotating'&&k==='A')return [n.startsWith('ns3')?'84.17.46.51':'84.17.46.52'];
       return desired[k];
     },
@@ -85,6 +90,13 @@ test('Bunny START spends 4 + 8, survives receiver replacement without replay',as
   await assert.rejects(f.late());
   assert.deepEqual(f.stats(),{calls:6,charges:6,source:0,used:232});
 });
+test('NS1 is charged only for the affected family after a missing reply',async()=>{
+  for(const [fault,debits] of [['one',5],['both',6]]){
+    const f=await fixture('25',fault);
+    assert.deepEqual((await f.execute()).desired,desired);
+    assert.equal(f.stats().used,220+debits+8);
+  }
+});
 test('Manila rotation requires healthy endpoints from distinct authorities',async()=>{
   const f=await fixture('25','rotating');
   assert.deepEqual((await f.execute()).desired.A,['84.17.46.51','84.17.46.52']);
@@ -100,7 +112,7 @@ test('unchanged routine consumes supplied snapshots only',async()=>{
   assert.deepEqual((await f.execute()).mirror,[]);
   assert.equal(f.stats().calls,0);
 });
-for(const fault of ['signature','bad-ack','expired','transfer','no-quorum','no-kiki','bad-redirect','incident','tls','source','limit','unlisted']){
+for(const fault of ['signature','bad-ack','expired','transfer','no-quorum','negative','backup-fails','bad-redirect','incident','tls','source','limit','unlisted']){
   test('hold observation on '+fault,async()=>{
     const f=await fixture(['tls','source'].includes(fault)?'4':'25',fault,fault==='limit'?250:220);
     await assert.rejects(f.execute());

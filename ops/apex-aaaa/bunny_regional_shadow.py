@@ -6,7 +6,7 @@ A valid direct ECS hint is not proof of actual regional connectivity.
 """
 import ipaddress
 
-from bunny_ecs_shadow import AUTHORITIES, NARROW_HINTS, FAMILIES
+from bunny_ecs_shadow import AUTHORITIES, BACKUP, NARROW_HINTS, FAMILIES
 from bunny_edge_shadow import pinned_result, literal
 
 # Keep both Converge IPv6 hints; Globe has distinct broadband/mobile ASNs.
@@ -14,6 +14,17 @@ NETWORKS = (frozenset({9299}), frozenset({4775,132199}), frozenset({17639}),
             frozenset({139831}), frozenset({9299}), frozenset({4775,132199}),
             frozenset({17639}), frozenset({17639}), frozenset({139831}))
 HINT_ASNS = dict(zip(NARROW_HINTS, NETWORKS))
+
+
+def validate_sources(replies):
+    if set(replies) == set(AUTHORITIES):
+        return
+    if set(replies) != {*AUTHORITIES,BACKUP}:
+        raise ValueError("unexpected authority set")
+    missing = [ns for ns in AUTHORITIES if replies[ns]["reply"] is None]
+    if (len(missing)!=1 or replies[missing[0]].get("negative")
+            or replies[BACKUP].get("fallback_for")!=missing[0]):
+        raise ValueError("unexpected fallback")
 
 
 def qualified_asns(address, measurements):
@@ -68,8 +79,7 @@ def plan_measurements(rrtype, observations, edge_feed, available_asns, *,
     offered, covered = {}, set()
     for hint in NARROW_HINTS:
         replies = observations[hint]["observations"]
-        if set(replies) != set(AUTHORITIES):
-            raise ValueError("unexpected authority set")
+        validate_sources(replies)
         for ns, row in replies.items():
             reply = row["reply"]
             if reply is None:
@@ -129,8 +139,7 @@ def shortlist(rrtype, observations, edge_feed, regional_asns):
     coverage = {}
     for hint in NARROW_HINTS:
         replies = observations[hint]["observations"]
-        if set(replies) != set(AUTHORITIES):
-            raise ValueError("unexpected authority set")
+        validate_sources(replies)
         for ns, row in replies.items():
             reply = row["reply"]
             if not reply:

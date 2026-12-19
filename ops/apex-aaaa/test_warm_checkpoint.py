@@ -28,7 +28,8 @@ class ProbeTests(TestCase):
         self.assertEqual(set(result),{"A","AAAA"})
         self.assertEqual(counts.count(1),lookup.call_count)
         self.assertEqual(counts.count(4),health.call_count)
-        self.assertEqual(sum(counts),14)
+        self.assertEqual(counts.count(1),4)
+        self.assertEqual(sum(counts),12)
 
     def test_exhausted_or_unconfirmed_budget_prevents_network(self):
         with patch.object(bunny,"discover") as query,patch.object(bunny,"probe") as probe:

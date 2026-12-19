@@ -1,4 +1,4 @@
-import {bunnyAuthorities} from './regional_reader.mjs';
+import {bunnyAuthorities,bunnyBackup} from './regional_reader.mjs';
 // Private Worker capability. Only locally provisioned readers can supply
 // observations. No fetch handler, provider tokens, mutable plan or URL input.
 import {address,check,digest,exact,family,fitCandidateCache,inventory,labels,rrsets,same,types,domain,timestamp} from './native_inventory.mjs';
@@ -54,12 +54,16 @@ async function bunnyStart(read,payload,spend,signal){
     return group;
   }));
   async function select(k){
-    const replies=(await Promise.all(bunnyAuthorities.map(async ns=>{
+    const query=async ns=>{
       await spend(1);
       const reply=await read.manila(k,ns,signal);
       return reply===null?null:addresses(reply,k);
-    }))).filter(Boolean);
-    check(replies.length>=2);
+    };
+    // Empty authoritative answers throw before fallback. Only replace
+    // a missing reply, at most once per family, before testing endpoints.
+    const replies=(await Promise.all(bunnyAuthorities.map(query))).filter(Boolean);
+    if(replies.length===1)replies.push(await query(bunnyBackup));
+    check(replies.length===2&&replies.every(Boolean));
     const all=[...new Set(replies.flat())].sort();
     const common=all.filter(ip=>replies.filter(r=>r.includes(ip)).length>=2);
     return {k,replies,ips:common.length?common:all,rotating:!common.length};
