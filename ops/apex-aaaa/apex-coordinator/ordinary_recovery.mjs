@@ -1,4 +1,5 @@
-// Wrap the private issuer inside the Vault. Only the three functions below
+import {recordTerminal,terminal} from './terminal_receipt.mjs';
+// Wrap the private issuer inside the Vault. Only the functions below
 // are bound to the broker. No general replacement or signing RPC.
 import {blobSha,check,digest,encode,exact,recovery,same} from './native_inventory.mjs';
 import {path} from './recovery_binding.mjs';
@@ -8,12 +9,18 @@ export async function validatePrior(prior){
     await blobSha(bytes.encode(encode(recovery(prior[0]))))===prior[1]);
   return digest(prior[0]);
 }
-export function ordinaryVault({role,issuer,consume}){
+export function ordinaryVault({role,issuer,consume,storage}){
+  check(typeof storage?.transactionSync==='function'&&typeof storage.kv?.put==='function'&&typeof storage.kv.get==='function');
   check(['enrollment','rollback'].includes(role)&&typeof consume==='function'&&
     ['identify','read','replace'].every(k=>typeof issuer?.[k]==='function'));
   return Object.freeze({
     identify:()=>issuer.identify(),
     read:grant=>issuer.read(grant),
+    async terminal(input){
+      const q=structuredClone(input);
+      check(q.claim.stage==='recovery');
+      return terminal(storage,role,await issuer.identify(),q);
+    },
     async replaceClaim(input){
       const msg=structuredClone(input);
       check(exact(msg,['grant','role','claim','prior','target']));
@@ -28,7 +35,7 @@ export function ordinaryVault({role,issuer,consume}){
       check(await consume(seal,structuredClone(claim))===true);
       const r=await issuer.replace(grant,{sha:prior[1],content:btoa(data)});
       check(r.content?.path===path&&r.content.sha===expected);
-      return {seal,receipt:await digest({seal,path,sha:expected})};
+      return recordTerminal(storage,msg,{seal,receipt:await digest({seal,path,sha:expected})});
     }
   });
 }

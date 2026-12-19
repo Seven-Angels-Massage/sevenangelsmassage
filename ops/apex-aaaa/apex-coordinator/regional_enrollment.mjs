@@ -24,6 +24,13 @@ function reviewHost(env,role){
   const isolated=Object.hasOwn(env,'APEX_PROVIDER_SERVICE');
   const keys=isolated?[...brokerKeys.filter(k=>!['APEX_PRIVATE_CLOUDFLARE','APEX_PRIVATE_DESEC'].includes(k)),
     'APEX_PROVIDER_SERVICE']:brokerKeys;
+  if(Object.hasOwn(env,'APEX_ORDINARY_ADMISSION')){
+    check(isolated&&labelled&&env.APEX_ORDINARY_ADMISSION==='enabled'&&
+      typeof env.APEX_RECOVERY_SERVICE?.replaceClaim==='function'&&
+      typeof env.APEX_RECOVERY_SERVICE?.terminal==='function'&&
+      typeof env.APEX_PROVIDER_SERVICE?.terminal==='function');
+    keys.push('APEX_ORDINARY_ADMISSION');
+  }
   check((!isolated||labelled)&&exact(env,labelled?[...keys,'APEX_RECOVERY_ROLE']:keys)&&
     (labelled?role!==undefined&&env.APEX_RECOVERY_ROLE===role:role===undefined&&env.APEX_RECOVERY_ROLE===undefined));
 }

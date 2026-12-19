@@ -56,6 +56,8 @@ class NativeBroker(TestCase):
             raw=bridge.encode(dict(run=str(i+1),nonce=secrets.token_hex(16),stamp=int(time.time()),
                                    kind='switch',event=event,revision=v['revision']))
             v['wakes'].append(dict(raw=raw.decode(),signature=bridge.mac(key,b'wake',raw)))
+        raw=bridge.encode({**json.loads(v['wakes'][0]['raw']), 'run':'101', 'nonce':secrets.token_hex(16)})
+        v['resume']=dict(raw=raw.decode(),signature=bridge.mac(key,b'wake',raw))
         v['schedules']=[]
         for i,kind in enumerate(('bunny','routine','routine'),start=7):
             raw=bridge.encode(dict(run=str(i),nonce=secrets.token_hex(16),stamp=int(time.time())+(i-7)*60,
@@ -64,9 +66,9 @@ class NativeBroker(TestCase):
         p=subprocess.run(['node',script],input=json.dumps(v),capture_output=True,text=True,timeout=40)
         self.assertEqual(p.returncode,0,p.stderr)
         self.assertIn('native verified',p.stdout)
-        self.assertEqual(p.stdout.count('ordinary-store '),46)
+        self.assertEqual(p.stdout.count('ordinary-store '),56)
         self.assertEqual(p.stdout.count(' dual-stack'),4)
-        self.assertEqual(p.stdout.count('managed-store '),28)
+        self.assertEqual(p.stdout.count('managed-store '),36)
         self.assertEqual(p.stdout.count(' restored 8'),4)
         replies=json.loads(next(line[9:] for line in p.stdout.splitlines() if line.startswith('receipts ')))
         scheduled=json.loads(next(line[10:] for line in p.stdout.splitlines() if line.startswith('scheduled ')))

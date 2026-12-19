@@ -88,5 +88,17 @@ export function managedPermits(storage,role,pins,clock=Date.now,allowOrdinary=fa
     const p=kv.get(key(claim.stage));
     return p?.spent===true&&p.seal===seal&&p.role===role&&same(p.grants,grants)&&same(p.claim,claim);
   }
-  return Object.freeze({arm,consume,spent});
+  // A spent permit proves admission only. The fixed store must independently
+  // attest a terminal upstream success for this exact sealed request.
+  async function recover(claim,service){
+    current(claim);
+    const seal=kv.get(key(claim.stage))?.seal;
+    check(typeof seal==='string'&&/^[a-f0-9]{64}$/.test(seal)&&spent(seal,claim));
+    const result=await service.terminal(structuredClone({seal,role,grant:grants[claim.stage],claim}));
+    current(claim);
+    check(spent(seal,claim)&&exact(result,['seal','receipt'])&&result.seal===seal&&
+      typeof result.receipt==='string'&&/^[a-f0-9]{64}$/.test(result.receipt));
+    return result.receipt;
+  }
+  return Object.freeze({arm,consume,spent,recover});
 }

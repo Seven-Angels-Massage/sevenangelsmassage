@@ -110,7 +110,7 @@ function validate(result,request,at,now,mode){
 
 // No key is exported and no caller can select a service, scope or candidate.
 // A Google identity and the signed receipt have separate trust roots.
-export async function privateWitness({config,identityKey,key,clock=Date.now,send=fetch}){
+export async function privateWitness({config,identityKey,key,clock=Date.now,send=fetch,diagnostics}){
   const pins=structuredClone(config);
   const profile=await witnessProfile(pins);
   const verify=await crypto.subtle.importKey('jwk',pins.jwk,{name:'ECDSA',namedCurve:'P-256'},false,['verify']);
@@ -175,6 +175,18 @@ export async function privateWitness({config,identityKey,key,clock=Date.now,send
           typeof receipt.instance==='string'&&/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(receipt.instance));
         instance=receipt.instance;
         delete result.replica;
+      }
+      if(Object.hasOwn(result,'failures')){
+        const {started,finished,failures}=result,now=clock();
+        const valid=/^(A|AAAA)_(HTTP_TRANSPORT|HTTP_PEER|HTTP_UPGRADE|HTTPS_TRANSPORT|HTTPS_PEER|TLS|HTTPS_301|HTTPS_METRICS|HSTS)$/;
+        check(!source&&!publication&&exact(result,['request','at','started','finished','failures'])&&
+          result.request===request&&result.at===at&&[started,finished].every(Number.isSafeInteger)&&
+          at<=started&&started<=finished&&finished<=now&&finished-started<12000&&now-finished<5000&&now-at<30000&&
+          Array.isArray(failures)&&failures.length>0&&failures.length<=16&&
+          failures.every(x=>typeof x==='string'&&valid.test(x))&&same(failures,[...new Set(failures)].sort()));
+        const k='last-signed-endpoint-hold-v1';
+        if(diagnostics&&!(diagnostics.get(k)?.finished>finished))diagnostics.put(k,{finished,failures});
+        throw Error('endpoint held');
       }
       const confirmed=validate(result,request,at,clock(),mode);
       if(!directOnly)check(same(expected,confirmed));

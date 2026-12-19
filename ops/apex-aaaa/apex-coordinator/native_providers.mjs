@@ -201,6 +201,8 @@ export async function nativeBroker(storage,{admission,credentials,grants,provide
   const providers={};
   for(const stage of sinks){
     providers[stage]={stage,scope:'apex-a-aaaa-only',grantId:pins[stage],
+      terminalReceipt:permits?c=>permits.recover(c,stage==='recovery'?
+        recoveryService:providerEnv.APEX_PROVIDER_SERVICE):undefined,
       async readDigest(c){
         if(stage==='desec'){
           const sets=await mirror(),hash=await digest(pair(sets));
@@ -264,6 +266,25 @@ export async function nativeBroker(storage,{admission,credentials,grants,provide
       }};
   }
   const broker=createPrivateBroker(storage,{admission,providers,authorize,verifyPlan,clock});
+  // Resume only an already claimed stage after restart. A GET or spent
+  // permit alone cannot settle a lost response. No idle reads or re-dispatch.
+  if(permits){
+    const a=read()?.active;
+    const pending=sinks.filter(k=>a?.stages[k]==='in-flight');
+    if(pending.length&&brokerCanRecover()){
+      try{
+        const fresh=await controls();
+        if(same(fresh.control,a.control)&&same(a,read()?.active)&&brokerCanRecover())
+          await Promise.all(pending.map(k=>broker.recoverAcknowledged(k)));
+      }catch{} // leave the durable claim held
+    }
+    function brokerCanRecover(){
+      const ledger=storage.kv.get('operator-ledger-v1');
+      return a.actor===read()?.owner&&ledger?.handoff===null&&ledger.enrolled?.owner===a.actor&&
+        same(read()?.observed,a.control)&&sinks.every(k=>ledger.enrolled.grants?.[k]===pins[k]&&
+        storage.kv.get('retired-grant-v1:'+pins[k])===undefined);
+    }
+  }
   if(wakeKey!==undefined){
     check(!keys.includes(wakeKey));
     async function build(state,issues,issue,mode){

@@ -1,3 +1,4 @@
+import {recordTerminal,terminal} from './terminal_receipt.mjs';
 // Original hosts expose only reads. An isolated rehearsal may inject its own
 // one-use ledger and synthetic transport. There is no default write transport.
 import {privateDispatch} from './provider_dispatch.mjs';
@@ -17,6 +18,7 @@ export function protectedStore(ctx,env,options){
 // Explicitly separate installation. The read-only host cannot acquire a
 // write method by changing a flag, and a missing binding is a hard stop.
 export function managedStore(ctx,env,{clock=Date.now,send=fetch}={}){
+  check(typeof ctx.storage?.transactionSync==='function'&&typeof ctx.storage.kv?.put==='function'&&typeof ctx.storage.kv.get==='function');
   check(['managed-only','managed-and-ordinary'].includes(env.ADMISSION)&&typeof env.MANAGED_PERMIT?.consume==='function');
   return buildStore(ctx,env,true,{clock,send});
 }
@@ -87,8 +89,17 @@ function buildStore(ctx,env,managed,{clock=Date.now,send=fetch,rehearsal}={}){
     const dispatch=privateDispatch({role,identify,allowOrdinary:mode==='managed-and-ordinary',
       consume:(seal,claim)=>env.MANAGED_PERMIT.consume(seal,claim),
       submit:async(stage,grant,op)=>(await call(stage==='cloudflare',grant,send,op)).res});
+    host.terminal=async input=>{
+      const q=structuredClone(input),info=await identify();
+      check(['cloudflare','desec'].includes(q.claim.stage));
+      return terminal(ctx.storage,role,info[q.claim.stage],q);
+    };
     host.dispatch=async input=>{
-      try{return await dispatch(input);}
+      try{
+        const msg=structuredClone(input),response=await dispatch(msg);
+        if(response.status!==200)return response;
+        return Response.json(await recordTerminal(ctx.storage,msg,await response.json()));
+      }
       catch{throw Error('Private dispatch held');}
     };
   }else if(rehearsal!==undefined){
@@ -129,6 +140,7 @@ export function managedProviderHosts(WorkerEntrypoint,DurableObject){
   class ProviderStore extends DurableObject{
     identify(){return managedStore(this.ctx,this.env).identify();}
     read(input){return managedStore(this.ctx,this.env).read(input);}
+    terminal(input){return managedStore(this.ctx,this.env).terminal(input);}
     dispatch(input){return managedStore(this.ctx,this.env).dispatch(input);}
   }
   class Service extends WorkerEntrypoint{
@@ -140,6 +152,7 @@ export function managedProviderHosts(WorkerEntrypoint,DurableObject){
     }
     identify(){return this.#store().identify();}
     read(input){return this.#store().read(input);}
+    terminal(input){return this.#store().terminal(input);}
     dispatch(input){return this.#store().dispatch(input);}
   }
   return {ProviderStore,Service};

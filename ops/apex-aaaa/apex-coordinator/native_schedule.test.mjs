@@ -199,10 +199,25 @@ test('an hour of 1-minute and 5-minute idle wakes never consults a live mirror',
   assert.equal(cf,62);
   now-=60000;
   await assert.rejects(tick('routine'));
+  // A shared reconciliation state outage must withhold both families and
+  // the pulse. Resume from the verified checkpoint, never backfill a pulse.
+  now=64*60000;
+  const mirror=map.get('native-mirror-v1');
   map.delete('native-mirror-v1');
   await assert.rejects(tick('routine'));
   assert.equal(cf,62);
-  assert.deepEqual({reads,proposals,heartbeats},{reads:0,proposals:0,heartbeats:60});
+  assert.equal(heartbeats,60);
+  now+=103000;
+  map.set('native-mirror-v1',mirror);
+  receive=create();
+  assert.equal(await tick('routine'),true);
+  for(const minutes of [3,1,1,3,1,3]){
+    now+=(minutes+1)*60000;
+    receive=create();
+    assert.equal(await tick('routine'),true);
+  }
+  assert.equal(cf,69);
+  assert.deepEqual({reads,proposals,heartbeats},{reads:0,proposals:0,heartbeats:67});
 });
 
 

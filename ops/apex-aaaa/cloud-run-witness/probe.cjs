@@ -214,9 +214,26 @@ function signedWitness({observer, signer, pin, deployment, authoritative, lookup
     const A = publication?rows.A:fixedAddresses("A",rows.A), AAAA = publication?rows.AAAA:fixedAddresses("AAAA",rows.AAAA);
     const results = publication||mode==="source"?[]:await Promise.all([...A,...AAAA].map(ip=>managedProbe("cloudflare",DOMAIN,ip,true,run)));
     const finished=now();
-    ensure(finished >= started && finished-started < 12000 && finished-at < 30000 &&
-      results.every(r=>r.passed && r.forced_http.passed));
-    const answer=JSON.stringify({request,at,started,finished,A,AAAA,results,replica,...(mode?{authority:rows.authority}:{})});
+    ensure(finished >= started && finished-started < 12000 && finished-at < 30000);
+    // Failure messages contain only bounded categories. Never return raw curl
+    // errors or a partial candidate set that could be mistaken for authority.
+    const failures = [...new Set(results.filter(r=>!r.passed).map(r=>{
+      const prefix = publicV4(r.ip) ? "A_" : "AAAA_";
+      const clear = r.forced_http;
+      if (clear.curl_exit !== 0) return prefix+"HTTP_TRANSPORT";
+      if (!clear.peer) return prefix+"HTTP_PEER";
+      if (!clear.passed) return prefix+"HTTP_UPGRADE";
+      if ([35,51,58,59,60,77,83,90,91].includes(r.curl_exit)) return prefix+"TLS";
+      if (r.curl_exit !== 0) return prefix+"HTTPS_TRANSPORT";
+      if (!r.peer) return prefix+"HTTPS_PEER";
+      if (!r.tls) return prefix+"TLS";
+      if (r.http !== 301 || r.location !== "https://www."+DOMAIN+"/") return prefix+"HTTPS_301";
+      return prefix+(parseHeaders("HTTP/2 301\r\nLocation: "+r.location+"\r\nStrict-Transport-Security: "+(r.hsts||""),true).valid ?
+        "HTTPS_METRICS" : "HSTS");
+    }))].sort();
+    const answer=JSON.stringify(failures.length ?
+      {request,at,started,finished,failures,replica} :
+      {request,at,started,finished,A,AAAA,results,replica,...(mode?{authority:rows.authority}:{})});
     ensure(Buffer.byteLength(answer) <= 32768);
     return {body:answer,signature:crypto.sign(null,Buffer.from("sam-apex-witness-result-v1\n"+answer),signer).toString("hex")};
   };

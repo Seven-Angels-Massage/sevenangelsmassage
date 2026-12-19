@@ -71,11 +71,31 @@ export function switchReceiver({key,admission,broker,read,controls,policy,build,
       };
       await call({op:'observe',control});
       if(scheduledWake){
+        const pending=read().active;
+        if(pending){
+          // A scheduled wake may finalize its own verified journal only.
+          // All other interruptions stay pending, including unstarted steps.
+          check(pending.actor==='actions'&&same(pending.control,control)&&
+            (pending.kind==='ordinary-normal'?r.kind==='routine':
+              pending.kind==='routine'&&pending.plan.journal.detail.scope===r.kind)&&
+            Object.keys(pending.plan.targets).every(k=>pending.stages[k]==='verified'));
+          await call({op:'complete',epoch:pending.epoch,source:pending.plan.source});
+        }
         check(await scheduled({kind:r.kind,issueSet,call,permitted})===true&&permitted());
         return await signResult({status:'routine-verified',receipt:null});
       }
       const s=read();
-      check(!s.active&&!same(s.applied[issue],control[issue])&&same(s.observed,control));
+      check(!same(s.applied[issue],control[issue])&&same(s.observed,control));
+      if(s.active){
+        // Only close a fully attested transaction on a fresh signed wake for
+        // the very same event. Never restart or send a remaining operation.
+        const a=s.active;
+        check(a.actor==='actions'&&a.kind==='switch'&&a.issue===issue&&a.mode===mode&&
+          same(a.control,control)&&a.plan.journal.detail.event_at===at&&
+          Object.keys(a.plan.targets).every(k=>a.stages[k]==='verified'));
+        await call({op:'complete',epoch:a.epoch,source:a.plan.source});
+        return await signResult({status:'api-verified',receipt:receipt(read(),a.epoch,a,r.event,clock())});
+      }
       const c=await build(s,issueSet,issue,mode);
       const {epoch}=await call(c),source=c.plan.source;
       const step=async stage=>check((await call({op:'dispatch',stage,epoch,source})).status==='verified');

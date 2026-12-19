@@ -21,7 +21,8 @@ export async function fixtureProviders(storage,role,tokens,grants,clock,transpor
       proof:hash(clear),wrapper:hash(raw),policy:hash('policy')};
   }
   const cf=await box(true),de=await box(false);
-  const ctx={id:{equals:id=>id===role},storage:{get:k=>k==='desec'?de:null}};
+  const ctx={id:{equals:id=>id===role},storage:{get:k=>k==='desec'?de:null,kv:new Map(),transactionSync:fn=>fn()}};
+  ctx.storage.kv.put=ctx.storage.kv.set;
   const env={ROLE:role,STORE:{idFromName:n=>n.split('/')[1]},ADMISSION:file?'managed-and-ordinary':'managed-only',NS:'fixture',
     CF_BOX:JSON.stringify(cf),CF_ID:cf.id,DE_ID:de.id,DE_POLICY:de.policy,WRAP:raw.toString('base64'),
     MANAGED_PERMIT:{consume:async(seal,c)=>{
@@ -41,8 +42,16 @@ export async function fixtureProviders(storage,role,tokens,grants,clock,transpor
     return r;
   };
   const service=managedStore(ctx,env,{clock,send});
-  const vault=file?ordinaryVault({role,issuer:{identify:async()=>grants.recovery,read:file,replace:file},
+  const vault=file?ordinaryVault({role,storage:ctx.storage,issuer:{identify:async()=>grants.recovery,read:file,replace:file},
     consume:env.MANAGED_PERMIT.consume}):null;
-  return {...(file?{APEX_ORDINARY_ADMISSION:'enabled',APEX_RECOVERY_SERVICE:vault}:{}),APEX_PRIVATE_ADMISSION:'enabled',APEX_RECOVERY_ROLE:role,APEX_RECOVERY_KEY_PIN:pins[role],
-    APEX_PROVIDER_SERVICE:service};
+  const interrupt=(store,method)=>['rpc-drop','proof-mismatch'].includes(fault)?{...store,
+    async [method](msg){
+      await store[method](msg);
+      throw Error('lost after upstream receipt');
+    },async terminal(query){
+      const ack=await store.terminal(query);
+      return fault==='proof-mismatch'?{...ack,seal:'0'.repeat(64)}:ack;
+    }}:store;
+  return {...(file?{APEX_ORDINARY_ADMISSION:'enabled',APEX_RECOVERY_SERVICE:interrupt(vault,'replaceClaim')}:{}),APEX_PRIVATE_ADMISSION:'enabled',APEX_RECOVERY_ROLE:role,APEX_RECOVERY_KEY_PIN:pins[role],
+    APEX_PROVIDER_SERVICE:interrupt(service,'dispatch')};
 }

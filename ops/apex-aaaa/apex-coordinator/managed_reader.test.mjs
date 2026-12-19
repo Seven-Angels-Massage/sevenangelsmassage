@@ -55,19 +55,26 @@ test('Cloudflare unchanged discovery is one pair, with no Bunny calls',async()=>
   assert.deepEqual((await f.run()).mirror,[]);
   assert.deepEqual(f.stats(),{spent:0,resolves:1,confirmed:0,delays:[]});
 });
-function rotation(){
+function rotation(dual=false){
   const f=fixture({active:'4'}),second='172.67.189.179',data=new Map();
   f.sample[second]=['c'.repeat(32),{type:'A',content:second,comment:labels['4'].A}];
   f.initial.A.records.push(second);f.initial.A.records.sort();
   const steady={...cloud,A:[...cloud.A,second].sort()},single={...cloud,A:['172.64.80.1']};
+  if(dual){
+    const ip='2606:4700:3035::ac43:bdb3';
+    f.sample[ip]=['d'.repeat(32),{type:'AAAA',content:ip,comment:labels['4'].AAAA}];
+    f.initial.AAAA.records.push(ip);f.initial.AAAA.records.sort();
+    steady.AAAA=[...cloud.AAAA,ip].sort();
+    single.AAAA=['2606:4700:130:436c:6f75:6466:6c61:7265'];
+  }
   const control={'4':{mode:'START',revision:'r1'},'25':{mode:'STOP'}};
   let confirms=0,reads=0;
-  async function tick(sec,next=single,epoch=1,owner='actions'){
+  async function tick(sec,next=single,epoch=1,owner='actions',confirm=next){
     const observations={get:k=>data.get(k),put:(k,v)=>data.set(k,structuredClone(v)),delete:k=>data.delete(k)};
     const reader=managedReader({observations,context:async()=>({owner,epoch}),
       clock:()=>now+1000*sec,delay:async()=>{},resolve:async()=>{reads++;return next;}});
     const plan=await reader.plan('routine',{...f,control},async()=>assert.fail('probe'),signal,
-      async()=>{confirms++;return next;});
+      async()=>{confirms++;return confirm;});
     f.cp=plan.checkpoint;return plan;
   }
   return {tick,steady,single,control,stats:()=>({reads,confirms})};
@@ -299,4 +306,30 @@ test('the first hop cannot skip the apex or return another redirect code',()=>{
     }
     assert.equal(redirectStatus(ok(ip),ip,false,now),'fail');
   }
+});
+
+test('Dec 19–20 Manila alert intervals retain both families even with staggered changes',async()=>{
+  // Differences between A completion timestamps. Neither timing nor failed
+  // AAAA candidates are inferred from recursive resolver agreement.
+  for(const duration of [119,116,118,118,127,118,116,122,127]){
+    for(const kind of ['A','AAAA','both']){
+      const r=rotation(true);
+      const seed=kind==='both'?r.single:{...r.steady,[kind]:r.single[kind]};
+      for(const time of [0,60,120,180]){
+        const plan=await r.tick(time,time<duration?seed:r.steady);
+        assert.deepEqual([plan.add,plan.retire,plan.mirror],[[],[],[]]);
+        for(const k of types)assert.deepEqual(plan.checkpoint.payload[k].desec_managed,r.steady[k]);
+      }
+      assert.equal(r.stats().confirms,0);
+    }
+  }
+});
+test('failed confirmation resets the streak before a persistent singleton can be staged',async()=>{
+  const r=rotation(true);
+  for(let t=0;t<300;t+=60)await r.tick(t);
+  await assert.rejects(r.tick(300,r.single,1,'actions',r.steady));
+  for(let t=360;t<660;t+=60)assert.deepEqual((await r.tick(t)).add,[]);
+  const plan=await r.tick(660);
+  assert.deepEqual(plan.retire,[]);
+  assert.deepEqual(plan.mirror,Object.values(r.single).flat().sort());
 });

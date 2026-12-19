@@ -35,6 +35,6 @@ export async function isolatedObserver({env,storage,read,managed,clock=Date.now,
   check(!Object.values(pins).includes(config.witness));
   const key=await load(env.SAM_OBSERVER_PKCS8,'Ed25519');
   const identityKey=await load(env.SAM_WIF_PKCS8,{name:'ECDSA',namedCurve:'P-256'});
-  const witness=await privateWitness({config,key,identityKey,clock,send});
+  const witness=await privateWitness({config,key,identityKey,clock,send,diagnostics:storage.kv});
   return asyncObserver({storage,key,pins,read,witness,clock});
 }

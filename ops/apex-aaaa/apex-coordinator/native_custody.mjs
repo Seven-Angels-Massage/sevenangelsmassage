@@ -1,3 +1,4 @@
+import {reviewedPin} from './recovery_binding.mjs';
 // Private installation inputs only. These checks prove consistency of the
 // bytes, never scope, revocation, independent administrators or live reachability.
 import {identifyStore} from './provider_binding.mjs';
@@ -56,7 +57,7 @@ export async function prepareCustody(env){
   // Include the optional ordinary capability in the operator-reviewed profile.
   if(env.APEX_ORDINARY_ADMISSION==='enabled'){
     check(isolated);
-    access.ordinary=await sha256('sam-ordinary-claims-v1/'+env.APEX_RECOVERY_ROLE);
+    access.ordinary=await digest({policy:'sam-ordinary-claims-v2',enrollment:reviewedPin('enrollment'),rollback:reviewedPin('rollback')});
   }
   if(env.APEX_WITNESS_PROFILE!==undefined){
     const config=JSON.parse(env.APEX_WITNESS_PROFILE);

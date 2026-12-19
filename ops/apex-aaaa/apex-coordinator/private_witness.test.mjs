@@ -35,7 +35,13 @@ function fixtureStore(env,role,getData){
   delete env.APEX_PRIVATE_CLOUDFLARE;
   delete env.APEX_PRIVATE_DESEC;
   const identity={role,domain,expires:Date.now()+120000,cloudflare:random(),desec:random()};
+  if(env.APEX_ORDINARY_ADMISSION==='enabled'){
+    identity.ordinary=true;
+    env.APEX_RECOVERY_SERVICE={identify:()=>isolatedRecoveryGrant(env),read(){assert.fail();},
+      replaceClaim(){assert.fail();},terminal(){assert.fail();}};
+  }
   env.APEX_PROVIDER_SERVICE={
+    terminal(){assert.fail();},
     identify:()=>structuredClone(identity),
     read({op,role:requested,grant}){
       assert.equal(requested,role);
@@ -51,6 +57,9 @@ function fixtureStore(env,role,getData){
 async function scenario(t,fault='',owner='actions',paired=false){
   let now=Date.now(),lookups=0,curls=0,discovery=0,source=0,posts=0,auth=0,replay;
   const clock=()=>now;
+  const incident=fault.startsWith('authority-incident');
+  const desired=incident?{A:['172.64.80.1'],AAAA:['2606:4700:130:436c:6f75:6466:6c61:7265']}:
+    {A:['104.21.65.87','172.67.189.179'],AAAA:['2606:4700:3034::6815:4157']};
   const [broker,observer,witness,audit]=[pair(),pair(),pair(),pair()];
   const identity=generateKeyPairSync('ec',{namedCurve:'P-256'});
   const jwk={...identity.publicKey.export({format:'jwk'}),kid:'qualification',alg:'ES256',use:'sig'};
@@ -86,12 +95,13 @@ async function scenario(t,fault='',owner='actions',paired=false){
       assert.ok(addr.startsWith(prefix));
       const ip=addr.slice(prefix.length).replace(/^\[|\]$/g,'');
       assert.ok(args.includes(ip.includes(':')?'-6':'-4'));
-      const peer=fault==='peer'&&!ip.includes(':')?'1.1.1.1':ip;
-      const tls=fault==='tls'&&ip.includes(':')&&!clear?'1':'0';
-      const status=fault==='http'&&clear?'200':clear&&fault==='upgrade308'?'308':'301';
+      const failed=incident&&ip.includes(':')&&!clear;
+      const peer=failed&&fault.endsWith('peer')?'2606:4700::1':fault==='peer'&&!ip.includes(':')?'1.1.1.1':ip;
+      const tls=failed&&fault.endsWith('tls')?'1':fault==='tls'&&ip.includes(':')&&!clear?'1':'0';
+      const status=failed&&fault.endsWith('301')?'302':incident&&ip.includes(':')&&clear&&fault.endsWith('upgrade')?'308':fault==='http'&&clear?'200':clear&&fault==='upgrade308'?'308':'301';
       const target=clear&&fault!=='skip-apex'?domain:'www.'+domain;
-      const sts=fault==='hsts'?'':'strict-transport-security: max-age=31536000; includeSubDomains; preload\r\n';
-      done(null,'HTTP/2 '+status+'\r\nlocation: https://'+target+'/\r\n'+sts+'\r\n\nSAM_METRICS:'+status+'|'+tls+'|'+peer+'|0.025\n');
+      const sts=failed&&fault.endsWith('hsts')?'':fault==='hsts'?'':'strict-transport-security: max-age=31536000; includeSubDomains; preload\r\n';
+      done(failed&&fault.endsWith('transport')?{code:28}:null,'HTTP/2 '+status+'\r\nlocation: https://'+target+'/\r\n'+sts+'\r\n\nSAM_METRICS:'+status+'|'+tls+'|'+peer+'|0.025\n');
     }});
   const server=createServer(handler(undefined,undefined,witnessFn));
   await new Promise(r=>server.listen(0,'127.0.0.1',r));
@@ -145,6 +155,17 @@ async function scenario(t,fault='',owner='actions',paired=false){
       proof.body=JSON.stringify(result);
       proof.signature=sign(null,Buffer.from('sam-apex-witness-result-v1\n'+proof.body),witness.privateKey).toString('hex');
     }
+    if(incident&&fault.includes('invalid')){
+      const broken=JSON.parse(proof.body);
+      if(fault.includes('signature'))proof.signature='0'.repeat(128);
+      if(fault.includes('stale'))now+=5001;
+      if(fault.includes('field')||fault.includes('nonce')){
+        if(fault.includes('field'))broken.failures=['AAAA_arbitrary-text'];
+        else broken.request=random();
+        proof.body=JSON.stringify(broken);
+        proof.signature=sign(null,Buffer.from('sam-apex-witness-result-v1\n'+proof.body),witness.privateKey).toString('hex');
+      }
+    }
     if(fault==='tamper')proof.body+=' ';
     if(fault==='stale')now+=5001;
     if(fault==='substitution'||fault==='wrong-peer'){
@@ -176,6 +197,7 @@ async function scenario(t,fault='',owner='actions',paired=false){
   const observerEnv={...common,SAM_OBSERVER_PKCS8:der(observer),SAM_WIF_PKCS8:der(identity)};
   if(fault==='writer')observerEnv.APEX_PRIVATE_DESEC='synthetic';
   if(fault==='key')observerEnv.SAM_OBSERVER_PKCS8=der(audit);
+  const observerStore=database();
   let binding;
   if(regional){
     const id=random(),ctx={id:{toString:()=>id,equals:x=>x===ctx.id},storage:database()};
@@ -187,6 +209,7 @@ async function scenario(t,fault='',owner='actions',paired=false){
       APEX_REGIONAL_STORE:{idFromName:()=>deployment.resolver,get(){return {lookup(q){
         discovery++;
         const answers=structuredClone(desired);
+        if(fault==='authority-regional-eof')throw Error('Quad9 EOFError');
         if(fault==='authority-regional-drift')answers.AAAA=['2606:4700::1'];
         return {...q,finished:clock(),answers};
       }};}}};
@@ -196,7 +219,7 @@ async function scenario(t,fault='',owner='actions',paired=false){
     await assert.rejects(observerRuntime(ctx,{...local,APEX_PRIVATE_CHAT:'fixture'}));
     const runtime=await observerRuntime(ctx,local,{clock,send});
     binding={attest:runtime.attest,observe:(m,c)=>runtime.observe(m,c,read.context,read.sourceReady,()=>assert.fail())};
-  }else binding=await isolatedObserver({env:observerEnv,storage:database(),read,clock,send});
+  }else binding=await isolatedObserver({env:observerEnv,storage:observerStore,read,clock,send});
   const objectId=random(),operators=await temporaryOperators();
   const env={...common,APEX_OPERATOR_OBJECT_ID:objectId,APEX_PRIVATE_BROKER:{idFromName:()=>objectId},...operators.pins,APEX_PRIVATE_ADMISSION:'disabled',
     APEX_REQUEST_SIGNING_PKCS8:der(broker),APEX_PRIVATE_OBSERVER:binding,APEX_REVIEWED_REVISION:'1'.repeat(40),
@@ -208,7 +231,8 @@ async function scenario(t,fault='',owner='actions',paired=false){
     APEX_PRIVATE_HEARTBEAT:'https://sm.hetrixtools.net/hb/?s=mock'};
   if(paired)Object.assign(env,{APEX_RECOVERY_ROLE:'enrollment',APEX_RECOVERY_KEY_PIN:reviewedPins.enrollment});
   let sample;
-  if(paired==='store')fixtureStore(env,'enrollment',()=>sample);
+  if(paired==='full')env.APEX_ORDINARY_ADMISSION='enabled';
+  if(['store','full'].includes(paired))fixtureStore(env,'enrollment',()=>sample);
   if(fault==='broker-key')env.SAM_WIF_PKCS8=der(identity);
   if(fault==='profile')env.APEX_WITNESS_PROFILE=JSON.stringify({...config,witness:raw(pair())});
   const {grants,custody}=await prepareCustody(env);
@@ -296,7 +320,7 @@ async function scenario(t,fault='',owner='actions',paired=false){
     assert.equal(storage.kv.get('native-eligibility-v1:4'),undefined);
     return result;
   }
-  return {execute,review,stage,reads:()=>reads,stats:()=>({lookups,curls,discovery,source,posts,auth}),replay:()=>replay(),
+  return {execute,review,stage,hold:()=>observerStore.kv.get('last-signed-endpoint-hold-v1'),reads:()=>reads,stats:()=>({lookups,curls,discovery,source,posts,auth}),replay:()=>replay(),
     proof:()=>storage.kv.get('native-eligibility-v1:4')};
 }
 for(const actor of ['actions','northflank'])test(actor+' signed broker to dual-stack witness and back',async t=>{
@@ -462,7 +486,7 @@ async function regionalInstallation(t,paired=false){
       assert.equal(state().owner,null);
       for(const k of ['APEX_PRIVATE_CLOUDFLARE','APEX_PRIVATE_DESEC','APEX_RECOVERY_KEY_PIN'])env[k]=random();
       if(paired)Object.assign(env,{APEX_RECOVERY_ROLE:'rollback',APEX_RECOVERY_KEY_PIN:reviewedPins.rollback});
-      if(paired==='store')fixtureStore(env,'rollback',()=>input);
+      if(['store','full'].includes(paired))fixtureStore(env,'rollback',()=>input);
       const {grants}=await prepareCustody(env);
       const auth=await signOp('activate',from,to,old,grants);
       const next=state().epoch+1,pin=env.APEX_RECOVERY_KEY_PIN;
@@ -633,4 +657,44 @@ for(const [name,alter] of [
   assert.equal(await move.activate(),false);
   assert.equal(move.used(),false);
   assert.equal(f.state().owner,null);
+});
+
+test('exceptional authoritative pair still needs both pinned hops for each IP',async t=>{
+  const f=await scenario(t,'authority-incident');
+  assert.deepEqual((await f.execute()).desired,{A:['172.64.80.1'],AAAA:['2606:4700:130:436c:6f75:6466:6c61:7265']});
+  assert.equal(f.stats().curls,4);
+  assert.equal(f.hold(),undefined);
+});
+for(const [fault,code] of Object.entries({upgrade:'HTTP_UPGRADE',peer:'HTTPS_PEER',tls:'TLS',
+  '301':'HTTPS_301',hsts:'HSTS',transport:'HTTPS_TRANSPORT'})){
+  test('signed IPv6 hold identifies '+code+' and cannot authorize either family',async t=>{
+    const f=await scenario(t,'authority-incident-'+fault);
+    await assert.rejects(f.execute());
+    assert.deepEqual(f.hold().failures,['AAAA_'+code]);
+    assert.deepEqual(Object.keys(f.hold()).sort(),['failures','finished']);
+    assert.equal(f.proof().desired,undefined);
+  });
+}
+for(const fault of ['signature','field','nonce','stale']){
+  test('invalid '+fault+' cannot install a failure diagnostic',async t=>{
+    const f=await scenario(t,'authority-incident-invalid-'+fault+'-tls');
+    await assert.rejects(f.execute());
+    assert.equal(f.hold(),undefined);
+    assert.equal(f.proof().desired,undefined);
+  });
+}
+
+test('regional recursive EOF cannot disqualify signed direct observations',async t=>{
+  const f=await scenario(t,'authority-regional-eof');
+  assert.equal((await f.stage()).installed,false);
+  assert.equal(f.stats().discovery,0);
+});
+test('both groups enroll disabled and reverse under the standby claim-only Vault',async t=>{
+  const f=await regionalInstallation(t,'full');
+  assert.equal(await f.install(),true);
+  const before=f.ledger().enrolled.grants;
+  const move=await f.freeze('actions');
+  assert.equal(await move.activate(),true);
+  for(const k of ['cloudflare','desec','recovery'])assert.notEqual(before[k],f.ledger().enrolled.grants[k]);
+  assert.equal(f.kv.get('native-actions-policy-v1').enabled,false);
 });

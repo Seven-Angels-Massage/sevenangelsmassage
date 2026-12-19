@@ -38,6 +38,7 @@ export function bindCustody(storage,{admission,providers,verifyPlan,clock=Date.n
     const ledger=storage.kv.get('operator-ledger-v1');
     return ledger?.handoff===null&&ledger.enrolled?.owner===actor&&state()?.owner===actor&&
       stages.every((s,i)=>ledger.enrolled.grants?.[s]===grants[i]&&
+        storage.kv.get('retired-grant-v1:'+grants[i])===undefined&&
         providers[s].grantId===grants[i]&&providers[s].scope==='apex-a-aaaa-only');
   }
   function assertBound(c){
@@ -90,7 +91,21 @@ export function bindCustody(storage,{admission,providers,verifyPlan,clock=Date.n
   }
   async function recoverAcknowledged(stage){
     if(!stages.includes(stage))return denied();
-    const row=storage.kv.get(key(stage)),p=providers[stage];
+    let row=storage.kv.get(key(stage));
+    const p=providers[stage],a=state()?.active;
+    if(a?.stages[stage]!=='in-flight'||!enrolled(a.actor))return held();
+    const claim={actor:a.actor,epoch:a.epoch,stage,source:a.plan.source,target:a.plan.targets[stage]};
+    if(!same(row?.claim,claim)&&p.terminalReceipt){
+      try{
+        const receipt=await p.terminalReceipt(structuredClone(claim));
+        storage.transactionSync(()=>{
+          assertBound(claim);
+          if(!hash(receipt)||!same(storage.kv.get(key(stage)),row))throw Error('stale proof');
+          row={claim,grantId:p.grantId,receipt};
+          storage.kv.put(key(stage),row);
+        });
+      }catch{return held();}
+    }
     if(!row||row.claim?.stage!==stage||row.grantId!==p.grantId||
        !hash(row.receipt)||!matches(state(),row.claim)||!enrolled(row.claim.actor))return held();
     let readback;

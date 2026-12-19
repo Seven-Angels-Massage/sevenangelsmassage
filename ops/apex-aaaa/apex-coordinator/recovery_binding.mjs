@@ -12,7 +12,8 @@ export function recoveryBinding(env){
     ['identify','read',env.APEX_ORDINARY_ADMISSION==='enabled'?'replaceClaim':'replace'].every(k=>typeof rpc?.[k]==='function'));
   // RPC stubs can synthesize method proxies. Bind an explicit local allowlist.
   if(env.APEX_ORDINARY_ADMISSION==='enabled')return Object.freeze({
-    identify:()=>rpc.identify(),read:grant=>rpc.read(grant),replaceClaim:msg=>rpc.replaceClaim(msg)
+    identify:()=>rpc.identify(),read:grant=>rpc.read(grant),replaceClaim:msg=>rpc.replaceClaim(msg),
+    terminal:query=>rpc.terminal(query)
   });
   return rpc;
 }
@@ -47,4 +48,11 @@ export function isolatedRecoveryGrant(env){
   }
   check(env.APEX_PRIVATE_ADMISSION==='disabled');
   return reviewedRecoveryGrant(role,pin);
+}
+
+// Both public role pins form one reviewed capability. The active role is
+// independently fixed by the signed grant tuple and the scoped handoff.
+export function reviewedPin(role){
+  check(typeof role==='string'&&Object.hasOwn(reviewed,role));
+  return reviewed[role].pin;
 }

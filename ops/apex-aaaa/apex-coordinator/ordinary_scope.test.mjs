@@ -56,7 +56,8 @@ test('ordinary Vault hides general writes and rejects wrong role, stale blob and
     writes++;assert.equal(data.sha,prior[1]);assert.equal(g,grant);
     return {content:{path,sha:await sha(target)}};
   }};
-  const rpc=ordinaryVault({issuer,role:'rollback',consume:async()=>++used===1});
+  const kv=new Map();kv.put=kv.set;
+  const rpc=ordinaryVault({issuer,storage:{kv,transactionSync:f=>f()},role:'rollback',consume:async()=>++used===1});
   const vault=recoveryBinding({APEX_ORDINARY_ADMISSION:'enabled',APEX_RECOVERY_SERVICE:rpc});
   assert.equal(vault.replace,undefined);
   const msg={grant,role:'rollback',claim:{actor:'actions',epoch:1,source:'a'.repeat(64),

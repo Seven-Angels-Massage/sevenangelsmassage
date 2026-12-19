@@ -14,7 +14,7 @@ function safePair(pair){
   return pair;
 }
 const pause=ms=>new Promise(resolve=>setTimeout(resolve,ms));
-// Routine only. A disjoint singleton replacing multiple managed A records
+// Routine only. A disjoint singleton replacing multiple managed A or AAAA records
 // must survive independent ticks. This is never evidence authorizing a write.
 const candidateKey='observer-cloud-candidate-v1';
 function stableCandidate(kv,identity,now){
@@ -74,21 +74,32 @@ export function managedReader({context,sourceReady,confirmChange,observations,se
         let seed;
         try{seed=safePair(await sourceSample(signal));}
         catch(e){if(observations)stableCandidate(observations,null,now);throw e;}
-        const prior=owned(rows,'4','A');
-        if(prior.length>1&&seed.A.length===1&&!prior.includes(seed.A[0])){
+        const prior=Object.fromEntries(types.map(k=>[k,owned(rows,'4',k)]));
+        const collapse=types.some(k=>prior[k].length>1&&seed[k].length===1&&!prior[k].includes(seed[k][0]));
+        let streak;
+        if(collapse){
           check(observations);
           const {owner,epoch}=await context();
           check(!signal.aborted);
           if(!stableCandidate(observations,{owner,epoch,control:control['4'],prior,seed},now))return;
+          streak=observations.get(candidateKey);
         }else if(observations)stableCandidate(observations,null,now);
         if(types.some(k=>!same(owned(rows,'4',k),seed[k]))){
           // Routine changes retain four observations with five-second gaps.
           // Explicit START never enters the timer path.
-          for(let i=1;i<4;i++){
-            await delay(5000);check(!signal.aborted&&same(seed,safePair(await sourceSample(signal))));
+          try{
+            for(let i=1;i<4;i++){
+              await delay(5000);check(!signal.aborted&&same(seed,safePair(await sourceSample(signal))));
+            }
+            const desired=await confirm('4');
+            check(!signal.aborted&&same(seed,desired)&&(!streak||same(streak,observations.get(candidateKey))));
+            reconcile('4',desired);
+          }catch(error){
+            // A failed final round must not prime the next wake. Preserve a
+            // newer observation if another wake has already replaced ours.
+            if(streak&&same(streak,observations.get(candidateKey)))observations.delete(candidateKey);
+            throw error;
           }
-          const desired=await confirm('4');
-          check(same(seed,desired));reconcile('4',desired);
         }
         for(const k of types)payload[k].source=seed[k];
       }

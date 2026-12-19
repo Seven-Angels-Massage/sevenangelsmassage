@@ -44,7 +44,8 @@ export function createPrivateBroker(storage,{admission,providers,verifyPlan,auth
     if(snapshot(before)!==snapshot(read())||!storage.kv.get('apex-auth-v1'))return denied();
     return commitWriterRequest(storage,a,clock());
   }
-  return {request,consume};
+  // Internal continuation only. Never expose receipt lookup as a controller op.
+  return {request,consume,recoverAcknowledged:custody.recoverAcknowledged};
 }
 
 // The deployment host supplies the DurableObject base and a trusted adapter

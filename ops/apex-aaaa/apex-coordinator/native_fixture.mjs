@@ -20,7 +20,8 @@ export async function exercise(storage,v,actor,fault='',latency=0,installer,prot
   if(protectedRole)grants.recovery=await (await import('./managed_store_fixture.mjs')).fixtureRecovery(protectedRole);
   const {issues,...writes}=grants;
   const admission={APEX_ADMISSION_ACTIONS_KEY:random(),APEX_ADMISSION_NORTHFLANK_KEY:random()};
-  const wake=fault==='wake',receipts=[];
+  const resume=fault==='wake-restart',wake=fault==='wake'||resume,receipts=[];
+  let interrupted=false;
   let afterSchedules;
   const payload={alerts:[],
     A:{desec_managed:v.desired['4'].A},AAAA:{desec_managed:v.desired['4'].AAAA},
@@ -58,6 +59,10 @@ export async function exercise(storage,v,actor,fault='',latency=0,installer,prot
     const auth=k=>ok(opt.headers.Authorization===(k==='desec'?'Token ':'Bearer ')+tokens[k],'scope');
     if(m==='GET')reads++;else sends++;
     if(u.hostname==='api.github.com'&&u.pathname.includes('/issues/')){
+      if(resume&&!interrupted&&Object.values(kv.get('apex-v1').active?.stages??{hold:null}).every(x=>x==='verified')){
+        interrupted=true;
+        throw Error('interrupted before completion');
+      }
       const n=u.pathname.split('/').pop(),c=control[n];
       auth('issues');ok(m==='GET'&&u.href==='https://api.github.com/repos/Seven-Angels-Massage/sevenangelsmassage/issues/'+n,'issue scope');
       return reply({id:ids[n],number:+n,state:c.mode==='STOP'?'closed':'open',
@@ -186,7 +191,7 @@ export async function exercise(storage,v,actor,fault='',latency=0,installer,prot
       ok(!(await request(x)).accepted&&!sends,'forged target');return;
     }
     if(wake&&r.kind==='switch'){
-      const msg=v.wakes[receipts.length];
+      let msg=v.wakes[receipts.length];
       const env={APEX_ACTIONS_WAKE_KEY:v.wakeKey,APEX_PRIVATE_BROKER:{getByName:()=>broker}};
       const dispatch=async sig=>wakeGateway(new Request('https://fixture.invalid'+wakePath,
         {method:'POST',body:msg.raw,headers:{'content-type':'application/json','content-length':String(msg.raw.length),
@@ -200,6 +205,17 @@ export async function exercise(storage,v,actor,fault='',latency=0,installer,prot
         ok((await dispatch(msg.signature)).status===403&&sends===prior,'paused START');
       }
       kv.put('native-actions-policy-v1',policy);
+      if(resume&&!interrupted){
+        ok((await dispatch(msg.signature)).status===403&&interrupted,'pre-completion hold');
+        const count=sends;
+        broker=await nativeBroker(storage,options);
+        ok((await dispatch(msg.signature)).status===403,'lost wake replay');
+        msg=v.resume;
+        const reply=await dispatch(msg.signature);
+        ok(reply.status===200&&sends===count&&state().active===null,'completion without duplicate sends');
+        receipts.push({body:await reply.text(),signature:reply.headers.get('x-sam-signature')});
+        return;
+      }
       const response=await dispatch(msg.signature);
       ok(response.status===200,'wake '+r.issue+' '+r.mode);
       receipts.push({body:await response.text(),signature:response.headers.get('x-sam-signature')});
@@ -213,6 +229,16 @@ export async function exercise(storage,v,actor,fault='',latency=0,installer,prot
     const step=async stage=>{
       const cmd={op:'dispatch',...args,stage};
       const status=(await request(cmd)).result?.status;
+      if(protectedRole&&['rpc-drop','proof-mismatch'].includes(fault)){
+        const count=sends;
+        const stageCount=calls.filter(x=>x===stage).length;
+        ok(count>0&&status==='held','response loss was not held');
+        broker=await nativeBroker(storage,options);
+        ok(state().active.stages[stage]===(fault==='rpc-drop'?'verified':'in-flight'),'proof disposition '+stage);
+        ok(!(await request(cmd)).accepted&&calls.filter(x=>x===stage).length===stageCount,'duplicate send on restart');
+        if(fault==='proof-mismatch')trip=true;
+        return;
+      }
       if(protectedRole&&fault&&!wake&&(stage==='desec'||fault!=='throttle')){
         const expected=['lost','throttle','mismatch','wrong-receipt'].includes(fault)?1:0;
         broker=await nativeBroker(storage,options);
@@ -238,7 +264,7 @@ export async function exercise(storage,v,actor,fault='',latency=0,installer,prot
     ok(state().active===null&&sets.A.records.includes('1.1.1.1'),'unrelated record');
   };
   ok(!(await request({op:'status'},actor==='actions'?'northflank':'actions')).accepted,'standby');
-  if(fault&&!wake){await run(v.requests[0]);return {fault,sends};}
+  if(fault&&!wake&&fault!=='rpc-drop'){await run(v.requests[0]);return {fault,sends};}
   for(const r of v.requests){
     await run(r);
     if(full&&r.issue==='32'){
