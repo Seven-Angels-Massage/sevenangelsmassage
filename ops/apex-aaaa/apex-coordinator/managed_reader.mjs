@@ -1,5 +1,5 @@
 import {address,check,domain,family,fitCandidateCache,labels,same,types,view} from './native_inventory.mjs';
-import {regionalReader} from './regional_reader.mjs';
+import {regionalReader,bunnyAuthorities} from './regional_reader.mjs';
 
 const owned=(rows,id,k)=>Object.values(rows).filter(r=>r.type===k&&r.comment===labels[id][k]).map(r=>r.content).sort();
 const byType=(ips,k)=>ips.filter(ip=>family(ip)===k).sort();
@@ -112,17 +112,18 @@ export function managedReader({context,sourceReady,confirmChange,observations,se
           used+=n;await spend(n);
         };
         for(const ip of current)seen.add(ip);
-        const one=async(k,n)=>{
+        const one=async(k,ns)=>{
           await reserve(1);
-          const list=await regional.manila(k,'ns'+n+'.bunnydns.com',signal);
+          const list=await regional.manila(k,ns,signal);
           check(list?.length&&same(list,unique(list)));
           for(const ip of list)seen.add(address(ip,k));
           return list;
         };
         const readings=await Promise.all(types.map(async k=>{
-          const first=await one(k,1);
+          const [kiki,coco]=bunnyAuthorities;
+          const first=await one(k,kiki);
           if(!same(first,owned(rows,'25',k))||!same(first,b.confirmed[k])){
-            for(const ns of [2,3,1]){
+            for(const ns of [coco,kiki,coco]){
               await delay(5000);check(!signal.aborted&&same(first,await one(k,ns)));
             }
           }
@@ -132,7 +133,7 @@ export function managedReader({context,sourceReady,confirmChange,observations,se
         const desired=structuredClone(b.manila);
         const rotating=types.some(k=>!same(desired[k],owned(rows,'25',k)));
         if(rotating){
-          // The signed three-authority START checks also verify both protocols.
+          // The signed two-authority START checks also verify both protocols.
           // Never infer a replacement from disjoint or incomplete answers.
           check(same(desired,await confirm('25')));
           reconcile('25',desired);

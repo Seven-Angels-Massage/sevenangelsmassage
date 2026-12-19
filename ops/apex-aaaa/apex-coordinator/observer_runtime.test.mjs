@@ -44,7 +44,7 @@ for(const actor of ['actions','northflank'])test(actor+' separated SQL replay cl
   const remote={async install(...args){endpoint=await receiverFixture(ctx,...args);return endpoint.config;},
     observe:(...args)=>endpoint.observe(...args),audit:()=>endpoint.audit()};
   const r=await brokerFixture(storage,remote,actor);
-  assert.deepEqual(r,{owner:actor,used:234,posts:10,claims:1,replayDenied:true,passed:true});
+  assert.deepEqual(r,{owner:actor,used:232,posts:8,claims:1,replayDenied:true,passed:true});
   ctx.storage.kv.put('observer-claims-v1',null);
   await assert.rejects(remote.observe());
 });

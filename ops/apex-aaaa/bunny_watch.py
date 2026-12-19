@@ -31,7 +31,8 @@ APEX = chat.DOMAIN
 DESTINATION = "https://www." + APEX + "/"
 PUBLISHED_SEED = {"169.150.207.217", "2400:52e0:1500::1094:1"}
 REGIONS = ("Manila", "Singapore", "Europe", "North America")
-BUNNY_AUTHORITIES = ("ns1.bunnydns.com", "ns2.bunnydns.com", "ns3.bunnydns.com")
+# Kiki and Coco, queried using the delegated b-cdn.net names.
+BUNNY_AUTHORITIES = ("ns3.bunnydns.com", "ns2.bunnydns.com")
 GLOBALPING = "https://api.globalping.io/v1/measurements"
 ARTIFACT = "bunny-apex-watch-state-v1"
 MAX_CANDIDATES = 256

@@ -19,13 +19,15 @@ import dns.resolver
 
 SOURCE = "sam-apex-redirect.b-cdn.net."
 ZONE = "b-cdn.net."
-AUTHORITIES = ("ns1.bunnydns.com.", "ns2.bunnydns.com.", "ns3.bunnydns.com.")
+DELEGATION = ("ns1.bunnydns.com.", "ns2.bunnydns.com.", "ns3.bunnydns.com.")
 # Dashboard-assigned nameservers for the user's Bunny DNS zone, NOT the
 # b-cdn.net delegation. Require their complete IPv4 address sets to match
 # the corresponding delegated CDN authorities before using them.
 DASHBOARD_ALIAS = {"ns3.bunnydns.com.": "kiki.bunny.net.", "ns2.bunnydns.com.": "coco.bunny.net."}
 PRIMARY = ("ns3.bunnydns.com.", "ns2.bunnydns.com.")
-ORDER = (*PRIMARY, "ns1.bunnydns.com.")
+# Verify the entire b-cdn.net delegation, but query only Kiki and Coco.
+# Never substitute a third authority when either selected source fails.
+AUTHORITIES = ORDER = PRIMARY
 # Representative registered/routed Philippine ISP hints, not proof of
 # Manila location or client reachability. DITO /24 is within its announced
 # /18; both 2403:4c0::/32 and 2405:3200::/32 are routed by AS17639.
@@ -102,7 +104,7 @@ def authority_addresses(resolver=None):
     count different NS hostnames on the same address as independent."""
     r = resolver or dns.resolver.Resolver()
     names = {str(item.target).lower() for item in r.resolve(ZONE, "NS", lifetime=1.5)}
-    if names != set(AUTHORITIES):
+    if names != set(DELEGATION):
         raise ValueError("Bunny delegation changed")
     def lookup(name):
         values = sorted({ip(item.address, 4) for item in r.resolve(name, "A", lifetime=1.5)})
@@ -116,7 +118,7 @@ def authority_addresses(resolver=None):
         raise ValueError("shared authority address")
     if any(resolved[ns] != resolved[alias] for ns,alias in DASHBOARD_ALIAS.items()):
         raise ValueError("dashboard alias no longer matches delegated CDN authority")
-    # Use dashboard-resolved addresses first, third authority independently.
+    # Only the two independent, alias-verified endpoints are sampled.
     # Retain canonical delegated keys for comparison with current Manila code.
     return {ns: resolved[DASHBOARD_ALIAS.get(ns,ns)][0] for ns in ORDER}
 

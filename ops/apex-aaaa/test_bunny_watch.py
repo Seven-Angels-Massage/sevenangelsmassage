@@ -150,7 +150,7 @@ class BunnyWatcherTests(unittest.TestCase):
         self.assertEqual(sleep.call_count, 3)
         self.assertTrue(all(call.args == (5,) for call in sleep.call_args_list))
         self.assertEqual([call.args[3] for call in read.call_args_list if call.args[1:3] == ("A", ("Manila",))],
-                         [*watcher.BUNNY_AUTHORITIES, watcher.BUNNY_AUTHORITIES[0]])
+                         list(watcher.BUNNY_AUTHORITIES) * 2)
         self.assertEqual(state["candidates"][discovered]["https"], "pass")
         self.assertEqual(set(state["published"]), {ip})
         self.assertEqual(checks, {ip: "pass", discovered: "pass"})
@@ -272,11 +272,10 @@ class BunnyWatcherTests(unittest.TestCase):
     def test_start_recovers_rotating_manila_ipv6_with_fresh_https(self):
         ipv4 = "169.150.207.217"
         ipv6_a, ipv6_b = "2400:52e0:1500::1030:1", "2400:52e0:1500::1093:1"
-        first, second, third = watcher.BUNNY_AUTHORITIES
+        first, second = watcher.BUNNY_AUTHORITIES
         answers = {
-            ("A", first): {ipv4}, ("A", second): {ipv4}, ("A", third): {"89.187.162.242"},
+            ("A", first): {ipv4}, ("A", second): {ipv4},
             ("AAAA", first): {ipv6_a}, ("AAAA", second): {ipv6_b},
-            ("AAAA", third): {"2400:52e0:1a00::1093:1"},
         }
 
         def source(_, rrtype, regions, resolver, *, evidence, poll_interval):
@@ -286,24 +285,25 @@ class BunnyWatcherTests(unittest.TestCase):
             return answers[rrtype, resolver]
 
         with (patch.object(watcher, "discover", side_effect=source) as lookup,
-              patch.object(watcher, "probe", side_effect=lambda _, ip, **kw: "fail" if ip == ipv6_a else "pass") as health):
+              patch.object(watcher, "probe", return_value="pass") as health):
             result = watcher.start_candidates(watcher.empty(), watcher.chat.utcnow())
-        self.assertEqual(result, {"A": [ipv4], "AAAA": sorted([ipv6_b, "2400:52e0:1a00::1093:1"])})
-        self.assertEqual(lookup.call_count, 6)
+        self.assertEqual(result, {"A": [ipv4], "AAAA": sorted([ipv6_a, ipv6_b])})
+        self.assertEqual(lookup.call_count, 4)
+        self.assertCountEqual([c.args[3] for c in lookup.call_args_list], ["ns3.bunnydns.com","ns2.bunnydns.com"]*2)
         self.assertTrue(all(call.kwargs["poll_interval"] == watcher.START_POLL_SECONDS
                             for call in health.call_args_list))
-        self.assertEqual({call.args[1] for call in health.call_args_list}, {ipv4, ipv6_a, ipv6_b, "2400:52e0:1a00::1093:1"})
+        self.assertEqual({call.args[1] for call in health.call_args_list}, {ipv4, ipv6_a, ipv6_b})
 
     def test_start_holds_before_https_with_negative_or_too_few_replies(self):
         ipv6 = "2400:52e0:1500::1030:1"
-        first, second, third = watcher.BUNNY_AUTHORITIES
+        first, second = watcher.BUNNY_AUTHORITIES
         for reply in (set(), None):
             with self.subTest(reply=reply):
 
                 def source(_, rrtype, regions, resolver, *, evidence, poll_interval):
                     if rrtype == "A":
                         return {"169.150.207.217"}
-                    return {first: {ipv6}, second: reply, third: None}[resolver]
+                    return {first: {ipv6}, second: reply}[resolver]
 
                 with (patch.object(watcher, "discover", side_effect=source),
                       patch.object(watcher, "probe") as health):
@@ -329,7 +329,7 @@ class BunnyWatcherTests(unittest.TestCase):
             return {sources[resolver] if rrtype == "A" else ipv6}
 
         for healthy, expected in (
-                ({ipv4[1], ipv4[2], ipv6}, {"A": sorted([ipv4[1], ipv4[2]]), "AAAA": [ipv6]}),
+                ({ipv4[0], ipv4[1], ipv6}, {"A": sorted([ipv4[0], ipv4[1]]), "AAAA": [ipv6]}),
                 ({ipv4[1], ipv6}, {"AAAA": [ipv6]})):
             with self.subTest(healthy=healthy), patch.object(watcher, "discover", side_effect=source), patch.object(
                     watcher, "probe", side_effect=lambda _, ip, **kw: "pass" if ip in healthy else "fail"):

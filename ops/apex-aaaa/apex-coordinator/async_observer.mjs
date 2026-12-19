@@ -1,3 +1,4 @@
+import {bunnyAuthorities} from './regional_reader.mjs';
 // Private Worker capability. Only locally provisioned readers can supply
 // observations. No fetch handler, provider tokens, mutable plan or URL input.
 import {address,check,digest,exact,family,fitCandidateCache,inventory,labels,rrsets,same,types,domain,timestamp} from './native_inventory.mjs';
@@ -53,9 +54,9 @@ async function bunnyStart(read,payload,spend,signal){
     return group;
   }));
   async function select(k){
-    const replies=(await Promise.all([1,2,3].map(async n=>{
+    const replies=(await Promise.all(bunnyAuthorities.map(async ns=>{
       await spend(1);
-      const reply=await read.manila(k,'ns'+n+'.bunnydns.com',signal);
+      const reply=await read.manila(k,ns,signal);
       return reply===null?null:addresses(reply,k);
     }))).filter(Boolean);
     check(replies.length>=2);
@@ -238,7 +239,7 @@ export async function asyncObserver({storage,key,pins,read,clock=Date.now,witnes
           const op=tail.then(async()=>{
             current();
             check(q.scope!=='4'&&Number.isSafeInteger(count)&&count>=1&&count<=4&&spent+count<=250);
-            // Includes the independent three-authority and HTTPS checks
+            // Includes the independent two-authority and HTTPS checks
             // invoked from the planner. Manual START retains its own limit.
             if(['routine','bunny'].includes(q.scope)&&cp.healthRoom!==undefined)
               check(Number.isSafeInteger(cp.healthRoom)&&spent+count<=Math.max(2,cp.healthRoom));

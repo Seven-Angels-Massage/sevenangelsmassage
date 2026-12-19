@@ -53,10 +53,10 @@ class GateTests(TestCase):
              patch.object(gate,"measure",side_effect=self.measure):
             return warm_probe.dispatch("bunny-ecs",{},reserve or (lambda n:self.charges.append(n) is None))
 
-    def test_complete_54_observations_retain_25_endpoints_and_charge_before_work(self):
+    def test_complete_36_observations_retain_25_endpoints_and_charge_before_work(self):
         r = self.execute()
         self.assertEqual(r["status"],"qualified-sample",r)
-        self.assertEqual(sum(len(h["observations"]) for group in self.matrix.values() for h in group.values()),54)
+        self.assertEqual(sum(len(h["observations"]) for group in self.matrix.values() for h in group.values()),36)
         for k in self.ips:
             self.assertCountEqual(r["selected"][k],self.ips[k])
         self.assertGreater(self.peak,1)
@@ -65,6 +65,16 @@ class GateTests(TestCase):
         self.assertLessEqual(r["measurements"] + gate.RESERVE,250)
         self.assertEqual({amount for *_,amount in self.issued},{r["measurements"]})
         self.assertEqual(len([1 for _,_,asn,_ in self.issued if not asn]),50)
+
+    def test_two_independent_sources_required_for_every_hint(self):
+        self.assertEqual(ecs.AUTHORITIES, ("ns3.bunnydns.com.","ns2.bunnydns.com."))
+        for ns in ecs.AUTHORITIES:
+            row = self.matrix["AAAA"][ecs.NARROW_HINTS[-1]]["observations"][ns]
+            prior = row["reply"]
+            row["reply"] = None
+            self.assertEqual(self.execute()["reason"],"coverage")
+            row["reply"] = prior
+        self.assertFalse(self.issued or self.charges)
 
     def test_no_ph_dito_never_silently_substitutes_other_asns(self):
         self.asns = ASNS-{139831}

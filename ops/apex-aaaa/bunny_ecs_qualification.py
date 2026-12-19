@@ -1,5 +1,5 @@
 """One-shot read-only Bunny ECS comparison on Northflank; no production use.
-Test direct UDP DNS and the current six Globalping Manila DNS measurements.
+Test direct UDP DNS and the current four Globalping Manila DNS measurements.
 The screenshot's subnets are test hints, not verified representations of Manila.
 No token, file write, HTTPS eligibility check or DNS mutation.
 """
@@ -14,7 +14,7 @@ from urllib.request import Request, urlopen
 from urllib.parse import urlencode
 
 SOURCE = "sam-apex-redirect.b-cdn.net"
-CURRENT = ("ns1.bunnydns.com", "ns2.bunnydns.com", "ns3.bunnydns.com")
+CURRENT = ("ns3.bunnydns.com", "ns2.bunnydns.com")
 SUGGESTED = ("kiki.bunny.net", "coco.bunny.net")
 HINTS = (None, "112.198.0.0/16", "49.144.0.0/16", "136.158.0.0/16",
          "2001:4450::/32")
@@ -142,7 +142,7 @@ def main():
         try:addresses[ns]=socket.getaddrinfo(ns,53,socket.AF_INET,socket.SOCK_DGRAM)[0][4][0]
         except OSError: addresses[ns]=None
     print("AUTH_ADDRESSES",json.dumps(addresses,sort_keys=True),flush=True)
-    # Parallel remote benchmark and direct/recursive DNS measurements. 6
+    # Parallel remote benchmark and direct/recursive DNS measurements. 4
     # Globalping tests only; no HTTP redirect tests or write operations.
     with ThreadPoolExecutor(max_workers=12) as pool:
         remote=[pool.submit(manila,ns,rr) for ns in CURRENT for rr in RR]
@@ -162,7 +162,7 @@ def main():
                    if "valid" in r else "err="+r["error"] for r in items]
             times=[r["ms"] for r in items]
             d=next(r for r in doh_rows if r["rr"]==rr and r["hint"]==hint)
-            print("HINT",hint or "none","NS1/2/3",",".join(brief),
+            print("HINT",hint or "none","NS3/2",",".join(brief),
                   "ms",min(times,default=0),max(times,default=0),
                   "GOOGLE",",".join(d.get("answers",[])) or d.get("error","empty"), d.get("ms"),flush=True)
         for r in remote_rows:

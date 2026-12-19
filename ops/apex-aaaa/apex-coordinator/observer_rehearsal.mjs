@@ -88,6 +88,6 @@ export async function brokerFixture(storage,remote,owner='actions'){
   const replayDenied=await deny(replay);
   const {posts,claims}=await remote.audit();
   const used=Object.values(kv.get('globalping-budget-v1').minutes).reduce((a,b)=>a+b,0);
-  check(replayDenied&&!callbackReached&&claims===1&&posts===10&&used===234);
+  check(replayDenied&&!callbackReached&&claims===1&&posts===8&&used===232);
   return {owner,used,posts,claims,replayDenied,passed:true};
 }

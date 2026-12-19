@@ -47,11 +47,10 @@ class RegionTests(TestCase):
 
     def test_rotating_two_authorities_and_coverage_preservation(self):
         answers=matrix()
-        a,b,c=ecs.AUTHORITIES
+        a,b=ecs.AUTHORITIES
         for row in answers.values():
             row["observations"]={a:{"reply":{"records":[IP]}},
-                                 b:{"reply":{"records":[IP2]}},
-                                 c:{"reply":{"records":[IP3]}}}
+                                 b:{"reply":{"records":[IP2]}}}
         r=region.shortlist("AAAA",answers,{IP,IP2,IP3},{IP:ASNS,IP2:ASNS})
         self.assertEqual(r,{"selected":[IP,IP2],"uncovered":[],"complete":True})
         r=region.shortlist("AAAA",answers,{IP,IP2,IP3},{IP:ASNS})
@@ -66,9 +65,9 @@ class RegionTests(TestCase):
             left=f"2400:52e0:1500::{2*i+20:x}:1"
             right=f"2400:52e0:1500::{2*i+21:x}:1"
             feed.update((left,right))
-            a,b,c=ecs.AUTHORITIES
+            a,b=ecs.AUTHORITIES
             answers[hint]["observations"]={a:{"reply":{"records":[left]}},
-                b:{"reply":{"records":[right]}},c:{"reply":None}}
+                b:{"reply":{"records":[right]}}}
         plan=region.plan_measurements("AAAA",answers,feed,ASNS,remaining_tests=250)
         self.assertTrue(plan["possible"])
         self.assertTrue(plan["complete_plan"])

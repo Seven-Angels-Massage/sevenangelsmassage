@@ -1,6 +1,8 @@
 import {address,check,domain,family,types} from './native_inventory.mjs';
 const source='sam-apex-redirect.b-cdn.net', base='https://api.globalping.io/v1/measurements';
-const servers=['ns1.bunnydns.com','ns2.bunnydns.com','ns3.bunnydns.com'];
+// Kiki and Coco via the corresponding delegated CDN names.
+export const bunnyAuthorities=Object.freeze(['ns3.bunnydns.com','ns2.bunnydns.com']);
+const servers=bunnyAuthorities;
 const secure='https://www.'+domain+'/';
 function validTLS(tls,now){
   const parse=s=>typeof s==='string'&&/(Z|[+-]\d\d:\d\d)$/.test(s)?Date.parse(s):NaN;

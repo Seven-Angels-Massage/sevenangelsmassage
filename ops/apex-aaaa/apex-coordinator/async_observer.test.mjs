@@ -31,8 +31,10 @@ async function fixture(scope='25',fault='',used=220){
     edges(k){return new Set(fault==='unlisted'?[]:[...desired[k],'84.17.46.52','84.17.46.53']);},
     manila(k,n){
       calls++;
-      if(fault==='no-quorum'&&!n.startsWith('ns1'))return null;
-      if(fault==='rotating'&&k==='A')return ['84.17.46.'+(50+Number(n[2]))];
+      assert.ok(['ns3.bunnydns.com','ns2.bunnydns.com'].includes(n));
+      if(fault==='no-quorum'&&n.startsWith('ns2'))return null;
+      if(fault==='no-kiki'&&n.startsWith('ns3'))return null;
+      if(fault==='rotating'&&k==='A')return [n.startsWith('ns3')?'84.17.46.51':'84.17.46.52'];
       return desired[k];
     },
     bunnyRedirect(ip){calls++;return fault!=='bad-redirect'&&ip!=='84.17.46.53';},
@@ -76,17 +78,17 @@ async function fixture(scope='25',fault='',used=220){
   return {execute:()=>refresh(storage,input,client,clock),late:()=>late(),replay:()=>replay(),
     stats:()=>({calls,charges,source,used:rows.get('globalping-budget-v1').minutes[0]})};
 }
-test('Bunny START spends 6 + 8, survives receiver replacement without replay',async()=>{
+test('Bunny START spends 4 + 8, survives receiver replacement without replay',async()=>{
   const f=await fixture();
   assert.deepEqual((await f.execute()).desired,desired);
   await assert.rejects(f.replay());
   await assert.rejects(f.late());
-  assert.deepEqual(f.stats(),{calls:8,charges:8,source:0,used:234});
+  assert.deepEqual(f.stats(),{calls:6,charges:6,source:0,used:232});
 });
 test('Manila rotation requires healthy endpoints from distinct authorities',async()=>{
   const f=await fixture('25','rotating');
   assert.deepEqual((await f.execute()).desired.A,['84.17.46.51','84.17.46.52']);
-  assert.equal(f.stats().used,242);
+  assert.equal(f.stats().used,236);
 });
 test('Cloudflare START shares discovery, keeps family proofs independent and never spends',async()=>{
   const f=await fixture('4');
@@ -98,13 +100,13 @@ test('unchanged routine consumes supplied snapshots only',async()=>{
   assert.deepEqual((await f.execute()).mirror,[]);
   assert.equal(f.stats().calls,0);
 });
-for(const fault of ['signature','bad-ack','expired','transfer','no-quorum','bad-redirect','incident','tls','source','limit','unlisted']){
+for(const fault of ['signature','bad-ack','expired','transfer','no-quorum','no-kiki','bad-redirect','incident','tls','source','limit','unlisted']){
   test('hold observation on '+fault,async()=>{
     const f=await fixture(['tls','source'].includes(fault)?'4':'25',fault,fault==='limit'?250:220);
     await assert.rejects(f.execute());
     if(['signature','expired','bad-ack','limit'].includes(fault))assert.equal(f.stats().calls,0);
     if(['bad-ack','expired'].includes(fault))assert.equal(f.stats().used,221);
-    if(fault==='incident')assert.equal(f.stats().used,226);
+    if(fault==='incident')assert.equal(f.stats().used,224);
   });
 }
 test('steady managed scheduler never requests another Cloudflare source read',async()=>{

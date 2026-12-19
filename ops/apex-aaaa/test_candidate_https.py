@@ -252,10 +252,10 @@ class CandidateTests(TestCase):
 
     def test_rotating_bunny_requires_two_authorities_not_two_ips_from_one(self):
         import bunny_watch as bunny
-        first, second, third = bunny.BUNNY_AUTHORITIES
+        first, second = bunny.BUNNY_AUTHORITIES
         a1, a2, a3 = "8.8.8.1", "8.8.8.2", "8.8.8.3"
         v6 = "2620:fe::fe"
-        answers = {first: {a1, a2}, second: {a3}, third: None}
+        answers = {first: {a1, a2}, second: {a3}}
         def discovered(_, family, __, resolver, **kw):
             return answers[resolver] if family == "A" else {v6}
         with patch.object(bunny, "discover", side_effect=discovered), patch.object(
