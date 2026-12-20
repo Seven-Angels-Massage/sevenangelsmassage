@@ -1,4 +1,4 @@
-import {address,check,domain,family,fitCandidateCache,labels,same,types,view} from './native_inventory.mjs';
+import {address,check,domain,family,fitCandidateCache,labels,managedSource,same,types,view} from './native_inventory.mjs';
 import {regionalReader,bunnyAuthorities,bunnyBackup} from './regional_reader.mjs';
 
 const owned=(rows,id,k)=>Object.values(rows).filter(r=>r.type===k&&r.comment===labels[id][k]).map(r=>r.content).sort();
@@ -81,7 +81,7 @@ export function managedReader({context,sourceReady,confirmChange,observations,se
           check(observations);
           const {owner,epoch}=await context();
           check(!signal.aborted);
-          if(!stableCandidate(observations,{owner,epoch,control:control['4'],prior,seed},now))return;
+          if(!stableCandidate(observations,{host:managedSource,owner,epoch,control:control['4'],prior,seed},now))return;
           streak=observations.get(candidateKey);
         }else if(observations)stableCandidate(observations,null,now);
         if(types.some(k=>!same(owned(rows,'4',k),seed[k]))){

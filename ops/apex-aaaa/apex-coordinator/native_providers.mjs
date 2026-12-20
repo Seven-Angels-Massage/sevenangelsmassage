@@ -12,7 +12,7 @@ import {switchReceiver} from './native_actions.mjs';
 // Recovery is a fixed private binding. No caller-selected URLs or automatic retry.
 import {sha256} from './operator_handoff.mjs';
 import {createPrivateBroker} from './private_broker.mjs';
-import {check,same,encode,digest,inventory,ordinary,view,rrsets,pair,recovery,blobSha,timestamp,types,domain} from './native_inventory.mjs';
+import {check,same,encode,digest,inventory,ordinary,view,rrsets,pair,recovery,blobSha,timestamp,types,domain,managedSource} from './native_inventory.mjs';
 import {derive,batch} from './native_plan.mjs';
 const issueRepo='https://api.github.com/repos/Seven-Angels-Massage/sevenangelsmassage';
 // Recovery and issue permissions never share a repository or a token.
@@ -102,7 +102,7 @@ export async function nativeBroker(storage,{admission,credentials,grants,provide
     return inventory(result);
   }
   async function sourceRows(name){
-    check(name==='www.'+domain);
+    check(name===managedSource);
     const {result,result_info:i}=await api('cloudflare',cf+'?name='+name+'&per_page=500&page=1');
     check(Array.isArray(result)&&result.length<=500&&i.count===result.length&&
       i.total_count===result.length&&i.page===1&&i.total_pages===1);

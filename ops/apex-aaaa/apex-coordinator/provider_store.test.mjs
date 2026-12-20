@@ -45,7 +45,7 @@ async function fixture(role,stage='cloudflare',fault=''){
       return cloud?Response.json({success:true}):new Response(null,{status:204});
     }
     if(url===storePath('mirror'))return Response.json(desec);
-    const result=url===storePath('apex')?cloudflare:[{name:'www.'+domain,type:'CNAME',content:'sevenangelsmassage.pages.dev',proxied:true}];
+    const result=url===storePath('apex')?cloudflare:[{name:'cloudflare.'+domain,type:'CNAME',content:'public.r2.dev',proxied:true}];
     return Response.json({result,success:true,result_info:{page:1,total_pages:1,total_count:result.length,count:result.length}});
   };
   const bound={APEX_PRIVATE_ADMISSION:'disabled',APEX_RECOVERY_ROLE:role,APEX_RECOVERY_KEY_PIN:roles[role]};
@@ -59,6 +59,8 @@ for(const role of Object.keys(roles)){
     const {bound,clock,input,sent,env}=await fixture(role);
     await reviewStore(bound,input,clock);
     assert.equal(sent.length,3);
+    assert.equal(new URL(storePath('source')).searchParams.get('name'),'cloudflare.'+domain);
+    assert.equal(sent.filter(([url])=>url===storePath('source')).length,1);
     assert.equal(bound.APEX_PROVIDER_SERVICE.dispatch,undefined);
     const pins=await identifyStore(bound,clock),read=await storeReader(bound,pins,clock);
     for(const args of [['cloudflare',cf,'GET'],['cloudflare',storePath('apex'),'POST'],['desec',storePath('apex'),'GET']])

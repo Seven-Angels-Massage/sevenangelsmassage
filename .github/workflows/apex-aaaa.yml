@@ -24,7 +24,7 @@ on:
         type: boolean
         default: false
       dual_preview:
-        description: "Read-only preview of the www-source dual-provider controller; never writes or sends Chat alerts"
+        description: "Read-only preview of the cloudflare-source dual-provider controller; never writes or sends Chat alerts"
         type: boolean
         default: false
       external_scheduler:

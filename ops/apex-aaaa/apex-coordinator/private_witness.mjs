@@ -2,7 +2,7 @@
 // No downloaded Google service account key, DNS writer or generic proxy.
 // These proposed pool/provider and principal names are NOT provisioned by code.
 import {validateDeployment} from './regional_observer.mjs';
-import {check,exact,digest,types,domain,address,family,same} from './native_inventory.mjs';
+import {check,exact,digest,types,domain,address,family,same,managedSource} from './native_inventory.mjs';
 
 const service='https://sam-apex-ipv6-witness-796339105798.us-central1.run.app';
 const provider='//iam.googleapis.com/projects/796339105798/locations/global/workloadIdentityPools/sam-apex-observer/providers/sam-private-observer';
@@ -81,7 +81,7 @@ function validate(result,request,at,now,mode){
     const pub=mode==='publication';
     const names=['hazel.ns.cloudflare.com','nick.ns.cloudflare.com'];
     if(pub)names.push('ns1.desec.io','ns2.desec.org');
-    check(same(result.authority,{mode,rounds:mode==='start'?4:1,names}));
+    check(same(result.authority,{mode,...(pub?{}:{host:managedSource}),rounds:mode==='start'?4:1,names}));
     delete result.authority;
   }
   check(exact(result,['request','at','started','finished','A','AAAA','results'])&&

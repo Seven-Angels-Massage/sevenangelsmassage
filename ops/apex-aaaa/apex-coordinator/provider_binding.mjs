@@ -1,6 +1,6 @@
 // Private broker interface. A controller cannot select a store, URL or token.
 // The installer pins the two credential fingerprints alongside the Vault.
-import {check,domain,exact,same,inventory,rrsets} from './native_inventory.mjs';
+import {check,domain,exact,same,inventory,rrsets,managedSource,managedTarget} from './native_inventory.mjs';
 import {reviewedRecoveryGrant} from './recovery_binding.mjs';
 
 const pin=v=>typeof v==='string'&&/^[0-9a-f]{64}$/.test(v)&&!/^0+$/.test(v);
@@ -25,7 +25,7 @@ export const cf='https://api.cloudflare.com/client/v4/zones/71c82fe983658e4aea21
 export const ds='https://desec.io/api/v1/domains/'+domain+'/rrsets/';
 const paths=Object.freeze({
   apex:cf+'?name='+domain+'&per_page=500&page=1',
-  source:cf+'?name=www.'+domain+'&per_page=500&page=1',
+  source:cf+'?name='+managedSource+'&per_page=500&page=1',
   mirror:ds+'?subname='
 });
 export async function storeReader(env,pins,clock=Date.now){
@@ -65,7 +65,7 @@ export async function reviewStore(env,input,clock=Date.now){
   check(same(inventory(cfRows),inventory(input.cloudflare))&&!cfRows.some(x=>x.type==='CNAME')&&
     same(dsRows,rrsets(input.desec)));
   const rows=source.filter(x=>['CNAME','A','AAAA'].includes(x.type));
-  check(rows.length===1&&rows[0].name==='www.'+domain&&rows[0].type==='CNAME'&&
-    rows[0].content==='sevenangelsmassage.pages.dev'&&rows[0].proxied===true);
+  check(rows.length===1&&rows[0].name===managedSource&&rows[0].type==='CNAME'&&
+    rows[0].content===managedTarget&&rows[0].proxied===true);
   check(same(await identifyStore(env,clock),pins));
 }

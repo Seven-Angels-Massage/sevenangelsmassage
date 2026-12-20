@@ -2,7 +2,7 @@
 
 Issue #4 controls the Cloudflare-managed apex A and AAAA addresses in both Cloudflare and deSEC. [Issue #25](https://github.com/Seven-Angels-Massage/sevenangelsmassage/issues/25) controls the [Bunny-managed group](README.md#bunny-managed-apex-a-and-aaaa) independently. The serialized GitHub Actions workflow uses the existing one-minute Google Apps Script dispatch. IPv4 apply requires `APEX_A_BACKUP_MODE=enabled` and `EXCLUSIVE_APEX_A_OWNER=true`, plus the existing dual-provider AAAA ownership settings.
 
-STOP can withdraw tagged managed apex records while www is DNS-only and points to Netlify for renewal. Restore the normal proxied Pages target before START.
+STOP can withdraw tagged managed apex records while www is DNS-only and points to Netlify for renewal. START checks the dedicated proxied discovery record independently of www.
 
 ## Ordinary apex A
 
@@ -18,7 +18,7 @@ Use a DNS-only apex AAAA record with TTL 900. Reserve `SAM managed apex IPv6 bac
 
 ## Cloudflare-managed A and AAAA
 
-1. Both families query `www.sevenangelsmassage.com` directly on Cloudflare's Hazel and Nick authorities and check the zone SOA. In Cloudflare, keep www as a proxied CNAME to `sevenangelsmassage.pages.dev`. A deSEC-side www failover does not supply managed addresses. An unchanged known source uses one observation. New, absent or uncertain data uses four rounds five seconds apart, with the same quorum, fallback and confirmed-outage logic. New IPv4 addresses also pass direct apex HTTPS and HSTS checks. AAAA verifies Cloudflare IPv6 ranges.
+1. Both families query `cloudflare.sevenangelsmassage.com` directly on Cloudflare's Hazel and Nick authorities and check the zone SOA. In Cloudflare, keep `cloudflare` as a proxied CNAME to `public.r2.dev`. A www failover on either provider does not supply managed addresses. An unchanged known source uses one observation. New, absent or uncertain data uses four rounds five seconds apart, with the same quorum, fallback and confirmed-outage logic. New IPv4 addresses also pass direct apex HTTPS and HSTS checks. AAAA verifies Cloudflare IPv6 ranges.
 2. Both use saved destination state and scoped API clients. A and AAAA skip management writes when the destinations match. The A step reuses the one Cloudflare API read used for the ordinary mirror. Each family reads the Cloudflare apex through the management API to see the ordinary records. On an unchanged run, each reuses its verified checkpoint and skips the deSEC management API and DNS writes.
 3. Issue #4 START restores verified Cloudflare-managed A and AAAA addresses on both providers. STOP withdraws that group. Ordinary and Bunny-managed apex A continue to reconcile from Cloudflare to deSEC in either state. If a Cloudflare-managed source address already belongs to another group, the existing Cloudflare entry takes precedence.
 4. A confirmed Cloudflare authoritative outage retains Cloudflare's configuration while removing managed addresses from deSEC. Confirmed source NODATA removes the managed addresses from both providers. Inconclusive evidence holds the managed addresses.
@@ -27,7 +27,7 @@ Use a DNS-only apex AAAA record with TTL 900. Reserve `SAM managed apex IPv6 bac
 
 ## Netlify certificate maintenance
 
-Use the [three independent apex controls](README.md#netlify-certificate-maintenance) to withdraw the non-Netlify routes. Once the new A and AAAA answers agree on Hazel, Nick, `ns1.desec.io` and `ns2.desec.org`, wait for the previous TTL and verify recursive resolvers. Issue #32 keeps Netlify's DNS-only A at `75.2.60.5`. Switch `www` to Netlify separately. Restore the normal proxied Pages target before requesting START for the Cloudflare-managed group.
+Use the [three independent apex controls](README.md#netlify-certificate-maintenance) to withdraw the non-Netlify routes. Once the new A and AAAA answers agree on Hazel, Nick, `ns1.desec.io` and `ns2.desec.org`, wait for the previous TTL and verify recursive resolvers. Issue #32 keeps Netlify's DNS-only A at `75.2.60.5`. Switch `www` to Netlify separately. The Cloudflare-managed group can START with www still on Netlify if the dedicated source and all apex checks pass.
 
 ## Credential setup on Windows
 

@@ -78,21 +78,23 @@ class ManagedDiscoveryTests(unittest.TestCase):
                 result = m.child(task,{"state":state,"now":"2026-12-12T00:00:00Z"})
                 self.assertEqual(json.loads(json.dumps(result))["answer"][1],["8.8.8.8"])
 
-    def test_cloudflare_start_child_shares_one_apex_and_one_www_get(self):
+    def test_cloudflare_start_child_shares_one_apex_and_one_alias_get(self):
         import apex_switch as s
         import dual_controller as cf
         from test_apex_switch import row
         rows = [{"id": f"{i:032x}", **value} for i, value in enumerate([
             row("75.2.60.5"), row("99.83.231.61"), row("104.21.65.87", cf.MANAGED_A_COMMENT),
             row("2606:4700:3034::6815:4157", cf.MANAGED_AAAA_COMMENT)], 1)]
-        www = [{"id": "f"*32, "name": cf.SOURCE, "type": "CNAME",
+        alias = [{"id": "f"*32, "name": cf.SOURCE, "type": "CNAME",
                 "content": cf.SOURCE_CNAME, "proxied": True}]
         wanted = {"A": ("104.21.65.87",), "AAAA": ("2606:4700:3034::6815:4157",)}
         barrier = Barrier(2)
         def read(method, *, name=None, payload=None, page=1):
             self.assertEqual((method, payload, page), ("GET", None, 1))
             barrier.wait(timeout=2)
-            data = rows if name == dns.DOMAIN else www
+            data = {dns.DOMAIN: rows, "cloudflare." + dns.DOMAIN: alias,
+                    "www." + dns.DOMAIN: [{"name": "www." + dns.DOMAIN, "type": "CNAME",
+                                           "content": "standby.netlify.app", "proxied": False}]}[name]
             return {"success": True, "result": data,
                     "result_info": {"total_pages": 1, "total_count": len(data)}}
         with (patch.dict(os.environ, {"CLOUDFLARE_APEX_AAAA_TOKEN": "mock"}, clear=True),
@@ -116,14 +118,16 @@ class ManagedDiscoveryTests(unittest.TestCase):
         rows = [{"id": f"{i:032x}", **value} for i, value in enumerate([
             row("75.2.60.5"), row("99.83.231.61"), row("104.21.65.87", cf.MANAGED_A_COMMENT),
             row("2606:4700:3034::6815:4157", cf.MANAGED_AAAA_COMMENT)], 1)]
-        www = [{"id": "f"*32, "name": cf.SOURCE, "type": "CNAME",
+        alias = [{"id": "f"*32, "name": cf.SOURCE, "type": "CNAME",
                 "content": cf.SOURCE_CNAME, "proxied": True}]
         wanted = {"A": ("104.21.65.87",), "AAAA": ("2606:4700:3034::6815:4157",)}
         endpoints = {h: tuple(sorted(dns.BOOTSTRAP[h])) for h in dns.CF_NS}
 
         def read(method, *, name=None, payload=None, page=1):
             self.assertEqual((method, payload), ("GET", None))
-            data = rows if name == dns.DOMAIN else www
+            data = {dns.DOMAIN: rows, "cloudflare." + dns.DOMAIN: alias,
+                    "www." + dns.DOMAIN: [{"name": "www." + dns.DOMAIN, "type": "CNAME",
+                                           "content": "standby.netlify.app", "proxied": False}]}[name]
             return {"success": True, "result": data,
                     "result_info": {"total_pages": 1, "total_count": len(data)}}
 
@@ -158,19 +162,19 @@ class ManagedDiscoveryTests(unittest.TestCase):
                     curl_a.assert_called_once_with(wanted["A"][0])
                     curl_v6.assert_called_once_with(wanted["AAAA"][0])
 
-    def test_shared_start_snapshot_fails_closed_for_either_family_or_www(self):
+    def test_shared_start_snapshot_fails_closed_for_either_family_or_alias(self):
         import apex_switch as s
         import dual_controller as cf
         from test_apex_switch import row
         base = [{"id": f"{i:032x}", **value} for i, value in enumerate([
             row("75.2.60.5"), row("99.83.231.61"), row("104.21.65.87", cf.MANAGED_A_COMMENT),
             row("2606:4700:3034::6815:4157", cf.MANAGED_AAAA_COMMENT)], 1)]
-        www = {"id": "f"*32, "name": cf.SOURCE, "type": "CNAME",
+        alias = {"id": "f"*32, "name": cf.SOURCE, "type": "CNAME",
                "content": cf.SOURCE_CNAME, "proxied": True}
-        for error in ("A", "AAAA", "www"):
+        for error in ("A", "AAAA", "alias"):
             with self.subTest(error=error):
                 rows = [{**item, "content": "bad"} if item["type"] == error else item for item in base]
-                source = [{**www, "proxied": False}] if error == "www" else [www]
+                source = [{**alias, "proxied": False}] if error == "alias" else [alias]
                 def read(method, *, name=None, payload=None, page=1):
                     self.assertEqual(method, "GET")
                     data = rows if name == dns.DOMAIN else source
@@ -183,7 +187,7 @@ class ManagedDiscoveryTests(unittest.TestCase):
                         m.child("switch", {"number": 4})
                     discovery.assert_not_called()
 
-    def test_bunny_start_does_not_read_cloudflare_www_config(self):
+    def test_bunny_start_does_not_read_cloudflare_alias_config(self):
         import apex_switch as s
         import dual_controller as cf
         with (patch.dict(os.environ, {"CLOUDFLARE_APEX_AAAA_TOKEN": "mock"}, clear=True),

@@ -77,7 +77,7 @@ assert.deepEqual(result.desired,JSON.parse(reply.body).result.desired);
         with self.assertRaises(dns.ControllerError):
             obs.observe(self.q,**self.opts)
 
-    def test_bunny_independent_of_www_target(self):
+    def test_bunny_independent_of_cf_source_target(self):
         self.q['scope']='25'
         self.probes.run.return_value=self.f.t.bunny
         self.p.source_ready=Mock(return_value=False)

@@ -327,7 +327,7 @@ def candidates(number, *, token, bunny_checkpoint=None, reserve_probe=None, clou
 def cloudflare_start_ready(token):
     """Provider configuration GETs stay in the parent of warm discovery."""
     # Both family validators consume one complete live apex listing, and
-    # both have the identical www CNAME eligibility requirement. The two
+    # both have the identical discovery CNAME eligibility requirement. The two
     # independent GETs overlap, using separate HTTP sessions.
     with requests.Session() as apex_session, requests.Session() as source_session, ThreadPoolExecutor(max_workers=2) as pool:
         api = cloudflare.Cloudflare(token, session=apex_session, read_attempts=1)
@@ -379,7 +379,7 @@ def cloudflare_start_discover(cloudflare_checkpoint, *, witness=None):
 
 def cloudflare_source(kind, ready, *, initial_discovery=None, witness=None, checkpoint=None):
     if not ready:
-        return "hold", (), "Cloudflare www source configuration is unavailable"
+        return "hold", (), "Cloudflare discovery source configuration is unavailable"
     if kind == "A":
         state = checkpoint if checkpoint is not None else ipv4.Store(*gh_credentials()).restore()[0]
         action, addresses, reason, rounds = ipv4.observe(

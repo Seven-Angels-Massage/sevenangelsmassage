@@ -9,7 +9,7 @@ import math
 import re
 
 SOURCES = {
-    "cloudflare": "www.sevenangelsmassage.com",
+    "cloudflare": "cloudflare.sevenangelsmassage.com",
     "bunny": "sam-apex-redirect.b-cdn.net",
 }
 REDIRECT = "https://www.sevenangelsmassage.com/"

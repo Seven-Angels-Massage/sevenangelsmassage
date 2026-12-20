@@ -1,7 +1,7 @@
 // DNS only. The same wire codec is used by the Worker for recursive
 // corroboration and by the Google witness for direct, nonrecursive checks.
 export function dnsReaders(){
-  const zone='sevenangelsmassage.com',source='www.'+zone;
+  const zone='sevenangelsmassage.com',source='cloudflare.'+zone;
   const cf=['hazel.ns.cloudflare.com','nick.ns.cloudflare.com'];
   const auth=[...cf,'ns1.desec.io','ns2.desec.org'];
   const resolvers=['dns.google','dns.quad9.net','dns.opendns.com'];
@@ -86,7 +86,7 @@ export function dnsReaders(){
     }));
     const good=results.filter(Boolean);
     // Only a nameserver address is bootstrapped by majority. A cached
-    // www answer is diagnostic only, never a candidate or a write veto.
+    // source answer is diagnostic only, never a candidate or a write veto.
     const agreement=good.find(x=>good.filter(y=>equal(x,y)).length>=2);
     requireDNS(!signal.aborted&&agreement&&
       (auth.includes(host)||good.every(x=>equal(x,agreement))));
@@ -123,7 +123,7 @@ export function dnsReaders(){
       }));
       first??=rows[0];requireDNS(rows.every(r=>equal(r,first)));
     }
-    return {...first,authority:{mode,rounds,names}};
+    return {...first,authority:{mode,...(pub?{}:{host:source}),rounds,names}};
   }
   return {question,decode,consensus,corroborate,observe};
 }

@@ -78,7 +78,7 @@ function rotation(dual=false){
       async()=>{confirms++;return confirm;});
     f.cp=plan.checkpoint;return plan;
   }
-  return {tick,steady,single,control,stats:()=>({reads,confirms})};
+  return {tick,steady,single,control,data,stats:()=>({reads,confirms})};
 }
 test('Dec 16 pair to singleton reversals retain the verified set without extra calls',async()=>{
   const r=rotation();
@@ -115,6 +115,18 @@ test('persistent singleton must still pass normal checks and overlap before reti
   const p=await r.tick(300);
   assert.deepEqual(p.mirror,r.single.A);assert.deepEqual(p.retire,[]);
   assert.deepEqual(r.stats(),{reads:11,confirms:1});
+});
+test('old WWW or unlabelled samples cannot complete the dedicated source streak',async()=>{
+  for(const host of ['www.sevenangelsmassage.com',undefined]){
+    const r=rotation();
+    for(const t of [0,60,120,180,240])await r.tick(t);
+    const {identity}=r.data.get('observer-cloud-candidate-v1');
+    assert.equal(identity.host,'cloudflare.sevenangelsmassage.com');
+    if(host)identity.host=host;
+    else delete identity.host;
+    assert.deepEqual((await r.tick(300)).add,[]);
+    assert.equal(r.stats().confirms,0);
+  }
 });
 test('an interrupted, changed or transferred candidate cannot inherit the streak',async()=>{
   for(const reason of ['epoch','actor','revision','gap','clock','other','failure','recovery']){

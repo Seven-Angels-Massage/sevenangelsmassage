@@ -1,5 +1,18 @@
 # Apex DNS controller operations
 
+## Cloudflare discovery in draft PR #45
+
+Both managed families query `cloudflare.sevenangelsmassage.com` at Hazel and Nick.
+The Cloudflare configuration check requires a proxied CNAME to `public.r2.dev`.
+Never use the target’s DNS answers or fall back to `www` during Netlify failover.
+Keep the apex HTTP and HTTPS probes, TLS, HSTS and final redirect to
+`https://www.sevenangelsmassage.com/`. The WWW controller remains independent.
+
+At release, stage the provider readers, observer and Cloud Run witness from the same
+revision before allowing writes. Check the signed source and START results for
+the exact discovery hostname. Older unlabelled authoritative results must hold.
+Reconfirm saved `www` sources in both families while preserving destination history.
+
 ## Current production setup
 
 Python reconciles the complete deSEC apex A and AAAA sets from Cloudflare ordinary records and both managed groups. The `cf-to-desec-sync` Worker checks ordinary apex changes against deSEC and reports them through Telegram. Managed changes go to Google Chat.
@@ -134,7 +147,7 @@ For the bulk credential review, use authorized admin-side GET records for the ex
 
 Issue #32 reads the current ordinary inventory whenever STOP runs. Future DNS-only IPv4 and IPv6 additions with TTL 900 are included automatically. If an ordinary address is added while STOP is active, the next scheduled run adds it to the encrypted recovery artifact before withdrawing it. The artifact is retained for 90 days and uses the existing Cloudflare apex API token for encryption. Complete or manually recover an active STOP before rotating that token or deleting its recovery artifact. If an address was reassigned to a different group during maintenance, inspect the ownership conflict before restoring it.
 
-Use all applicable STOP controls for a Netlify-only window. Switch `www` to Netlify separately, verify the signed A and AAAA answers on all four authoritative nameservers, and wait for the previous TTL to expire. Renew the certificate in Netlify and verify HTTPS on both hostnames. Restore the prior `www` route and reopen just the issues that were open before maintenance. The Cloudflare-managed START requires the normal proxied Pages target.
+Use all applicable STOP controls for a Netlify-only window. Switch `www` to Netlify separately, verify the signed A and AAAA answers on all four authoritative nameservers, and wait for the previous TTL to expire. Renew the certificate in Netlify and verify HTTPS on both hostnames. Restore the prior `www` route and reopen just the issues that were open before maintenance. Cloudflare-managed START checks the dedicated discovery record independently of the current `www` route.
 
 ## Legacy deSEC-only renewal control
 

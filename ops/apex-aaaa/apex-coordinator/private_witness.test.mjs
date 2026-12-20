@@ -48,7 +48,7 @@ function fixtureStore(env,role,getData){
       assert.equal(grant,identity[op==='mirror'?'desec':'cloudflare']);
       if(op==='mirror')return Response.json(getData().desec);
       const result=op==='apex'?getData().cloudflare:[
-        {type:'CNAME',name:'www.'+domain,content:'sevenangelsmassage.pages.dev',proxied:true}];
+        {type:'CNAME',name:'cloudflare.'+domain,content:'public.r2.dev',proxied:true}];
       return Response.json({success:true,result,result_info:{page:1,total_pages:1,count:result.length,total_count:result.length}});
     }
   };
@@ -73,7 +73,9 @@ async function scenario(t,fault='',owner='actions',paired=false){
     authoritative:async mode=>{
       lookups++;
       assert.equal(mode,'start');
-      return {...desired,authority:{mode,rounds:fault==='authority-round'?3:4,
+      return {...desired,authority:{mode,
+        ...(fault==='authority-unlabelled'?{}:{host:(fault==='authority-www'?'www.':'cloudflare.')+domain}),
+        rounds:fault==='authority-round'?3:4,
         names:fault==='authority-name'?['other','nick.ns.cloudflare.com']:['hazel.ns.cloudflare.com','nick.ns.cloudflare.com']}};
     },
     lookup:async()=>{
@@ -362,7 +364,7 @@ test('v2 signs exact authoritative rounds and review cannot enroll or install',a
   assert.deepEqual((await f.execute()).desired,desired);
   assert.equal(f.stats().posts,1);
 });
-for(const fault of ['authority-name','authority-round'])test('hold on signed '+fault,async t=>{
+for(const fault of ['authority-name','authority-round','authority-www','authority-unlabelled'])test('hold on signed '+fault,async t=>{
   const f=await scenario(t,fault);
   await assert.rejects(f.execute());
   assert.equal(f.stats().posts,1);

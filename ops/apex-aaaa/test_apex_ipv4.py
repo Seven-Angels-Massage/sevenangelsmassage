@@ -110,7 +110,7 @@ class Tests(unittest.TestCase):
         before = a.CFIPv4State((d.CFRecord("1" * 32, IPS[0], 900, False),), True, BASE)
         after = a.CFIPv4State((), True, BASE)
         with patch.object(api, "apex_snapshot", side_effect=[before, after]), \
-             patch.object(api, "snapshot", side_effect=AssertionError("STOP must not read www")), \
+             patch.object(api, "snapshot", side_effect=AssertionError("STOP must not read the source")), \
              patch.object(api, "request") as req:
             with self.assertRaisesRegex(d.CFError, "CF_SCOPE_GUARD"):
                 api.replace(before, IPS, guard=lambda: True, stop=True)
@@ -217,7 +217,7 @@ class Tests(unittest.TestCase):
         state["source"] = list(IPS)
         state["providers"]["desec"]=list(IPS)
         migrated=a.validate(state)
-        self.assertEqual(migrated["source_owner"], "www." + c.DOMAIN)
+        self.assertEqual(migrated["source_owner"], "cloudflare." + c.DOMAIN)
         self.assertIsNone(migrated["source"])
         self.assertEqual(migrated["providers"]["desec"],sorted([*BASE,*IPS]))
         self.assertIsNone(migrated["baseline"])
@@ -225,7 +225,7 @@ class Tests(unittest.TestCase):
 
     def test_previous_source_keeps_verified_ipv4_destinations(self):
         _, state, *_ = self.run_case()
-        state.pop("source_owner")
+        state["source_owner"] = "www." + c.DOMAIN
         state["source"] = list(IPS)
         migrated = a.validate(state)
         self.assertIsNone(migrated["source"])

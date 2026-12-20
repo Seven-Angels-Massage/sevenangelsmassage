@@ -118,13 +118,13 @@ def observe(challenge, *, planner, probes, checkpoint, reserve, signer, settled_
 
     control, cp, before, initial = fresh()
     payload = warm_checkpoint.validated(cp['payload'])
-    needs_www = scope=='4' or scope=='routine' and control['4']['mode']=='START'
-    if needs_www:
+    needs_cf_source = scope=='4' or scope=='routine' and control['4']['mode']=='START'
+    if needs_cf_source:
         check_source = planner.source_ready
         ready = check_source()
         require(ready is True, 'Source configuration held')
         if scope=='routine':
-            # One separate www eligibility result for both address families.
+            # One separate discovery CNAME eligibility result for both address families.
             planner.source_ready = lambda: ready
     evidence = {'sourceReady':True,'verified':{},'retirementVerified':{}}
     candidates = {}
@@ -190,7 +190,7 @@ def observe(challenge, *, planner, probes, checkpoint, reserve, signer, settled_
     changing = scope in ('4','25') or proposal.plan is not None
     if changing and scope in ('routine','bunny'):
         require(digest(independent_source())==q['source'], 'Source inventory changed')
-    if needs_www and changing:
+    if needs_cf_source and changing:
         require(check_source() is True, 'Source changed')
     fresh()
     raw=json.dumps({'challenge':q,'result':evidence},sort_keys=True,separators=(',',':'),

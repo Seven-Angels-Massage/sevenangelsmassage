@@ -1,6 +1,7 @@
 // Cloudflare Durable Object only. No Node imports or controller-selected URLs.
 import {sha256,snapshot} from './operator_handoff.mjs';
 export const domain='sevenangelsmassage.com', protectedA='75.2.60.5';
+export const managedSource='cloudflare.'+domain, managedTarget='public.r2.dev';
 export const protectedAddresses=Object.freeze([protectedA,'99.83.231.61']);
 export const types=['A','AAAA'];
 export const labels={'4':{A:'SAM managed apex IPv4 backup',AAAA:'SAM managed apex IPv6 backup'},

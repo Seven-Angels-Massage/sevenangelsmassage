@@ -9,7 +9,7 @@ const { performance } = require("node:perf_hooks");
 
 const DOMAIN = "sevenangelsmassage.com";
 const SOURCES = Object.freeze({
-  cloudflare: "www." + DOMAIN,
+  cloudflare: "cloudflare." + DOMAIN,
   bunny: "sam-apex-redirect.b-cdn.net",
 });
 const CONTROLS = Object.freeze([

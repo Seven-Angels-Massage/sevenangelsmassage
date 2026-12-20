@@ -3,7 +3,7 @@ import {routineHeadroom} from './routine_store.mjs';
 // claims. No script can pass in a URL, reader implementation or storage key.
 import {isolatedObserver} from './observer_binding.mjs';
 import {regionalResolver} from './regional_observer.mjs';
-import {check,digest,domain,same} from './native_inventory.mjs';
+import {check,digest,domain,same,managedSource,managedTarget} from './native_inventory.mjs';
 import {witnessProfile} from './private_witness.mjs';
 
 const storeKey='observer-installation-v2';
@@ -91,11 +91,11 @@ export function observerCapabilities(storage,readSource,readInventory,clock=Date
     async function ready(){
       const state=context();
       check(['4','routine'].includes(q.scope)&&state.control['4'].mode==='START'&&++sourceCalls<=2);
-      const rows=await readSource('www.'+domain);
+      const rows=await readSource(managedSource);
       context();
       const cn=rows.filter(r=>['A','AAAA','CNAME'].includes(r.type));
-      return cn.length===1&&cn[0].name==='www.'+domain&&cn[0].type==='CNAME'&&
-        cn[0].content==='sevenangelsmassage.pages.dev'&&cn[0].proxied===true;
+      return cn.length===1&&cn[0].name===managedSource&&cn[0].type==='CNAME'&&
+        cn[0].content===managedTarget&&cn[0].proxied===true;
     }
     async function confirm(){
       const s=context();

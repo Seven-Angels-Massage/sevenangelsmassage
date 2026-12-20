@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {dnsReaders} from './authority_dns.mjs';
 const {question,decode,consensus,observe}=dnsReaders();
-const zone='sevenangelsmassage.com',source='www.'+zone;
+const zone='sevenangelsmassage.com',source='cloudflare.'+zone;
 const u=n=>[n>>8&255,n&255],d=n=>[...u(n>>>16),...u(n)];
 const name=s=>[...s.split('.').flatMap(l=>[l.length,...Buffer.from(l)]),0];
 const signal=new AbortController().signal;
@@ -58,6 +58,10 @@ test('four agreeing source rounds and direct signed publication on four servers'
   const data=await observe('start',signal,query,bootstrap,async ms=>waits.push(ms));
   assert.deepEqual(waits,[700,700,700]);assert.equal(calls.length,24);
   assert.equal(data.authority.names.length,2);
+  assert.equal(data.authority.host,source);
+  for(const type of [1,28]){
+    assert.deepEqual(calls.filter(([,k])=>k===type).map(([name])=>name),Array(8).fill(source));
+  }
   assert.equal(calls.filter(x=>x[1]===6).length,8);
   calls.length=0;
   const pub=await observe('publication',signal,query,bootstrap);
@@ -91,7 +95,7 @@ test('one question per authority at a time, alternating its addresses on each ro
   assert.deepEqual(used,['1','2','3','4','1','2','3','4']);
 });
 
-test('signed routine source queries only authorities for www, despite one divergent NS bootstrap',async()=>{
+test('signed routine source queries only authorities for the dedicated cloudflare name, despite one divergent NS bootstrap',async()=>{
   const names=[],queries=[];
   const bootstrapOnly=async(url,{body})=>{
     const name=host(body);
@@ -105,6 +109,8 @@ test('signed routine source queries only authorities for www, despite one diverg
   },bootstrapOnly);
   assert.equal(names.length,6);
   assert.equal(queries.length,6);
+  assert.equal(r.authority.host,source);
+  assert.equal(queries.some(([n])=>n==='www.'+zone),false);
   assert.equal(queries.filter(([n])=>n===source).length,4);
   assert.equal(r.authority.names.length,2);
   await assert.rejects(observe('source',signal,async(ip,p)=>answer(p,{aa:false}),bootstrap));

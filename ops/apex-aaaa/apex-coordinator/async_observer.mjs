@@ -111,7 +111,7 @@ async function cloudflareStart(read,payload,signal,corroborate){
 async function evidence(read,q,initial,sample,control,cp,spend,signal,corroborate,publication,sourceSample){
   const result={sourceReady:true,publicationVerified:true,verified:{},retirementVerified:{}};
   const needsSource=q.scope==='4'||q.scope==='routine'&&control['4'].mode==='START';
-  // Steady-state DNS discovery needs no www API read. Check the source
+  // Steady-state DNS discovery needs no source configuration API read. Check the source
   // before managed qualification and again before accepting any change.
   let source;
   const ready=()=>source??=Promise.resolve(read.sourceReady(signal)).then(ok=>check(ok===true));

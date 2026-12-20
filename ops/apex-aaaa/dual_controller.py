@@ -229,7 +229,7 @@ class Cloudflare:
 
     def source_ready(self):
         cn = [r for r in self.list_name(SOURCE) if r.get("type") in {"A", "AAAA", "CNAME"}]
-        return (len(cn) == 1 and cn[0].get("type") == "CNAME"
+        return (len(cn) == 1 and cn[0].get("name") == SOURCE and cn[0].get("type") == "CNAME"
                 and cn[0].get("content") == SOURCE_CNAME and cn[0].get("proxied") is True)
 
     def snapshot(self):

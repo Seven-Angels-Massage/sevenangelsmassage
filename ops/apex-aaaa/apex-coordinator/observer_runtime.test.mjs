@@ -55,8 +55,8 @@ test('broker read capabilities are fixed, time limited and cannot be replayed',a
   store.kv.put('apex-v1',state);store.kv.put('routine-checkpoint-v1',{generation:1});
   let calls=0,late;
   const cap=observerCapabilities(store,async name=>{
-    assert.equal(name,'www.'+domain);
-    return [{name,type:'CNAME',content:'sevenangelsmassage.pages.dev',proxied:++calls===1}];
+    assert.equal(name,'cloudflare.'+domain);
+    return [{name,type:'CNAME',content:'public.r2.dev',proxied:++calls===1}];
   },async()=>({ok:true}),()=>1);
   await cap({body:JSON.stringify({challenge:q})},async(context,ready,confirm)=>{
     late=context;

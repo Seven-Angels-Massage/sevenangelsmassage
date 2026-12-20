@@ -14,7 +14,7 @@ def sample():
     return {
         "passed": True,
         "discovery": [
-            {"label": "cloudflare", "host": "www.sevenangelsmassage.com", "values": [CF1, CF2]},
+            {"label": "cloudflare", "host": "cloudflare.sevenangelsmassage.com", "values": [CF1, CF2]},
             {"label": "bunny", "host": "sam-apex-redirect.b-cdn.net", "values": [BUNNY]},
         ],
         "results": [
@@ -28,6 +28,11 @@ def sample():
 
 
 class WitnessEvidenceTests(TestCase):
+    def test_same_addresses_from_www_are_not_discovery_evidence(self):
+        report = sample()
+        report["discovery"][0]["host"] = "www.sevenangelsmassage.com"
+        self.assertFalse(corroborates("cloudflare", [CF1, CF2], report))
+
     def test_both_managed_groups_exact_sets(self):
         self.assertTrue(corroborates("cloudflare", [CF2, CF1], sample()))
         self.assertTrue(corroborates("bunny", [BUNNY], sample()))
