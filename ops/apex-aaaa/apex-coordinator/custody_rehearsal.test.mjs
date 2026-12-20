@@ -1052,3 +1052,39 @@ for(const fault of ['missing ledger','missing checkpoint history','incomplete mi
     f.reopen();assert.deepEqual(f.kv.list({limit:1}),[]);
   });
 }
+
+import {reviewSnapshot,reviewSignedSnapshot} from './release_review.mjs';
+import {encode as canonicalFile} from './native_inventory.mjs';
+import {reviewedPin,reviewedRecoveryGrant} from './recovery_binding.mjs';
+test('release review binds both exact files and all signed minutes without installing',async t=>{
+  const f=await deployableFixture(t,true),{env,input,manifest}=f;
+  const pin=reviewedPin('enrollment');
+  Object.assign(env,{APEX_RECOVERY_ROLE:'enrollment',APEX_RECOVERY_KEY_PIN:pin});
+  env.APEX_RECOVERY_SERVICE.identify=()=>reviewedRecoveryGrant('enrollment',pin);
+  Object.assign(input.payload.A,{pending:[],alert:null});
+  input.payload.bunny.pending=[];
+  Object.assign(manifest,(await prepareBaseline(input)).manifest,await prepareCustody(env));
+  const file=canonicalFile(input.saved);
+  const sign=async()=>f.managed.sign((await f.signFirst()).body);
+  const options={env,input,manifest,ordinaryFile:file,recoveryFile:file,envelope:await sign(),clock:()=>now};
+  const result=await reviewSignedSnapshot(options);
+  assert.equal(result.buckets,64);
+  assert.equal(result.reserved,130);
+  assert.equal(result.installed,false);
+  assert.equal(result.manifestDigest,await sha256(snapshot(manifest)));
+  await assert.rejects(reviewSnapshot({...options,recoveryFile:file+'\n'}));
+  await assert.rejects(reviewSignedSnapshot({...options,clock:()=>now+30001}));
+  await assert.rejects(reviewSignedSnapshot({...options,env:{...env,APEX_PRIVATE_ADMISSION:'enabled'}}));
+  for(const q of [input.payload.A.pending,input.payload.bunny.pending,input.payload.alerts]){
+    q.push('unsettled');await assert.rejects(reviewSnapshot(options));q.pop();
+  }
+  input.payload.A.providers.desec=[];
+  await assert.rejects(reviewSignedSnapshot(options));
+  input.payload.A.providers.desec=input.desec.find(r=>r.type==='A').records.slice().sort();
+  const first=Math.floor(now/60000)-63;
+  manifest.probeHistory.minutes[first]=1;
+  await assert.rejects(reviewSignedSnapshot(options));
+  delete manifest.probeHistory.minutes[first];
+  await assert.rejects(reviewSignedSnapshot({...options,envelope:await sign()}));
+  assert.deepEqual(f.kv.list({limit:1}),[]);
+});

@@ -125,7 +125,9 @@ Each issue is an independent request. Close it for STOP and reopen it for START.
 | --- | --- | --- |
 | [#4 Cloudflare-managed](https://github.com/Seven-Angels-Massage/sevenangelsmassage/issues/4) | Only Cloudflare-managed apex A and AAAA | Freshly confirmed Cloudflare source addresses |
 | [#25 Bunny-managed](https://github.com/Seven-Angels-Massage/sevenangelsmassage/issues/25) | Only Bunny-managed apex A and AAAA | Freshly confirmed Bunny source addresses |
-| [#32 Ordinary](https://github.com/Seven-Angels-Massage/sevenangelsmassage/issues/32) | Only ordinary, DNS-only apex A and AAAA other than Netlify's `75.2.60.5` | The ordinary records saved by STOP, including their TTLs, comments and tags |
+| [#32 Ordinary](https://github.com/Seven-Angels-Massage/sevenangelsmassage/issues/32) | Only ordinary, DNS-only apex A and AAAA except the protected Netlify pair `75.2.60.5` and `99.83.231.61` | The ordinary records saved by STOP, including their TTLs, comments and tags |
+
+Both Netlify addresses must remain present during START and STOP. They are excluded from ordinary state and recovery. If either is missing, hold the switch and investigate before retrying.
 
 An issue change starts an event-driven write job. The periodic controllers share the write queue. Automatic ticks keep at most one pending run. The controller defers the ordinary publication audit and the scheduled Bunny survey if an explicit switch is pending or incomplete when either would start. After validating both families, the job sends one Cloudflare batch and then sends the two scoped deSEC RRset requests in parallel. Managed START still requires validated source addresses for both families. The run summary records time to runner configuration, controller setup, switch apply, and total time to the API outcome. The separate authoritative check records the observed addresses and verification result for each nameserver endpoint, and when the check completed.
 

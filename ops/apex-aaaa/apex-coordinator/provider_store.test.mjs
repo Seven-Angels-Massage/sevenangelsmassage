@@ -52,7 +52,7 @@ async function fixture(role,stage='cloudflare',fault=''){
   const readOnly=protectedStore(ctx,env,{clock,send});
   const service=protectedStore(ctx,env,{clock,send,rehearsal:{consume:seal=>permits.delete(seal),transport:send}});
   const dispatch=()=>submitClaim(service,role,grant,claim,before,initial,target);
-  return {bound:{...bound,APEX_PROVIDER_SERVICE:readOnly},clock,env,service,dispatch,request,sent,input:{cloudflare,desec}};
+  return {ctx,send,bound:{...bound,APEX_PROVIDER_SERVICE:readOnly},clock,env,service,dispatch,request,sent,input:{cloudflare,desec}};
 }
 for(const role of Object.keys(roles)){
   test(role+' binds only the reviewed Vault and fixed provider reads',async()=>{
@@ -98,4 +98,24 @@ for(const role of Object.keys(roles)){
       assert.equal(sent.length,1);
     });
   }
+}
+
+import {adapter} from './recovery_adapter.mjs';
+for(const role of Object.keys(roles))for(const stage of ['cloudflare','desec']){
+  test(role+' private adapter permits fixed reads but denies '+stage+' before submission',async()=>{
+    const {bound,ctx,env,send,clock,input,sent,request}=await fixture(role,stage);
+    const id='1'.repeat(64);
+    ctx.id.equals=x=>x===id;
+    env.STORE.idFromName=name=>name==='sam-apex-provider-v1/'+role?id:null;
+    Object.assign(env,{ID:id,LANE:role});
+    const host=adapter(ctx,env,role,'provider',{clock,send});
+    const broker={...bound,APEX_ORDINARY_ADMISSION:'enabled',APEX_PROVIDER_SERVICE:host};
+    await reviewStore(broker,input,clock);
+    assert.equal(sent.length,3);
+    await assert.rejects(host.dispatch({...request,scope:'ordinary'}));
+    assert.ok(sent.every(([,method])=>method==='GET'));
+    assert.equal(sent.length,3);
+    env.ADMISSION='managed-and-ordinary';
+    await assert.rejects(host.identify());
+  });
 }

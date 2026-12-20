@@ -1,4 +1,6 @@
-// Private setup host only. No key export, controller input or provider calls.
+// Private setup and read-only rollback issuer.
+import {reviewedIdentity,reviewedPin} from "./recovery_binding.mjs";
+import {recoveryService} from "./recovery_service.mjs";
 import {createPrivateKey, createPublicKey, createHash, randomBytes, timingSafeEqual} from 'node:crypto';
 import {Buffer} from 'node:buffer';
 
@@ -85,5 +87,31 @@ export async function prove(env,objectId,row,id,pin){
     const challenge=Buffer.from(slot+'\n'+nonce());
     check(!key.extractable && await crypto.subtle.verify(alg,peer,
       await crypto.subtle.sign(alg,key,challenge),challenge));
+  }finally{raw.fill(0);}
+}
+
+// Private rollback issuer only. The service fixes the app and installation
+// from the reviewed SPKI. No unwrapped handle crosses the RPC boundary.
+export async function standbyReader(env,objectId,row,until){
+  const pin=reviewedPin('rollback');
+  check(row.id===reviewedIdentity('rollback',pin).app&&match(row.pin,pin)&&
+    match(env.PRIMARY_PIN,reviewedPin('enrollment')));
+  const raw=await open(env,objectId,'standby',row);
+  try{
+    const pair=parse(raw);
+    check(match(pair.pin,pin));
+    const algorithm={name:'RSASSA-PKCS1-v1_5',hash:'SHA-256'};
+    const start=Date.now();
+    check(Number.isSafeInteger(until)&&until>start&&until-start<=300000);
+    return await recoveryService({role:'rollback',allowWrite:false,
+      key:pair.key.toCryptoKey(algorithm,false,['sign']),
+      publicKey:pair.peer.toCryptoKey(algorithm,true,['verify']),
+      send(url,options){
+        if(options.method==='POST'){
+          const now=Date.now();
+          check(start<=now&&now<until);
+        }
+        return fetch(url,options);
+      }});
   }finally{raw.fill(0);}
 }
