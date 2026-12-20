@@ -5,11 +5,11 @@ from zoneinfo import ZoneInfo
 
 import chat_notify as chat
 import controller as dns
+from desec_atomic import PROTECTED_A as PROTECTED, PROTECTED_ADDRESSES
 
 PROVIDERS = {"cloudflare": "Cloudflare", "desec": "deSEC"}
 FAMILIES = ("A", "AAAA")
 GROUPS = {4: "Cloudflare-managed", 25: "Bunny-managed", 32: "Ordinary"}
-PROTECTED = "75.2.60.5"
 
 
 def make_receipt(targets, previous, number, expected, event_time, elapsed):
@@ -64,7 +64,7 @@ def validate_receipt(receipt, event, normalize):
             target = normalize[kind](values[kind])
             added, removed = (set(normalize[kind](delta[key])) for key in ("added", "removed"))
             if (not added.issubset(target) or removed.intersection(target)
-                    or (kind == "A" and PROTECTED not in target)):
+                    or (kind == "A" and not PROTECTED_ADDRESSES.issubset(target))):
                 invalid()
             targets[provider][kind] = target
     return targets

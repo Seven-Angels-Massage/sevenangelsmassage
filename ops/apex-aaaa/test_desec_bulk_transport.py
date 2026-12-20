@@ -7,7 +7,7 @@ class TransportTests(unittest.TestCase):
     def setUp(self):
         self.session=Mock(); self.session.request.return_value.status_code=204
         self.api=BulkTransport('fake-test-token',self.session,OSError)
-        self.payload=[{'subname':'','type':'A','records':['75.2.60.5'],'ttl':900},{'subname':'','type':'AAAA','records':[]}]
+        self.payload=[{'subname':'','type':'A','records':['75.2.60.5', '99.83.231.61'],'ttl':900},{'subname':'','type':'AAAA','records':[]}]
     def test_bulk(self):
         self.api.request('PATCH',BULK_URL,self.payload)
         self.session.request.assert_called_once()
@@ -32,17 +32,17 @@ class TransportTests(unittest.TestCase):
     def test_combined_read_and_absence(self):
         import controller as c
         row = {"type":"A","domain":c.DOMAIN,"subname":"","ttl":900,
-               "records":["75.2.60.5"],"touched":"2026-12-12T00:00:00Z"}
+               "records":["75.2.60.5", "99.83.231.61"],"touched":"2026-12-12T00:00:00Z"}
         r = self.session.request.return_value
         r.status_code=200; r.headers={}; r.json.return_value=[row]
-        self.assertEqual(self.api.snapshot_pair(), {"A": c.Snapshot(("75.2.60.5",),900,row["touched"]), "AAAA": None})
+        self.assertEqual(self.api.snapshot_pair(), {"A": c.Snapshot(("75.2.60.5", "99.83.231.61",),900,row["touched"]), "AAAA": None})
         self.session.request.assert_called_once()
         self.assertEqual(self.session.request.call_args.kwargs["params"], {"subname":""})
 
     def test_combined_read_rejects_partial_or_wrong_inventory(self):
         import controller as c
         row = {"type":"A","domain":c.DOMAIN,"subname":"","ttl":900,
-               "records":["75.2.60.5"],"touched":"2026-12-12T00:00:00Z"}
+               "records":["75.2.60.5", "99.83.231.61"],"touched":"2026-12-12T00:00:00Z"}
         r = self.session.request.return_value
         r.status_code=200
         for headers, rows in (({"Link":"next"}, [row]), ({}, [row,row]), ({}, [{**row,"subname":"www"}]),

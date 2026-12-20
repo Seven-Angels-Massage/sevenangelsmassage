@@ -6,8 +6,8 @@ from switch_atomic_adapter import apply_verified_switch, AtomicUpdateError
 
 class SwitchAdapterTests(unittest.TestCase):
     def setUp(self):
-        self.before = {'A': NS(records=('75.2.60.5',),ttl=900), 'AAAA': None}
-        self.after = {'A': NS(records=('75.2.60.5','192.0.2.1'),ttl=900), 'AAAA': NS(records=('2001:db8::1',),ttl=900)}
+        self.before = {'A': NS(records=('75.2.60.5', '99.83.231.61',),ttl=900), 'AAAA': None}
+        self.after = {'A': NS(records=('75.2.60.5', '99.83.231.61','192.0.2.1'),ttl=900), 'AAAA': NS(records=('2001:db8::1',),ttl=900)}
         self.clients = {k: NS(snapshot=Mock(side_effect=[self.before[k],self.after[k]])) for k in self.before}
         self.plan = NS(cloudflare_target={'192.0.2.1': {'type':'A'}},desec_targets={k:v.records for k,v in self.after.items()})
         self.inventory = Mock(return_value={'192.0.2.1':('id',{'type':'A'})})

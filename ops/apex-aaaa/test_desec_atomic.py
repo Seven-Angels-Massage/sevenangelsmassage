@@ -15,9 +15,9 @@ class ApiError(Exception):
 
 class AtomicTests(unittest.TestCase):
     def setUp(self):
-        self.initial = {'A': Snapshot(('192.0.2.1', '75.2.60.5')), 'AAAA': Snapshot(('2001:db8::1',))}
+        self.initial = {'A': Snapshot(('192.0.2.1', '75.2.60.5', '99.83.231.61')), 'AAAA': Snapshot(('2001:db8::1',))}
         self.live = self.initial.copy()
-        self.targets = {'A': ('192.0.2.2', '75.2.60.5'), 'AAAA': ('2001:db8::2',)}
+        self.targets = {'A': ('192.0.2.2', '75.2.60.5', '99.83.231.61'), 'AAAA': ('2001:db8::2',)}
         self.guard = Mock(return_value=True)
         self.request = Mock(side_effect=self.write)
     def write(self, method, url, payload):
@@ -68,7 +68,7 @@ class AtomicTests(unittest.TestCase):
     def test_current_intent_retry_rejects_source_drift(self):
         self.retry_current = True
         def drift(*args):
-            self.live['A'] = Snapshot(('75.2.60.5','192.0.2.99'))
+            self.live['A'] = Snapshot(('75.2.60.5', '99.83.231.61','192.0.2.99'))
             raise ApiError(True)
         self.request.side_effect = drift
         with self.assertRaises(AtomicUpdateError):
@@ -149,11 +149,11 @@ class AtomicTests(unittest.TestCase):
         self.request.assert_not_called()
     def test_large_rrsets(self):
         self.targets['AAAA'] = tuple(f'2001:db8::{i:x}' for i in range(65))
-        self.targets['A'] = ('75.2.60.5',) + tuple(f'192.0.2.{i}' for i in range(1,65))
+        self.targets['A'] = ('75.2.60.5', '99.83.231.61',) + tuple(f'192.0.2.{i}' for i in range(1,65))
         self.assertTrue(self.apply())
-        self.assertEqual([len(x['records']) for x in self.request.call_args.args[2]], [65,65])
+        self.assertEqual([len(x['records']) for x in self.request.call_args.args[2]], [66,65])
     def test_unfamiliar_prefixes(self):
-        self.targets = {'A': ('75.2.60.5', '203.0.113.250'), 'AAAA': ('2001:db8:abcd::1234', 'fd00::1')}
+        self.targets = {'A': ('75.2.60.5', '99.83.231.61', '203.0.113.250'), 'AAAA': ('2001:db8:abcd::1234', 'fd00::1')}
         self.assertTrue(self.apply())
     def test_equivalent_ipv6_spelling(self):
         self.targets['AAAA'] = ('2001:0db8:0000:0000:0000:0000:0000:0001',)

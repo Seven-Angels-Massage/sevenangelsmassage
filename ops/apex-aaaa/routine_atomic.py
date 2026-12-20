@@ -11,7 +11,7 @@ from threading import Lock
 from typing import Callable
 
 import controller as dns
-from desec_atomic import apply_atomic, AtomicUpdateError, BULK_URL, KINDS, PROTECTED_A
+from desec_atomic import apply_atomic, AtomicUpdateError, BULK_URL, KINDS, PROTECTED_ADDRESSES
 from desec_bulk_transport import BulkAPIError
 from provider_settlement import readback_matches
 from apex_priority import guard_mutation
@@ -125,7 +125,7 @@ class RoutineBulk:
         if not any(plan.change for plan in plans.values()):
             return changed
         active = {kind: plan for kind, plan in plans.items() if plan.initial is not None}
-        if set(active) != set(KINDS) or PROTECTED_A not in active["A"].initial.baseline:
+        if set(active) != set(KINDS) or not PROTECTED_ADDRESSES.issubset(active["A"].initial.baseline):
             raise dns.ControllerError("Both Cloudflare inventories and protected apex required")
 
         def read_both():
@@ -254,7 +254,7 @@ class RoutineBulk:
     def _apply(self):
         plans = self.plans
         targets = {kind: plans[kind].target for kind in KINDS}
-        if PROTECTED_A not in targets["A"]:
+        if not PROTECTED_ADDRESSES.issubset(targets["A"]):
             raise dns.ControllerError("Protected apex address missing")
         if not any(plan.needs_read for plan in plans.values()):
             # Existing verified checkpoints: do not touch deSEC on an unchanged tick.
