@@ -16,7 +16,10 @@ const audience='https:'+provider;
 // Unknown production releases must never fall through to the default route.
 function endpointFor(deployment){
   if(!deployment?.release?.startsWith('sam-apex-ipv6-witness-prod-'))return service+'/v1/cloudflare';
-  check(deployment.release==='sam-apex-ipv6-witness-prod-02'&&deployment.version===1);
+  check(deployment.version===1);
+  if(deployment.release==='sam-apex-ipv6-witness-prod-03')
+    return 'https://prod03---sam-apex-ipv6-witness-796339105798.us-central1.run.app/v1/cloudflare';
+  check(deployment.release==='sam-apex-ipv6-witness-prod-02');
   return 'https://prod---sam-apex-ipv6-witness-796339105798.us-central1.run.app/v1/cloudflare';
 }
 const bytes=s=>new TextEncoder().encode(s);
