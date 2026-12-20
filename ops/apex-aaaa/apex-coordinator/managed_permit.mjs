@@ -1,6 +1,6 @@
 // Broker-local authority. Only redemption is available on the separate,
 // private provider return binding. Never expose arming through an RPC.
-import {check,digest,exact,labels,ordinary,pair,same,view,protectedA,types} from './native_inventory.mjs';
+import {check,digest,exact,labels,ordinary,pair,same,view,protectedAddresses,types} from './native_inventory.mjs';
 import {isOrdinary,ordinaryScope} from './ordinary_scope.mjs';
 import {validatePrior} from './ordinary_recovery.mjs';
 import {transition} from './state.mjs';
@@ -12,7 +12,7 @@ export function managedScope(s){
   check((a.kind==='switch'&&['4','25'].includes(a.issue)||a.kind==='routine')&&
     a.plan.ordinaryCheckpoint===null&&exact(j.targets,stages)&&exact(a.stages,stages));
   const before=view(j.before),after=j.targets.cloudflare;
-  const protectedIPs=new Set([protectedA,...(s.ordinaryCheckpoint?.records??[])]);
+  const protectedIPs=new Set([...protectedAddresses,...(s.ordinaryCheckpoint?.records??[])]);
   for(const [ip,r] of Object.entries(before))if(ordinary(r))protectedIPs.add(ip);
   for(const ip of new Set([...Object.keys(before),...Object.keys(after)])){
     if(before[ip]&&after[ip]){check(same(before[ip],after[ip]));continue;}

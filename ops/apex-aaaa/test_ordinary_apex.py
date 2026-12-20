@@ -24,7 +24,7 @@ CLOUDFLARE = entry(2, "A", "104.21.65.87", dual_controller.MANAGED_A_COMMENT)
 BUNNY = entry(3, "AAAA", "2400:52e0:1500::1092:1", ordinary.BUNNY_COMMENTS["AAAA"])
 RENDER = {**entry(4, "A", "216.24.57.1", "Render"), "tags": ["vendor:render"]}
 FASTLY = entry(5, "AAAA", "2a04:4e42::498", "Fastly")
-KEEP = [NETLIFY, CLOUDFLARE, BUNNY]
+KEEP = [NETLIFY, entry(91, "A", "99.83.231.61", "Netlify"), CLOUDFLARE, BUNNY]
 
 
 class OrdinaryControlTests(TestCase):

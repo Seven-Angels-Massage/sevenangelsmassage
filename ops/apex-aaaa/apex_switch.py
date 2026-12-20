@@ -83,13 +83,13 @@ def plan_switch(number, state, rows, snapshots, *, journal=None, desired=None, h
             selected |= wanted.keys()
     # A different group's current Cloudflare metadata takes precedence over
     # historical attribution. Never delete Netlify or a deSEC-only unknown IP.
-    owned = (set(selected) | set(history) | known_ordinary.keys()) - {ordinary.NETLIFY_ADDRESS}
+    owned = (set(selected) | set(history) | known_ordinary.keys()) - ordinary.PROTECTED_ADDRESSES
     if state.state == "closed":
         owned -= target.keys()
     targets = {}
     for kind, snapshot in snapshots.items():
         current = set(snapshot.records if snapshot else ())
-        if kind == "A" and ordinary.NETLIFY_ADDRESS not in current:
+        if kind == "A" and not ordinary.PROTECTED_ADDRESSES.issubset(current):
             raise dns.ControllerError("The protected Netlify record is missing from deSEC")
         changes = {ip for ip in selected if ip in target and target[ip]["type"] == kind}
         if state.state == "closed":
@@ -97,13 +97,15 @@ def plan_switch(number, state, rows, snapshots, *, journal=None, desired=None, h
         elif number == ordinary.ISSUE_NUMBER:
             # Retired ordinary addresses are verified prior ownership; never
             # remove a currently live address belonging to another group.
-            retired = set(history) - target.keys() - {ordinary.NETLIFY_ADDRESS}
+            retired = set(history) - target.keys() - ordinary.PROTECTED_ADDRESSES
             values = (current - retired) | changes
         else:
             values = current | changes
         targets[kind] = VALIDATE[kind](sorted(values))
         # Keep unrelated Cloudflare records and respect the signed apex set limits.
         VALIDATE[kind](sorted(ip for ip, row in target.items() if row["type"] == kind))
+    if any(ip not in live or target.get(ip) != live[ip] for ip in ordinary.PROTECTED_ADDRESSES):
+        raise dns.ControllerError("Protected Netlify pair changed")
     return Plan(batch, target, targets)
 
 

@@ -24,7 +24,7 @@ class Emergency(unittest.TestCase):
                     '32': {'A': ['216.24.57.1'], 'AAAA': ['2604:2dc0:100:307b::1']}}
         self.pair = {k: dict(ttl=900, touched='v1', records=[row[k][0] for row in self.inv.values()])
                      for k in e.KINDS}
-        self.pair['A']['records'] += [e.PROTECTED_A, '1.1.1.1']
+        self.pair['A']['records'] += [*e.PROTECTED_ADDRESSES, '1.1.1.1']
         self.vector = {k: dict(mode='STOP', revision='1') for k in e.GROUPS}
         self.grant = 'a' * 64
         self.audit = dict(at=100, incident='b'*32, broker_revoked=True, drained=True,
@@ -127,12 +127,12 @@ class Emergency(unittest.TestCase):
             self.assertEqual(e.execute(*self.request(issue), **self.options),'desec-only-verified')
             if i==3:
                 self.assertIsNone(self.pair['AAAA'])
-                self.assertEqual(set(self.pair['A']['records']),{e.PROTECTED_A,'1.1.1.1'})
+                self.assertEqual(set(self.pair['A']['records']),{*e.PROTECTED_ADDRESSES,'1.1.1.1'})
         self.assertEqual(e.snapshot(self.pair),original)
         self.assertEqual(len(self.calls),6)
 
     def test_overlap_protected_record_and_readback_mismatch(self):
-        for ip in (e.PROTECTED_A,self.inv['25']['A'][0]):
+        for ip in (*e.PROTECTED_ADDRESSES,self.inv['25']['A'][0]):
             bad=deepcopy(self.inv)
             bad['4']['A']=[ip]
             with self.assertRaises(e.Held):
@@ -148,6 +148,6 @@ class Emergency(unittest.TestCase):
                 target=e.plan(pair,self.inv,group,mode)
                 for k in e.KINDS:
                     pair[k]=dict(ttl=900,touched='trial',records=target[k]) if target[k] else None
-                self.assertTrue({e.PROTECTED_A,'1.1.1.1'} <= set(target['A']))
+                self.assertTrue({*e.PROTECTED_ADDRESSES,'1.1.1.1'} <= set(target['A']))
                 for k in e.KINDS:
                     self.assertEqual(self.inv[group][k][0] in target[k],mode=='START')

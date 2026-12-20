@@ -1,6 +1,7 @@
 // Cloudflare Durable Object only. No Node imports or controller-selected URLs.
 import {sha256,snapshot} from './operator_handoff.mjs';
 export const domain='sevenangelsmassage.com', protectedA='75.2.60.5';
+export const protectedAddresses=Object.freeze([protectedA,'99.83.231.61']);
 export const types=['A','AAAA'];
 export const labels={'4':{A:'SAM managed apex IPv4 backup',AAAA:'SAM managed apex IPv6 backup'},
   '25':{A:'IPv4 apex redirect via Bunny',AAAA:'IPv6 apex redirect via Bunny'}};
@@ -50,7 +51,7 @@ export function address(ip,type){
   return ip;
 }
 export function ordinary(r){
-  return r.content!==protectedA&&!Object.values(labels).some(o=>Object.values(o).includes(r.comment));
+  return !protectedAddresses.includes(r.content)&&!Object.values(labels).some(o=>Object.values(o).includes(r.comment));
 }
 function normalize(r){
   check(r.name===domain&&r.ttl===900&&r.proxied===false);
@@ -76,7 +77,7 @@ export function inventory(rows){
     check(typeof r.id==='string'&&/^[a-f0-9]{32}$/.test(r.id)&&!ids.has(r.id)&&!out[v.content]);
     ids.add(r.id);out[v.content]=[r.id,v];
   }
-  check(out[protectedA]&&!Object.values(labels).some(o=>Object.values(o).includes(out[protectedA][1].comment)));
+  for(const ip of protectedAddresses)check(out[ip]&&!Object.values(labels).some(o=>Object.values(o).includes(out[ip][1].comment)));
   return out;
 }
 export const view=rows=>Object.fromEntries(Object.entries(rows).map(([ip,[,r]])=>[ip,r]));
@@ -91,7 +92,7 @@ export function rrsets(rows){
       Array.isArray(r.records)&&r.records.length&&new Set(r.records).size===r.records.length);
     pair[r.type]={ttl:r.ttl,touched:r.touched,records:r.records.map(ip=>address(ip,r.type)).sort()};
   }
-  check(pair.A?.records.includes(protectedA));
+  check(protectedAddresses.every(ip=>pair.A?.records.includes(ip)));
   return pair;
 }
 export function recovery(v){

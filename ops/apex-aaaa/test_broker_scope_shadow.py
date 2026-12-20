@@ -12,17 +12,18 @@ def record(ip, kind="A", **kw):
             "proxied":False, **kw}
 
 NET=record(ordinary.NETLIFY_ADDRESS)
+SECOND=record("99.83.231.61")
 OLD=record("8.8.8.8")
 NEW=record("9.9.9.9")
 def live():
-    return [{**NET,"id":"1"*32},{**OLD,"id":"2"*32}]
+    return [{**NET,"id":"1"*32},{**OLD,"id":"2"*32},{**SECOND,"id":"4"*32}]
 def target():
-    return {NET["content"]:NET.copy(),NEW["content"]:NEW.copy()}
+    return {SECOND["content"]:SECOND.copy(),NET["content"]:NET.copy(),NEW["content"]:NEW.copy()}
 def cf_source():
     return digest(ordinary.inventory_rows(live()))
 
 def pair():
-    return {"A":{"ttl":900,"records":[ordinary.NETLIFY_ADDRESS,"8.8.8.8"]},"AAAA":None}
+    return {"A":{"ttl":900,"records":[ordinary.NETLIFY_ADDRESS,"8.8.8.8",SECOND["content"]]},"AAAA":None}
 
 class Scope(unittest.TestCase):
     def test_cloudflare_fixed_batch_and_fresh_id(self):

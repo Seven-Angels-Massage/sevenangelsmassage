@@ -78,7 +78,7 @@ class Providers:
     def mirror(self, initial, targets, guard):
         current = self.bulk.snapshot_pair()
         require(current == initial, "deSEC revision changed")
-        require(set(targets) == {"A", "AAAA"} and ordinary.NETLIFY_ADDRESS in targets["A"],
+        require(set(targets) == {"A", "AAAA"} and ordinary.PROTECTED_ADDRESSES.issubset(targets["A"]),
                 "Invalid combined apex target")
         expected = pair_target(targets)
         patch = []
@@ -101,8 +101,8 @@ class Providers:
         # Reconstruct exact allowed batch from the vetted switch target:
         # no non-apex writes, arbitrary record IDs, puts or patches.
         target = plan.cloudflare_target
-        require(ordinary.NETLIFY_ADDRESS in target and
-                target[ordinary.NETLIFY_ADDRESS] == before[ordinary.NETLIFY_ADDRESS][1],
+        require(ordinary.PROTECTED_ADDRESSES.issubset(target) and
+                all(target[ip] == before[ip][1] for ip in ordinary.PROTECTED_ADDRESSES),
                 "Protected Cloudflare record changed")
         for ip in before.keys() & target.keys():
             require(before[ip][1] == target[ip], "Unexpected Cloudflare metadata change")
@@ -267,9 +267,9 @@ class Reserved:
                        for n, labels in apex_switch.MANAGED.items())
 
         removed, added = set(live) - set(target), set(target) - set(live)
-        require(ordinary.NETLIFY_ADDRESS in target and initial["A"] is not None and
-                ordinary.NETLIFY_ADDRESS in initial["A"].records and
-                ordinary.NETLIFY_ADDRESS in plan.desec_targets["A"],
+        require(ordinary.PROTECTED_ADDRESSES.issubset(target) and initial["A"] is not None and
+                ordinary.PROTECTED_ADDRESSES.issubset(initial["A"].records) and
+                ordinary.PROTECTED_ADDRESSES.issubset(plan.desec_targets["A"]),
                 "Protected routine record missing")
         expected_batch = {"deletes": [{"id": before[ip][0]} for ip in sorted(removed)],
                           "posts": [target[ip] for ip in sorted(added)]}

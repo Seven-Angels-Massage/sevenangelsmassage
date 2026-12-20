@@ -11,6 +11,7 @@ from provider_settlement import readback_matches
 KINDS = ('A', 'AAAA')
 BULK_URL = 'https://desec.io/api/v1/domains/sevenangelsmassage.com/rrsets/'
 PROTECTED_A = '75.2.60.5'
+PROTECTED_ADDRESSES = frozenset((PROTECTED_A, '99.83.231.61'))
 
 class AtomicUpdateError(Exception):
     pass
@@ -44,7 +45,7 @@ def prepare_atomic(*, request, bulk_url, readers, initial, targets, ttl,
         if any(getattr(ip, 'scope_id', None) is not None for ip in addresses):
             raise AtomicUpdateError('Scoped address not permitted')
         normalized[kind] = tuple(sorted({str(ip) for ip in addresses}))
-    if PROTECTED_A not in normalized['A']:
+    if not PROTECTED_ADDRESSES.issubset(normalized['A']):
         raise AtomicUpdateError('Protected apex address missing')
     def matches(snapshot, kind):
         target = normalized[kind]

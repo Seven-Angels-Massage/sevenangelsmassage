@@ -31,7 +31,7 @@ def plan_active(rows, snapshots, *, verified_ordinary_ownership, active_confirme
         raise dns.ControllerError("Active ordinary state or removal ownership unverified")
     if set(snapshots) != set(apex_switch.VALIDATE):
         raise dns.ControllerError("Both deSEC snapshots are required")
-    if ordinary.NETLIFY_ADDRESS not in rows or ordinary.NETLIFY_ADDRESS not in (
+    if not ordinary.PROTECTED_ADDRESSES.issubset(rows) or not ordinary.PROTECTED_ADDRESSES.issubset(
             snapshots["A"].records if snapshots["A"] else ()):
         raise dns.ControllerError("Protected Netlify address is missing")
 

@@ -13,8 +13,8 @@ const stamp='2026-12-19T01:00:00Z';
 const snapshot=paused=>({records:ordinary,version:3,retired:[],phase:paused?'paused':'active',closed_at:paused?stamp:null});
 const sha=v=>blobSha(new TextEncoder().encode(encode(v)));
 function sample(stop=true){
-  const rows=on=>[row(protectedA),row(managed,labels['4'].A),...(on?ordinary:[])];
-  const mirror=on=>({A:{ttl:900,records:[extra,protectedA,managed,...(on?[ordinary[0].content]:[])].sort()},
+  const rows=on=>[row(protectedA),row('99.83.231.61'),row(managed,labels['4'].A),...(on?ordinary:[])];
+  const mirror=on=>({A:{ttl:900,records:[extra,protectedA,'99.83.231.61',managed,...(on?[ordinary[0].content]:[])].sort()},
     AAAA:on?{ttl:900,records:[ordinary[1].content]}:null});
   const before=Object.fromEntries(rows(stop).map((r,i)=>[r.content,[String(i).repeat(32),r]]));
   const targets={cloudflare:Object.fromEntries(rows(!stop).map(r=>[r.content,r])),desec:mirror(!stop),recovery:snapshot(stop)};
@@ -29,7 +29,7 @@ test('ordinary capability must be explicit and cannot change managed, protected 
     const s=sample(stop);
     assert.throws(()=>providerScope(s,false));
     providerScope(s,true);
-    for(const ip of [managed,protectedA,extra]){
+    for(const ip of [managed,protectedA,'99.83.231.61',extra]){
       const copy=structuredClone(s),a=copy.active.plan.journal.targets.desec.A;
       a.records=a.records.filter(v=>v!==ip);
       assert.throws(()=>providerScope(copy,true));

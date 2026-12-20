@@ -33,8 +33,8 @@ def cloudflare(before, target, expected, *, source):
     _check_target(target, expected)
     before = ordinary.inventory_rows(before)
     require(digest(before) == source, "Cloudflare source changed since reservation")
-    require(isinstance(target, dict) and ordinary.NETLIFY_ADDRESS in target and
-            target[ordinary.NETLIFY_ADDRESS] == before[ordinary.NETLIFY_ADDRESS][1],
+    require(isinstance(target, dict) and ordinary.PROTECTED_ADDRESSES.issubset(target) and
+            all(target[ip] == before[ip][1] for ip in ordinary.PROTECTED_ADDRESSES),
             "Protected Cloudflare record changed")
     for ip, row in target.items():
         require(isinstance(row, dict) and ordinary.record(row) == row and row["content"] == ip,
@@ -58,8 +58,8 @@ def desec(before, target, expected, *, initial):
     require(isinstance(before, dict) and isinstance(target, dict) and
             set(before) == set(target) == {"A", "AAAA"}, "Both families required")
     require(before["A"] is not None and target["A"] is not None and
-            ordinary.NETLIFY_ADDRESS in before["A"]["records"] and
-            ordinary.NETLIFY_ADDRESS in target["A"]["records"], "Protected deSEC record missing")
+            ordinary.PROTECTED_ADDRESSES.issubset(before["A"]["records"]) and
+            ordinary.PROTECTED_ADDRESSES.issubset(target["A"]["records"]), "Protected deSEC record missing")
     changes = []
     for kind, validate in apex_switch.VALIDATE.items():
         value = target[kind]

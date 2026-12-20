@@ -179,8 +179,9 @@ async function scenario(t,fault='',owner='actions',paired=false){
   };
   const storage=database();
   let epoch=1;
-  const initial={A:{records:[protectedA],ttl:900,touched:'fixture'},AAAA:null};
-  const before={[protectedA]:['1'.repeat(32),{content:protectedA,type:'A',name:domain,ttl:900,proxied:false}]};
+  const initial={A:{records:[protectedA,'99.83.231.61'],ttl:900,touched:'fixture'},AAAA:null};
+  const before={'99.83.231.61':['f'.repeat(32),{content:'99.83.231.61',type:'A',name:domain,ttl:900,proxied:false}],
+    [protectedA]:['1'.repeat(32),{content:protectedA,type:'A',name:domain,ttl:900,proxied:false}]};
   const applied=Object.fromEntries(['4','25','32'].map(k=>[k,{mode:'STOP',revision:'2026-01-01T00:00:00Z'}]));
   const control=structuredClone(applied);
   control['4'].mode='START';
@@ -247,7 +248,7 @@ async function scenario(t,fault='',owner='actions',paired=false){
     const reviewed={...env,APEX_PRIVATE_BROKER:{idFromName:()=>objectId}};
     const input={control:applied,cloudflare:Object.values(before).map(([id,r])=>({...r,id})),
       desec:[{...initial.A,domain,subname:'',type:'A'}],saved:{version:3,phase:'paused',records:[],retired:[],closed_at:applied['32'].revision},
-      payload:{A:{desec_managed:[],providers:{cloudflare:[],desec:[protectedA]}},
+      payload:{A:{desec_managed:[],providers:{cloudflare:[],desec:[protectedA,'99.83.231.61']}},
         AAAA:{desec_managed:[],providers:{cloudflare:[],desec:[]}},
         bunny:{eligibility_version:3,published:{},reported_publication:{},probe_minutes:{}},alerts:[]}};
     const probeHistory={scope:'globalping-all-reservations-v1',at:now,receipt:random(),
@@ -269,7 +270,7 @@ async function scenario(t,fault='',owner='actions',paired=false){
   async function stage(change=()=>{},install){
     const managed=structuredClone(desired);
     if(fault==='authority-drift')managed.AAAA=[desired.AAAA[0].slice(0,-1)+'8'];
-    const sets={A:[...managed.A,protectedA].sort(),AAAA:[...managed.AAAA]};
+    const sets={A:[...managed.A,protectedA,'99.83.231.61'].sort(),AAAA:[...managed.AAAA]};
     const cloudflare=Object.values(before).map(([id,r])=>({...r,id}));
     const desec=[],payload={bunny:{eligibility_version:3,published:{},reported_publication:{}},alerts:[]};
     for(const type of ['A','AAAA']){

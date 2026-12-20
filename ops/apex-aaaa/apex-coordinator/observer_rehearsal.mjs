@@ -81,8 +81,9 @@ export async function brokerFixture(storage,remote,owner='actions'){
     return scope(message,(context,ready,confirm)=>remote.observe(message,charge,context,ready,confirm));
   }};
   const client=await observerChannel({binding,key:b.privateKey,pin:config.observer,brokerPin,auditPin});
-  const before={[protectedA]:['a'.repeat(32),{content:protectedA,name:domain,ttl:900,proxied:false,type:'A'}]};
-  const initial={A:{ttl:900,touched:'fixture',records:[protectedA]},AAAA:null};
+  const before={'99.83.231.61':['f'.repeat(32),{content:'99.83.231.61',type:'A',name:domain,ttl:900,proxied:false}],
+    [protectedA]:['a'.repeat(32),{content:protectedA,name:domain,ttl:900,proxied:false,type:'A'}]};
+  const initial={A:{ttl:900,touched:'fixture',records:[protectedA,'99.83.231.61']},AAAA:null};
   const result=await refresh(storage,{kind:'switch',issue:'25',mode:'START',epoch,initial,control,before},client);
   check(same(result.desired,desired)&&!kv.get('observer-claims-v1'));
   const replayDenied=await deny(replay);

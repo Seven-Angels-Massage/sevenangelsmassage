@@ -10,7 +10,7 @@ import json
 import re
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
-from desec_atomic import BULK_URL, PROTECTED_A, KINDS
+from desec_atomic import BULK_URL, PROTECTED_A, PROTECTED_ADDRESSES, KINDS
 from controller import DOMAIN, ipv6_records
 from dual_controller import apex_ipv4_records
 
@@ -50,7 +50,7 @@ def snapshot(pair):
         records = validate(item['records'])
         require(records and len(records) == len(item['records']))
         result[kind] = list(records)
-    require(PROTECTED_A in result['A'])
+    require(PROTECTED_ADDRESSES.issubset(result['A']))
     return result
 
 
@@ -60,7 +60,7 @@ def plan(pair, inventory, issue, mode):
     initial = snapshot(pair)
     target = deepcopy(initial)
     for kind, validate in zip(KINDS, (apex_ipv4_records, ipv6_records)):
-        seen = {PROTECTED_A}
+        seen = set(PROTECTED_ADDRESSES)
         for group in GROUPS:
             require(set(inventory[group]) == set(KINDS))
             values = inventory[group][kind]

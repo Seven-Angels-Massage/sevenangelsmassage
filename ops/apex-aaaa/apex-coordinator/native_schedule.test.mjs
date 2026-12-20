@@ -111,7 +111,7 @@ test('discard observations that cross an owner change',async()=>{
 
 test('missing, transferred or uncertain mirror cannot bootstrap an idle read',async()=>{
   const {storage,map}=sample(),s=map.get('apex-v1');
-  const sets={A:{records:['75.2.60.5'],ttl:900,touched:'x'},AAAA:null};
+  const sets={A:{records:['75.2.60.5','99.83.231.61'],ttl:900,touched:'x'},AAAA:null};
   s.epoch=3;
   s.last={actor:s.owner,epoch:2,outcome:'verified',stages:{desec:'verified'},
     plan:{targets:{desec:await digest(pair(sets))}}};
@@ -146,8 +146,9 @@ test('an hour of 1-minute and 5-minute idle wakes never consults a live mirror',
   const {scheduledReceiver}=await import('./native_schedule.mjs');
   const {view,domain}=await import('./native_inventory.mjs');
   const {storage,map,input}=sample(),s=map.get('apex-v1');
-  const before={'75.2.60.5':['0'.repeat(32),{type:'A',name:domain,content:'75.2.60.5',proxied:false,ttl:900}]};
-  const sets={A:{ttl:900,touched:'test',records:['75.2.60.5']},AAAA:null};
+  const before={'99.83.231.61':['e'.repeat(32),{type:'A',name:domain,content:'99.83.231.61',proxied:false,ttl:900}],
+      '75.2.60.5':['0'.repeat(32),{type:'A',name:domain,content:'75.2.60.5',proxied:false,ttl:900}]};
+  const sets={A:{ttl:900,touched:'test',records:['75.2.60.5','99.83.231.61']},AAAA:null};
   const source=await digest(view(before));
   s.epoch=3;
   s.ordinaryCheckpoint={records:[],digest:await digest({version:3,phase:'active',closed_at:null,records:[],retired:[]})};
@@ -226,9 +227,10 @@ test('ordinary STOP, pending control and metadata drift never open a recovery or
   const {domain}=await import('./native_inventory.mjs');
   for(const mode of ['STOP','pending','metadata']){
     const {storage,map,input}=sample(),s=map.get('apex-v1');
-    const sets={A:{ttl:900,touched:'test',records:['75.2.60.5']},AAAA:null};
+    const sets={A:{ttl:900,touched:'test',records:['75.2.60.5','99.83.231.61']},AAAA:null};
     const row={name:domain,content:'8.8.8.8',ttl:900,proxied:false,type:'A'};
     const before={'8.8.8.8':['1'.repeat(32),{...row,comment:'edited'}],
+      '99.83.231.61':['e'.repeat(32),{type:'A',name:domain,content:'99.83.231.61',proxied:false,ttl:900}],
       '75.2.60.5':['0'.repeat(32),{...row,content:'75.2.60.5'}]};
     s.epoch=3;
     s.ordinaryCheckpoint={records:mode==='metadata'?[row.content]:[],

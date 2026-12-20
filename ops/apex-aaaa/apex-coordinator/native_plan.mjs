@@ -1,8 +1,9 @@
 // Derive targets from provider observations. Never forward a caller's batch.
 // Verified managed discovery and history must originate inside the broker.
-import {same,view,ordinary,types,protectedA,labels,domain,address,check,digest,recovery,inventory} from './native_inventory.mjs';
+import {same,view,ordinary,types,protectedAddresses,labels,domain,address,check,digest,recovery,inventory} from './native_inventory.mjs';
 const sorted=rows=>rows.sort((a,b)=>a.content<b.content?-1:a.content>b.content?1:0);
 export function batch(before,target){
+  for(const ip of protectedAddresses)check(before[ip]&&same(before[ip][1],target[ip]));
   const deletes=Object.keys(before).sort().filter(k=>!target[k]).map(k=>({id:before[k][0]}));
   const posts=Object.keys(target).sort().filter(k=>!before[k]).map(k=>target[k]);
   check(posts.length+deletes.length<=200);
@@ -41,7 +42,7 @@ export async function derive(state,c,observed,proof,construct=false){
     if(mode==='STOP'){
       for(const ip of selected)delete target[ip];
       check(Array.isArray(proof.history));
-      for(const ip of [...selected,...proof.history])if(!target[ip]&&ip!==protectedA)removed.add(ip);
+      for(const ip of [...selected,...proof.history])if(!target[ip]&&!protectedAddresses.includes(ip))removed.add(ip);
     }else{
       for(const ip of selected)added.add(ip);
       for(const type of types){
@@ -59,7 +60,7 @@ export async function derive(state,c,observed,proof,construct=false){
     check(kind==='routine'&&same(proof.checkpoint,detail.routineCheckpoint));
     const eligible=r=>Object.keys(labels).some(k=>control[k].mode==='START'&&r.comment===labels[k][r.type]);
     for(const ip of proof.retire){
-      check(ip!==protectedA&&eligible(live[ip]));delete target[ip];removed.add(ip);
+      check(!protectedAddresses.includes(ip)&&eligible(live[ip]));delete target[ip];removed.add(ip);
     }
     for(const row of proof.add){
       check(eligible(row)&&!live[row.content]&&!target[row.content]);target[row.content]=row;
@@ -76,7 +77,7 @@ export async function derive(state,c,observed,proof,construct=false){
     for(const ip of added)if(target[ip].type===type)set.add(ip);
     desec[type]=set.size?{ttl:900,records:[...set].sort()}:null;
   }
-  check(desec.A?.records.includes(protectedA));
+  check(protectedAddresses.every(ip=>initial.A?.records.includes(ip)&&desec.A?.records.includes(ip)));
   const targets={desec};
   if(kind!=='ordinary-normal')targets.cloudflare=target;
   if(next)targets.recovery=next;

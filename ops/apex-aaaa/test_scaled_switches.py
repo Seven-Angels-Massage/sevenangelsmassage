@@ -45,7 +45,7 @@ class ScaledSwitches(TestCase):
             before = case.sink.snapshot()
             inventory = live_view(case.sink.source())
             recovery = case.sink.recovery()[0]
-            self.assertEqual([len(before[k].records) for k in ("A", "AAAA")], [13, 10])
+            self.assertEqual([len(before[k].records) for k in ("A", "AAAA")], [14, 10])
             case.switches()
             for kind in ("A", "AAAA"):
                 self.assertEqual(before[kind].records, case.sink.snapshot()[kind].records)

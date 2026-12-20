@@ -26,10 +26,10 @@ async function fixture(role,stage='cloudflare',fault=''){
   const ctx={id:{equals:id=>id===role},storage:{get:k=>k==='desec'?b:null}};
   const env={ROLE:role,STORE:{idFromName:n=>n.split('/')[1]},ADMISSION:'disabled',NS:ns,START:'1',END:'200',
     CF_BOX:JSON.stringify(a),CF_ID:a.id,DE_ID:b.id,DE_POLICY:b.policy,WRAP:raw.toString('base64')};
-  const cloudflare=[protectedA,'8.8.8.8'].map((content,i)=>({id:String(i).repeat(32),content,type:'A',name:domain,ttl:900,proxied:false}));
+  const cloudflare=[protectedA,'99.83.231.61','8.8.8.8'].map((content,i)=>({id:String(i).repeat(32),content,type:'A',name:domain,ttl:900,proxied:false}));
   const desec=[{domain,subname:'',touched:'2026-12-01T00:00:00Z',records:cloudflare.map(r=>r.content).sort(),type:'A',ttl:900}];
   const before=inventory(cloudflare),initial=rrsets(desec);
-  const target=stage==='cloudflare'?view(inventory(cloudflare.slice(0,1))):{A:{ttl:900,records:[protectedA]},AAAA:null};
+  const target=stage==='cloudflare'?view(inventory(cloudflare.slice(0,2))):{A:{ttl:900,records:[protectedA,'99.83.231.61']},AAAA:null};
   const claim={actor:'actions',epoch:1,stage,source:await digest(before),target:await digest(target)};
   const grant=stage==='cloudflare'?a.proof:b.proof;
   const request={role,grant,claim,before,initial:stage==='desec'?pair(initial):null,target};
@@ -74,8 +74,8 @@ for(const role of Object.keys(roles)){
       const {dispatch,sent}=await fixture(role,stage);
       const results=await Promise.allSettled([dispatch(),dispatch()]);
       assert.equal(results.filter(r=>r.status==='fulfilled'&&r.value.status===200).length,1);
-      assert.deepEqual(sent,stage==='cloudflare'?[[cf+'/batch','POST',JSON.stringify({deletes:[{id:'1'.repeat(32)}]})]]:
-        [[ds,'PATCH',JSON.stringify([{subname:'',type:'A',ttl:900,records:[protectedA]}])]]);
+      assert.deepEqual(sent,stage==='cloudflare'?[[cf+'/batch','POST',JSON.stringify({deletes:[{id:'2'.repeat(32)}]})]]:
+        [[ds,'PATCH',JSON.stringify([{subname:'',type:'A',ttl:900,records:[protectedA,'99.83.231.61']}])]]);
     });
     test(role+' '+stage+' denies scope, proof, target and expiry changes',async()=>{
       const {service,request,sent,env}=await fixture(role,stage);

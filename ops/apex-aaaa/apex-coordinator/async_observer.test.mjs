@@ -11,8 +11,9 @@ const desired={A:['84.17.46.51'],AAAA:['2400:52e0:1a00::1307:1']};
 async function fixture(scope='25',fault='',used=220){
   let now=1000,calls=0,context=0,source=0,charges=0,late,replay;
   const clock=()=>now,owner='northflank',epoch=3;
-  const initial={A:{records:[protectedA],ttl:900,touched:'fixture'},AAAA:null};
-  const before={[protectedA]:['1'.repeat(32),{content:protectedA,type:'A',name:domain,ttl:900,proxied:false}]};
+  const initial={A:{records:[protectedA,'99.83.231.61'],ttl:900,touched:'fixture'},AAAA:null};
+  const before={'99.83.231.61':['f'.repeat(32),{content:'99.83.231.61',type:'A',name:domain,ttl:900,proxied:false}],
+    [protectedA]:['1'.repeat(32),{content:protectedA,type:'A',name:domain,ttl:900,proxied:false}]};
   const applied=Object.fromEntries(['4','25','32'].map(k=>[k,{mode:'STOP',revision:'2026-01-01T00:00:00Z'}]));
   if(fault==='steady-managed')applied['4'].mode='START';
   const publish=fault.startsWith('publish');

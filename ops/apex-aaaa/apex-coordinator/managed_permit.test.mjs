@@ -7,9 +7,9 @@ import {managedStore,protectedStore,managedProviderHosts} from './provider_store
 const ordinary=['216.24.57.1','2604:2dc0:100:307b::1'];
 const cf='104.21.11.22',bunny='84.17.46.51';
 function sample(){
-  const before=Object.fromEntries([...ordinary,cf,bunny,protectedA].map((ip,i)=>[ip,[String(i).repeat(32),
+  const before=Object.fromEntries([...ordinary,cf,bunny,protectedA,'99.83.231.61'].map((ip,i)=>[ip,[String(i).repeat(32),
     {content:ip,type:ip.includes(':')?'AAAA':'A',comment:ip===cf?labels[4].A:ip===bunny?labels[25].A:''}]]));
-  const initial={A:{records:[protectedA,ordinary[0],cf,bunny]},AAAA:{records:[ordinary[1]]}};
+  const initial={A:{records:[protectedA,'99.83.231.61',ordinary[0],cf,bunny]},AAAA:{records:[ordinary[1]]}};
   const targets={cloudflare:view(before),desec:structuredClone(initial)};
   delete targets.cloudflare[cf];
   targets.desec.A.records=targets.desec.A.records.filter(ip=>ip!==cf);
@@ -19,12 +19,12 @@ function sample(){
 }
 test('managed scope preserves protected, unrelated and ordinary addresses before either send',()=>{
   managedScope(sample());
-  for(const ip of [...ordinary,protectedA,bunny]){
+  for(const ip of [...ordinary,protectedA,'99.83.231.61',bunny]){
     const s=sample();
     delete s.active.plan.journal.targets.cloudflare[ip];
     assert.throws(()=>managedScope(s));
   }
-  for(const ip of [...ordinary,protectedA,bunny]){
+  for(const ip of [...ordinary,protectedA,'99.83.231.61',bunny]){
     const s=sample(),set=s.active.plan.journal.targets.desec[ip.includes(':')?'AAAA':'A'];
     set.records=set.records.filter(v=>v!==ip);
     assert.throws(()=>managedScope(s));

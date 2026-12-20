@@ -16,7 +16,7 @@ from desec_atomic import BULK_URL
 from desec_bulk_transport import BulkAPIError, BulkTransport
 from routine_atomic import run_reconciliation, main as routine_main
 
-BASE_A = ("75.2.60.5", "216.24.57.1")
+BASE_A = ("75.2.60.5", "99.83.231.61", "216.24.57.1")
 BASE_A = tuple(sorted(BASE_A))
 BASE_V6 = ("2620:fe::fe",)
 MANAGED_A = ("104.21.65.87", "172.67.189.179")
@@ -287,7 +287,7 @@ class Integration(unittest.TestCase):
             self.assertEqual({kind: snap.records for kind, snap in self.values.items()},
                              {kind: tuple(sorted((*baselines[kind], *MANAGED[kind]))) for kind in BASES})
         # Replace a manually managed A and AAAA simultaneously, then remove them.
-        new = {"A": ("75.2.60.5", "151.101.1.195"), "AAAA": ("2a09:8280:1::23d:aac7:0",)}
+        new = {"A": ("75.2.60.5", "99.83.231.61", "151.101.1.195"), "AAAA": ("2a09:8280:1::23d:aac7:0",)}
         manual(new)
         self.assertEqual(calls, ["GET", "GET", "PATCH", "GET"])
         calls.clear()
@@ -441,7 +441,7 @@ class Integration(unittest.TestCase):
                     row["comment"] = d.MANAGED_A_COMMENT if kind == "A" else d.MANAGED_AAAA_COMMENT
                 rows.append(row)
         stored = InMemoryStore([ordinary_apex.record(r) for r in rows
-                               if r["content"] not in {*MANAGED_A, *MANAGED_V6, "75.2.60.5"}])
+                               if r["content"] not in {*MANAGED_A, *MANAGED_V6, "75.2.60.5", "99.83.231.61"}])
         self.states["A"].update(publication_verified=True, saved_at=a.n.stamp(datetime.now(timezone.utc)))
         for kind in BASES:
             self.states[kind]["source"] = list(MANAGED[kind])

@@ -211,4 +211,4 @@ class SwitchOrders(TestCase):
                 server.shutdown()
                 thread.join()
         self.assertEqual(c.co.state()["applied"], c.sink.controls())
-        self.assertEqual(set(c.sink.source()), {"75.2.60.5"})
+        self.assertEqual(set(c.sink.source()), {"75.2.60.5", "99.83.231.61"})

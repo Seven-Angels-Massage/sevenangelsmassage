@@ -83,7 +83,7 @@ class ManagedDiscoveryTests(unittest.TestCase):
         import dual_controller as cf
         from test_apex_switch import row
         rows = [{"id": f"{i:032x}", **value} for i, value in enumerate([
-            row("75.2.60.5"), row("104.21.65.87", cf.MANAGED_A_COMMENT),
+            row("75.2.60.5"), row("99.83.231.61"), row("104.21.65.87", cf.MANAGED_A_COMMENT),
             row("2606:4700:3034::6815:4157", cf.MANAGED_AAAA_COMMENT)], 1)]
         www = [{"id": "f"*32, "name": cf.SOURCE, "type": "CNAME",
                 "content": cf.SOURCE_CNAME, "proxied": True}]
@@ -114,7 +114,7 @@ class ManagedDiscoveryTests(unittest.TestCase):
         import dual_controller as cf
         from test_apex_switch import row
         rows = [{"id": f"{i:032x}", **value} for i, value in enumerate([
-            row("75.2.60.5"), row("104.21.65.87", cf.MANAGED_A_COMMENT),
+            row("75.2.60.5"), row("99.83.231.61"), row("104.21.65.87", cf.MANAGED_A_COMMENT),
             row("2606:4700:3034::6815:4157", cf.MANAGED_AAAA_COMMENT)], 1)]
         www = [{"id": "f"*32, "name": cf.SOURCE, "type": "CNAME",
                 "content": cf.SOURCE_CNAME, "proxied": True}]
@@ -163,7 +163,7 @@ class ManagedDiscoveryTests(unittest.TestCase):
         import dual_controller as cf
         from test_apex_switch import row
         base = [{"id": f"{i:032x}", **value} for i, value in enumerate([
-            row("75.2.60.5"), row("104.21.65.87", cf.MANAGED_A_COMMENT),
+            row("75.2.60.5"), row("99.83.231.61"), row("104.21.65.87", cf.MANAGED_A_COMMENT),
             row("2606:4700:3034::6815:4157", cf.MANAGED_AAAA_COMMENT)], 1)]
         www = {"id": "f"*32, "name": cf.SOURCE, "type": "CNAME",
                "content": cf.SOURCE_CNAME, "proxied": True}

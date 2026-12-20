@@ -1,6 +1,6 @@
 // Recheck the full permitted difference at arming and redemption. Ordinary
 // records never own provider-labelled rows or the protected apex address.
-import {check,exact,ordinary,protectedA,recovery,same,types,view} from './native_inventory.mjs';
+import {check,exact,ordinary,protectedAddresses,recovery,same,types,view} from './native_inventory.mjs';
 export const isOrdinary=a=>a.kind==='ordinary-normal'||a.kind==='switch'&&a.issue==='32';
 export function ordinaryScope(s,stage){
   const a=s.active,j=a.plan.journal,t=j.targets,cp=s.ordinaryCheckpoint;
@@ -31,13 +31,13 @@ export function ordinaryScope(s,stage){
   for(const type of types){
     const set=new Set(j.initial[type]?.records??[]);
     for(const ip of cp.records){
-      check(ip!==protectedA&&(!before[ip]||ordinary(before[ip])));
+      check(!protectedAddresses.includes(ip)&&(!before[ip]||ordinary(before[ip])));
       if(!after[ip])set.delete(ip);
     }
     for(const r of next.records)if(r.type===type){
       if(stop)set.delete(r.content);else set.add(r.content);
     }
-    if(type==='A')check(set.has(protectedA));
+    if(type==='A')check(protectedAddresses.every(ip=>set.has(ip)));
     check(same(t.desec[type],set.size?{ttl:900,records:[...set].sort()}:null));
   }
 }

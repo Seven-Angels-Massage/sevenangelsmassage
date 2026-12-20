@@ -492,7 +492,7 @@ function baselineSample(){
   const record=(content,type)=>({name:domain,type,content,ttl:900,proxied:false});
   const saved={version:3,phase:'active',closed_at:null,retired:[],
     records:[record('2606:4700:4700::1111','AAAA'),record('8.8.8.8','A')]};
-  const cloudflare=[record(protectedA,'A'),...saved.records,
+  const cloudflare=[record(protectedA,'A'),record('99.83.231.61','A'),...saved.records,
     {...record('1.1.1.1','A'),comment:labels['4'].A},
     {...record('9.9.9.9','A'),comment:labels['25'].A}]
     .map((v,i)=>({...v,id:i.toString(16).padStart(32,'0')}));
@@ -584,7 +584,7 @@ test('all eight initial switch combinations survive reversed provider order',asy
     if(!(mask&4)){
       x.control['32'].mode='STOP';
       x.saved.phase='paused';x.saved.closed_at=x.control['32'].revision;
-      x.cloudflare=x.cloudflare.filter(r=>r.content===protectedA||r.comment);
+      x.cloudflare=x.cloudflare.filter(r=>r.content===protectedA||r.content==='99.83.231.61'||r.comment);
     }
     for(const r of x.desec)r.records=x.cloudflare.filter(v=>v.type===r.type).map(v=>v.content);
     x.desec=x.desec.filter(r=>r.records.length);

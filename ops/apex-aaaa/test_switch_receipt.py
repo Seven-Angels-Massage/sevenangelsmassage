@@ -22,9 +22,9 @@ OTHER = "104.21.65.87"
 
 
 def receipt():
-    previous = {provider: {"A": [NETLIFY, BUNNY_A, OTHER], "AAAA": [BUNNY_AAAA]}
+    previous = {provider: {"A": [NETLIFY, "99.83.231.61", BUNNY_A, OTHER], "AAAA": [BUNNY_AAAA]}
                 for provider in ("cloudflare", "desec")}
-    targets = {provider: {"A": [NETLIFY, OTHER], "AAAA": []} for provider in previous}
+    targets = {provider: {"A": [NETLIFY, "99.83.231.61", OTHER], "AAAA": []} for provider in previous}
     return make_receipt(targets, previous, 25, "closed", NOW, 3.5)
 
 
@@ -32,7 +32,7 @@ class ReceiptTests(unittest.TestCase):
     def test_complete_receipt_binds_exact_event_and_publishes_both_families(self):
         evidence = receipt()
         self.assertEqual(validate_receipt(evidence, EVENT, switch.VALIDATE),
-                         {provider: {"A": tuple(sorted([NETLIFY, OTHER])), "AAAA": ()}
+                         {provider: {"A": tuple(sorted([NETLIFY, "99.83.231.61", OTHER])), "AAAA": ()}
                           for provider in ("cloudflare", "desec")})
         self.assertEqual(evidence["changes"]["desec"]["A"]["removed"], [BUNNY_A])
         self.assertEqual(evidence["changes"]["desec"]["AAAA"]["removed"], [BUNNY_AAAA])

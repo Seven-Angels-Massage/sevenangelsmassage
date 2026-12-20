@@ -12,8 +12,8 @@ def batch():
     at = datetime(2026, 12, 1, tzinfo=timezone.utc)
     for actor, elapsed in (("actions", 12), ("northflank", 3)):
         for issue, mode in CASES:
-            full = {p: {"A": [PROTECTED, "1.1.1.1"], "AAAA": ["2606:4700:4700::1111"]} for p in PROVIDERS}
-            off = {p: {"A": [PROTECTED], "AAAA": []} for p in PROVIDERS}
+            full = {p: {"A": [PROTECTED, "99.83.231.61", "1.1.1.1"], "AAAA": ["2606:4700:4700::1111"]} for p in PROVIDERS}
+            off = {p: {"A": [PROTECTED,"99.83.231.61"], "AAAA": []} for p in PROVIDERS}
             start = mode == "START"
             receipt = make_receipt(full if start else off, off if start else full, issue,
                                    "open" if start else "closed", at, elapsed)

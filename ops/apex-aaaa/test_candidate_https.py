@@ -211,7 +211,7 @@ class CandidateTests(TestCase):
 
     def test_ordinary_more_than_old_family_and_journal_limits_are_restored(self):
         # Syntactically valid global test inputs. Every provider interaction is in-memory.
-        rows = [row(ordinary.NETLIFY_ADDRESS)] + [row(f"8.8.8.{i}", "ordinary") for i in range(1, 71)]
+        rows = [row(ip) for ip in sorted(ordinary.PROTECTED_ADDRESSES)] + [row(f"8.8.8.{i}", "ordinary") for i in range(1, 71)]
         rows += [row(f"2620:fe::{i:x}", "ordinary") for i in range(1, 71)]
         provider = Cloudflare(rows)
         before = ordinary.inventory(provider)
@@ -221,7 +221,7 @@ class CandidateTests(TestCase):
         closed = dns.MaintenanceState("closed", closed_at="2026-12-12T01:02:03Z")
         opened = dns.MaintenanceState("open")
         journal = {"phase": "paused", "closed_at": closed.closed_at,
-                   "records": [r for r in rows if r["content"] != ordinary.NETLIFY_ADDRESS]}
+                   "records": [r for r in rows if r["content"] not in ordinary.PROTECTED_ADDRESSES]}
         ordinary.validate_journal(journal)
         plan = switch.plan_switch(32, closed, before, original, journal=journal)
         self.assertEqual(len(plan.cloudflare_batch["deletes"]), 140)
