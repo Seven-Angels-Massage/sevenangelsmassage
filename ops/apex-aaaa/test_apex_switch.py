@@ -82,7 +82,7 @@ class SwitchTests(unittest.TestCase):
         ordinary = [row(self.ordinary_a, "Render", tags=["provider:render"]),
                     row(self.ordinary_aaaa, "Fly.io", settings={"ipv6_only": True})]
         groups = {4: self.cf, 25: self.bunny}
-        rows = [row(NETLIFY_ADDRESS), *ordinary]
+        rows = [row(NETLIFY_ADDRESS), *ordinary, row("99.83.231.61")]
         rows.extend(record for number, records in groups.items()
                     for record in switch.managed_rows(number, records).values())
         cf = Cloudflare(rows, failure=failure)
@@ -104,6 +104,8 @@ class SwitchTests(unittest.TestCase):
                 stop = switch.plan_switch(number, self.closed, original, original_desec, **extras)
                 self.assertEqual(len(stop.cloudflare_batch["deletes"]), 2)
                 self.assertIn(NETLIFY_ADDRESS, stop.cloudflare_target)
+                self.assertIn("99.83.231.61", stop.cloudflare_target)
+                self.assertIn("99.83.231.61", stop.desec_targets["A"])
                 self.assertIn(NETLIFY_ADDRESS, stop.desec_targets["A"])
                 self.assertIn("1.1.1.1", stop.desec_targets["A"])
                 self.assertEqual(len(stop.cloudflare_target), len(original) - 2)
@@ -496,13 +498,13 @@ class SwitchTests(unittest.TestCase):
             output.assert_called_once_with("allowed", "true")
 
     def test_one_authoritative_pass_uses_all_four_nameservers_for_both_families(self):
-        targets = {"cloudflare": {"A": (NETLIFY_ADDRESS,), "AAAA": ()},
-                   "desec": {"A": (NETLIFY_ADDRESS,), "AAAA": ()}}
+        targets = {"cloudflare": {"A": (NETLIFY_ADDRESS, "99.83.231.61"), "AAAA": ()},
+                   "desec": {"A": (NETLIFY_ADDRESS, "99.83.231.61"), "AAAA": ()}}
         names = (*dns.CF_NS, *dns.DESEC_NS)
         endpoints = {name: (f"192.0.2.{index}",) for index, name in enumerate(names, 1)}
 
         def answer(ip, parent, expected, validators, ttl):
-            return [{"type": "A", "records": [NETLIFY_ADDRESS], "signed": True, "verified": True},
+            return [{"type": "A", "records": [NETLIFY_ADDRESS, "99.83.231.61"], "signed": True, "verified": True},
                     {"type": "AAAA", "records": [], "signed": ip != "192.0.2.4",
                      "verified": ip != "192.0.2.4"}]
 
@@ -521,7 +523,7 @@ class SwitchTests(unittest.TestCase):
                                    "records": [], "signed": False, "verified": False}])
 
     def test_cloudflare_foreground_does_not_discover_or_probe_desec(self):
-        targets = {provider: {"A": (NETLIFY_ADDRESS,), "AAAA": ()}
+        targets = {provider: {"A": (NETLIFY_ADDRESS, "99.83.231.61"), "AAAA": ()}
                    for provider in ("cloudflare", "desec")}
         names = (*dns.CF_NS, *dns.DESEC_NS)
         endpoints = {name: (f"192.0.2.{index}",) for index, name in enumerate(names, 1)}
@@ -545,7 +547,7 @@ class SwitchTests(unittest.TestCase):
                              switch.BackgroundSample(True, True))
 
     def test_cloudflare_foreground_requires_every_cloudflare_endpoint(self):
-        targets = {provider: {"A": (NETLIFY_ADDRESS,), "AAAA": ()}
+        targets = {provider: {"A": (NETLIFY_ADDRESS, "99.83.231.61"), "AAAA": ()}
                    for provider in ("cloudflare", "desec")}
         endpoints = {dns.CF_NS[0]: ("192.0.2.1",), dns.CF_NS[1]: ("192.0.2.2",)}
         with (patch.object(dns, "discover", return_value=(endpoints, True)),

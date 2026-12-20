@@ -15,6 +15,7 @@ import re
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
+from desec_atomic import PROTECTED_A, PROTECTED_ADDRESSES
 import apex_ipv4
 from bunny_cloudflare import COMMENTS as BUNNY_COMMENTS, snapshot as apex_snapshot
 import chat_notify as chat
@@ -24,7 +25,7 @@ from dual_controller import CFError, Cloudflare, MANAGED_A_COMMENT, MANAGED_AAAA
 
 ISSUE_NUMBER = 32
 ISSUE_ID = 6871017840
-NETLIFY_ADDRESS = "75.2.60.5"
+NETLIFY_ADDRESS = PROTECTED_A
 ARTIFACT = "ordinary-apex-switch-state-v1"
 PROTECTED_COMMENTS = {MANAGED_A_COMMENT, MANAGED_AAAA_COMMENT, *BUNNY_COMMENTS.values()}
 FAMILIES = {"A": 4, "AAAA": 6}
@@ -80,15 +81,15 @@ def inventory_rows(rows):
             raise ControllerError("Duplicate or invalid Cloudflare apex address")
         records[address] = (identifier, row)
         ids.add(identifier)
-    netlify = records.get(NETLIFY_ADDRESS)
-    if netlify is None or netlify[1].get("comment") in PROTECTED_COMMENTS:
+    if any(ip not in records or records[ip][1].get("comment") in PROTECTED_COMMENTS
+           for ip in PROTECTED_ADDRESSES):
         raise ControllerError("The protected DNS-only Netlify apex address is missing")
     return records
 
 
 def ordinary(rows):
     return {address: (identifier, row) for address, (identifier, row) in rows.items()
-            if address != NETLIFY_ADDRESS and row.get("comment") not in PROTECTED_COMMENTS}
+            if address not in PROTECTED_ADDRESSES and row.get("comment") not in PROTECTED_COMMENTS}
 
 
 def validate_journal(data):
@@ -101,7 +102,7 @@ def validate_journal(data):
     for payload in data["records"]:
         row = record(payload)
         address = row["content"]
-        if (row != payload or address == NETLIFY_ADDRESS or address in addresses
+        if (row != payload or address in PROTECTED_ADDRESSES or address in addresses
                 or row.get("comment") in PROTECTED_COMMENTS):
             raise ControllerError("Invalid ordinary apex record in recovery journal")
         addresses.add(address)

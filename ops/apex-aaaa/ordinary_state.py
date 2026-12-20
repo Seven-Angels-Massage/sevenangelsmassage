@@ -69,7 +69,14 @@ def encode(payload):
 def decode(data):
     # An encrypted v2 envelope is intentionally not interpreted as v3.
     try:
-        return validate_state(json.loads(data))
+        payload = json.loads(data)
+        # One exact pre-policy active inventory. Never accept a protected row
+        # in a different blob, a paused journal or a new recovery submission.
+        if blob_sha(data) == "0e092df648d2fdec6c88e9e121b97f6aeefbcf6b":
+            payload["records"].remove({"name": "sevenangelsmassage.com", "type": "A",
+                "content": "99.83.231.61", "ttl": 900, "proxied": False,
+                "comment": "IPv4 apex redirect via Netlify"})
+        return validate_state(payload)
     except (ValueError, TypeError, KeyError, UnicodeError):
         raise ControllerError("Invalid durable ordinary inventory JSON") from None
 

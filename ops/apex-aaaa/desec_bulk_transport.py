@@ -1,5 +1,5 @@
 """Apex-only bulk transport adapter. No automatic retries or credential fallback."""
-from desec_atomic import BULK_URL, AtomicUpdateError, PROTECTED_A
+from desec_atomic import BULK_URL, AtomicUpdateError, PROTECTED_ADDRESSES
 from ipaddress import ip_address
 
 class BulkAPIError(AtomicUpdateError):
@@ -75,7 +75,7 @@ class BulkTransport:
                 raise AtomicUpdateError('Malformed address') from None
             if len(parsed)!=len(records) or any(v.version != (4 if kind=='A' else 6) or getattr(v,'scope_id',None) is not None for v in parsed):
                 raise AtomicUpdateError('Malformed address')
-            if kind=='A' and PROTECTED_A not in records:
+            if kind=='A' and not PROTECTED_ADDRESSES.issubset(records):
                 raise AtomicUpdateError('Protected address missing')
         from apex_priority import guard_mutation
         guard_mutation()
