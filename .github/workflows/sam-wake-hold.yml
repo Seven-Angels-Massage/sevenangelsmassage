@@ -1,0 +1,76 @@
+name: Apex production key hold
+on:
+  push:
+    branches: [dns/northflank-warm-preflight]
+    paths: ['.github/workflows/sam-wake-hold.yml']
+permissions: {}
+jobs:
+  verify:
+    if: github.repository_id == '1123555108' && github.event.before == 'f1065888adfd1ed19d5bcd770d02db610b39bede' && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    permissions:
+      id-token: write
+    steps:
+      - name: Allow the bounded hold-only deployment to start
+        run: sleep 26
+      - name: Verify production sender against hold-only broker
+        shell: bash
+        env:
+          ACTIONS_WAKE_KEY: ${{ secrets.APEX_ACTIONS_WAKE_KEY }}
+        run: |
+          python3 -I - <<'PY'
+          import os, json, secrets, hashlib, hmac, ssl, time, re, http.client, urllib.parse
+          def require(ok,msg):
+              if not ok: raise RuntimeError(msg)
+          def mac(key, purpose, data):
+              require(isinstance(key,str) and re.fullmatch("[a-f0-9]{64}",key),"Missing admission key")
+              return hmac.new(bytes.fromhex(key),b"sam-apex-actions-v1\n"+purpose+b"\n"+data,hashlib.sha256).hexdigest()
+          
+          
+          def encode(value):
+              return json.dumps(value,sort_keys=True,separators=(',',':'),allow_nan=False).encode()
+          
+          
+          def event_id(event):
+              if event is None:
+                  return None
+              number,state,_,stamp=event
+              require(number in (4,25,32) and state in ("open","closed"),"Unknown switch")
+              return [number,state,chat_notify.stamp(stamp)]
+          
+          
+          
+          def run():
+              key=os.environ.pop('ACTIONS_WAKE_KEY')
+              require(re.fullmatch('[a-f0-9]{64}',key) and int(key,16),'Missing wake credential')
+              host='sam-apex-actions-gateway.sevenangelsmassage.workers.dev'
+              path='/v1/apex-actions-wake'
+              body=encode(dict(run=os.environ['GITHUB_RUN_ID'],nonce=secrets.token_hex(16),stamp=int(time.time()),
+                               kind='routine',event=event_id(None),revision='f1065888adfd1ed19d5bcd770d02db610b39bede'))
+              audience='https://'+host+path+'/'+hashlib.sha256(body).hexdigest()
+              u=urllib.parse.urlsplit(os.environ.pop('ACTIONS_ID_TOKEN_REQUEST_URL'))
+              require(u.scheme=='https' and u.hostname.endswith('.actions.githubusercontent.com'),'GitHub issuer')
+              url=u.path+'?'+u.query+'&'+urllib.parse.urlencode({'audience':audience})
+              issuer=http.client.HTTPSConnection(u.hostname,timeout=10)
+              issuer.request('GET',url,headers={'Authorization':'Bearer '+os.environ.pop('ACTIONS_ID_TOKEN_REQUEST_TOKEN')})
+              r=issuer.getresponse()
+              require(r.status==200,'Issuer refused')
+              token=json.loads(r.read(32768))['value']
+              headers={'X-SAM-Signature':mac(key,b'wake',body),'Authorization':'Bearer '+token,'Content-Type':'application/json'}
+              for status in [423,409]:
+                  c=http.client.HTTPSConnection(host,timeout=12)
+                  c.request('POST',path,body,headers)
+                  resp=c.getresponse()
+                  require(resp.status==status,'Unexpected hold response')
+                  expected=hmac.new(bytes.fromhex(key),b'sam-disabled-wake-v1\n'+str(status).encode()+b'\n'+body,hashlib.sha256).hexdigest()
+                  require(hmac.compare_digest(expected,resp.getheader('x-sam-hold','')),'Receipt mismatch')
+                  require(resp.read(1)==b'','Response not empty')
+                  print('Authenticated hold verified',status)
+                  c.close()
+          try:
+              run()
+          except Exception as exc:
+              print(str(exc) if type(exc) is RuntimeError else 'Sender held')
+              raise SystemExit(1)
+          PY
