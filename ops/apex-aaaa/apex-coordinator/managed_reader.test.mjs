@@ -31,8 +31,10 @@ function fixture({active='25',next=bunny,fault='',health='pass',due=false,more=f
   const control={'4':{mode:active==='4'?'START':'STOP'},'25':{mode:active==='25'?'START':'STOP'}};
   let spent=0,resolves=0,confirmed=0;
   const delays=[];
-  const reader=managedReader({clock:()=>now,delay:async t=>delays.push(t),
-    resolve:async()=>{resolves++;return fault==='last'&&resolves===4?cloud:next;},
+  let time=now;
+  const data=new Map(),observations={get:k=>data.get(k),put:(k,v)=>data.set(k,structuredClone(v)),delete:k=>data.delete(k)};
+  const reader=managedReader({clock:()=>time,observations,context:async()=>({owner:'actions',epoch:1}),delay:async t=>delays.push(t),
+    resolve:async()=>{resolves++;return fault==='last'&&resolves===9?cloud:next;},
     regional:{
       edges:async k=>new Set(fault==="unlisted"?[]:current[k]),
       manila:async(k,n)=>(fault==='missing'&&n!=='kiki.bunny.net'||fault==='fallback'&&n==='coco.bunny.net')?null:next[k],
@@ -42,9 +44,22 @@ function fixture({active='25',next=bunny,fault='',health='pass',due=false,more=f
     if(fault==='budget'&&spent+n>2)throw Error('limit');
     spent+=n;
   },signal,async()=>{confirmed++;return fault==='conflict'?bunny:next;});
-  return {run,cp,initial,sample,stats:()=>({spent,resolves,confirmed,delays})};
+  async function tick(sec,scope){
+    time=now+sec*1000;
+    const plan=await run(scope);
+    cp.payload=plan.checkpoint.payload;
+    return plan;
+  }
+  async function mature(scope){
+    for(const t of [0,60,120,180,240]){
+      const p=await tick(t,scope);
+      assert.deepEqual([p.mirror,p.retire,p.add],[[],[],[]]);
+    }
+    return tick(300,scope);
+  }
+  return {run,tick,mature,cp,initial,sample,control,setHealth:s=>health=s,stats:()=>({spent,resolves,confirmed,delays})};
 }
-test('ordinary steady state and manual Bunny observation never spend on a witness',async()=>{
+test('ordinary steady state and scheduled Bunny observation never spend on a witness',async()=>{
   for(const scope of ['routine','bunny']){
     const f=fixture();const plan=await f.run(scope);
     assert.deepEqual(plan.add,[]);assert.deepEqual(plan.retire,[]);
@@ -143,27 +158,27 @@ test('an interrupted, changed or transferred candidate cannot inherit the streak
 });
 test('pair confirmation stages new addresses while retaining old ones',async()=>{
   const next={...cloud,A:['172.67.189.179']};
-  const f=fixture({active:'4',next}),plan=await f.run();
+  const f=fixture({active:'4',next}),plan=await f.mature();
   assert.deepEqual(plan.mirror,next.A);assert.deepEqual(plan.retire,[]);
-  assert.deepEqual(f.stats(),{spent:0,resolves:4,confirmed:1,delays:[5000,5000,5000]});
+  assert.deepEqual(f.stats(),{spent:0,resolves:9,confirmed:1,delays:[5000,5000,5000]});
   assert.deepEqual(plan.checkpoint.payload.A.desec_managed,[...cloud.A,...next.A].sort());
-  for(const fault of ['last','conflict'])await assert.rejects(fixture({active:'4',next,fault}).run());
+  for(const fault of ['last','conflict'])await assert.rejects(fixture({active:'4',next,fault}).mature());
 });
 test('Bunny change requires stable Manila and independent checks, no same-step removal',async()=>{
   const next={...bunny,A:['84.17.46.53']},f=fixture({next});
-  const plan=await f.run();
+  const plan=await f.mature();
   assert.deepEqual(plan.mirror,next.A);assert.deepEqual(plan.retire,[]);
   assert.deepEqual(plan.checkpoint.payload.bunny.reported_publication,bunny);
-  assert.equal(f.stats().spent,5);
+  assert.equal(f.stats().spent,15);
   const rescued=fixture({fault:'fallback',next});
-  assert.deepEqual((await rescued.run()).mirror,next.A);
-  assert.equal(rescued.stats().spent,6);
-  await assert.rejects(fixture({fault:'missing',next}).run());
-  await assert.rejects(fixture({next:{...bunny,A:[protectedA]}}).run());
+  assert.deepEqual((await rescued.mature()).mirror,next.A);
+  assert.equal(rescued.stats().spent,16);
+  await assert.rejects(fixture({fault:'missing',next}).mature());
+  await assert.rejects(fixture({next:{...bunny,A:[protectedA]}}).mature());
 });
 test('survey reserves every test, honours quarantine and preserves healthy siblings',async()=>{
   const next={...bunny,A:[...bunny.A,'84.17.46.53']};
-  const f=fixture({more:true,next,health:'fail',due:true}),p=await f.run();
+  const f=fixture({more:true,next,health:'fail',due:true}),p=await f.mature();
   assert.deepEqual(p.retire,['84.17.46.53']);
   assert.equal(p.checkpoint.payload.alerts[0].kind,'https_failure');
   assert.deepEqual((await fixture({more:true,next,health:'unknown',due:true}).run()).retire,[]);
@@ -294,8 +309,8 @@ test('a deferred survey cannot refresh health, clear an incident or claim new ev
 test('rotating answers cannot use the next minute of protected Manila capacity',async()=>{
   const f=fixture({next:{A:['84.17.46.53'],AAAA:bunny.AAAA}});
   f.cp.healthRoom=2;
-  await assert.rejects(f.run());
-  assert.equal(f.stats().spent,2);
+  await assert.rejects(f.mature());
+  assert.equal(f.stats().spent,12);
   assert.equal(f.stats().confirmed,0);
 });
 
@@ -345,4 +360,49 @@ test('failed confirmation resets the streak before a persistent singleton can be
   const plan=await r.tick(660);
   assert.deepEqual(plan.retire,[]);
   assert.deepEqual(plan.mirror,Object.values(r.single).flat().sort());
+});
+
+for(const active of ['4','25'])for(const k of types){
+  test(active+' '+k+' add, replace and retire each require six observations across five minutes',async()=>{
+    const source=active==='4'?cloud:bunny;
+    const extra=k==='A'?'84.17.46.56':'2400:52e0:1500::1094:2';
+    for(const mode of ['add','replace','retire']){
+      const next=structuredClone(source);
+      if(mode!=='retire')next[k]=[...mode==='add'?source[k]:[],extra].sort();
+      const f=fixture({active,next});
+      if(mode==='retire'){
+        f.sample[extra]=['e'.repeat(32),{type:k,content:extra,comment:labels[active][k]}];
+        f.initial[k].records.push(extra);f.initial[k].records.sort();
+        if(active==='25')f.cp.payload.bunny.published[extra]={incident:false,failures:0};
+      }
+      const before=structuredClone(f.cp.payload);
+      const plan=await f.mature(active==='25'?'bunny':'routine');
+      assert.deepEqual(plan.mirror,mode==='retire'?[]:[extra]);
+      assert.deepEqual(plan.retire,mode==='retire'?[extra]:[]);
+      assert.equal(f.stats().confirmed,1);
+      f.cp.payload=before; // Simulate a rejected downstream publication.
+      const again=await f.tick(360);
+      assert.deepEqual([again.retire,again.add],[[],[]]);
+    }
+  });
+}
+test('Bunny reversal, revision change and closely spaced wakes cannot complete a streak',async()=>{
+  const next={...bunny,A:['84.17.46.54']},f=fixture({next});
+  for(const t of [0,60,120,180,240])await f.tick(t);
+  next.A=bunny.A;await f.tick(245);next.A=['84.17.46.54'];
+  for(const t of [300,360,420,480,540])await f.tick(t);
+  f.control['25'].revision='new';
+  for(const t of [600,640,680,720,760,800,840,880,899])assert.deepEqual((await f.tick(t)).add,[]);
+  assert.equal(f.stats().confirmed,0);
+  assert.deepEqual((await f.tick(920)).mirror,next.A);
+});
+test('Bunny quarantine requires fresh sibling and failure evidence at promotion',async()=>{
+  for(const status of ['unknown','pass','budget']){
+    const next={...bunny,A:[...bunny.A,'84.17.46.53']};
+    const f=fixture({next,more:true,health:'fail',due:true});
+    for(const t of [0,60,120,180,240])assert.deepEqual((await f.tick(t)).retire,[]);
+    if(status==='budget')f.cp.healthRoom=2;
+    else f.setHealth(status);
+    assert.deepEqual((await f.tick(300)).retire,[]);
+  }
 });

@@ -9,15 +9,22 @@ const part=x=>b64(bytes.encode(JSON.stringify(x)));
 const algorithm='RSASSA-PKCS1-v1_5';
 const readScope={contents:'read',metadata:'read'};
 const installed={contents:'write',metadata:'read'};
+const oid=s=>typeof s==='string'&&/^[a-f0-9]{40}$/.test(s)&&!/^0+$/.test(s);
+const mutation=`mutation Replace($input: CreateCommitOnBranchInput!) {
+  createCommitOnBranch(input: $input) {
+    commit { oid parents(first: 2) { totalCount nodes { oid } } }
+  }
+}`;
 const file='/repos/'+name+'/contents/'+path;
 const validRepo=r=>r?.id===repository&&r.full_name===name&&r.owner?.id===owner&&
   r.private===false&&r.archived===false&&r.disabled===false&&r.fork===false&&r.default_branch==='main';
 const single=rows=>Array.isArray(rows)&&rows.length===1&&validRepo(rows[0]);
 const held=()=>{throw Error('recovery service held');};
 
-export async function recoveryService({key,publicKey,role,clock=Date.now,send=fetch,allowWrite=false,
+export async function recoveryService({key,publicKey,role,clock=Date.now,send=fetch,allowWrite=false,expectedHead,expectedBlob,
     settle=()=>new Promise(resolve=>setTimeout(resolve,5000))}){
-  check(typeof allowWrite==='boolean');
+  check(typeof allowWrite==='boolean'&&(!allowWrite||oid(expectedHead)&&oid(expectedBlob)));
+  let attempted=false,unsettled=false;
   const permissions=allowWrite?installed:readScope;
   check(key?.type==='private'&&!key.extractable&&key.algorithm.name===algorithm&&
     key.algorithm.hash.name==='SHA-256'&&key.algorithm.modulusLength>=2048&&same(key.usages,['sign'])&&
@@ -52,7 +59,7 @@ export async function recoveryService({key,publicKey,role,clock=Date.now,send=fe
     if(!lease)return;
     const previous=lease;
     // A lost response must never trigger a second DELETE or a replacement grant.
-    lease=undefined;
+    lease=undefined;unsettled=true;
     // On a clock error still attempt revocation, then hold the service.
     let expired=false,invalid=false;
     try{expired=now()>=previous.expires;}catch{invalid=true;}
@@ -61,7 +68,7 @@ export async function recoveryService({key,publicKey,role,clock=Date.now,send=fe
     // Keep the proof separate from the earlier scope GET. No POST/DELETE retries.
     if(!expired)await settle();
     await request('/installation/repositories?per_page=1',previous.token,'GET',undefined,401);
-    check(!invalid);
+    check(!invalid);unsettled=false;
   }
   async function authorize(){
     if(lease&&now()+300000<lease.expires)return lease.token;
@@ -77,7 +84,7 @@ export async function recoveryService({key,publicKey,role,clock=Date.now,send=fe
     check(typeof result.token==='string'&&result.token.length>=20&&result.token.length<=4096&&!/\s/.test(result.token));
     const expires=Date.parse(result.expires_at);
     // Hold even a malformed grant for best-effort revocation on failure.
-    lease={token:result.token,expires:now()+3600000};
+    lease={token:result.token,expires:Infinity};
     check(typeof result.expires_at==='string'&&expires>now()+300000&&expires<=now()+3660000&&
       same(result.permissions,permissions)&&single(result.repositories));
     const page=await request('/installation/repositories?per_page=2',lease.token);
@@ -95,16 +102,30 @@ export async function recoveryService({key,publicKey,role,clock=Date.now,send=fe
       held();
     }finally{busy=false;}
   }
+  async function head(token,expected){
+    const ref=await request('/repos/'+name+'/git/ref/heads/main',token);
+    check(ref.ref==='refs/heads/main'&&ref.object?.type==='commit'&&ref.object.sha===expected);
+  }
+  async function readFile(token,ref){
+    const r=await request(file+'?ref='+ref,token);
+    check(r.type==='file'&&r.path===path&&r.encoding==='base64'&&!r.submodule_git_url&&
+      typeof r.content==='string'&&r.content.length<=140000);
+    const content=r.content.replace(/[\r\n]/g,'');
+    const data=atob(content);
+    check(data.length<=98304&&encode(recovery(JSON.parse(data)))===data&&await blobSha(bytes.encode(data))===r.sha);
+    return {type:'file',path,encoding:'base64',content,sha:r.sha};
+  }
   const rpc=Object.freeze({
     identify:async()=>{check(!closed);return id;},
     read:grant=>use(grant,async()=>{
-      const r=await request(file+'?ref=main',await authorize());
-      check(r.type==='file'&&r.path===path&&r.encoding==='base64'&&!r.submodule_git_url&&
-        typeof r.content==='string'&&r.content.length<=140000);
-      const content=r.content.replace(/[\r\n]/g,'');
-      const data=atob(content);
-      check(data.length<=98304&&encode(recovery(JSON.parse(data)))===data&&await blobSha(bytes.encode(data))===r.sha);
-      return {type:'file',path,encoding:'base64',content,sha:r.sha};
+      const token=await authorize();
+      if(expectedHead===undefined)return readFile(token,'main');
+      check(oid(expectedHead)&&oid(expectedBlob));
+      await head(token,expectedHead);
+      const result=await readFile(token,expectedHead);
+      check(result.sha===expectedBlob);
+      await head(token,expectedHead);
+      return result;
     }),
     replace:(grant,input)=>use(grant,async()=>{
       check(allowWrite===true&&exact(input,['sha','content']));
@@ -114,15 +135,30 @@ export async function recoveryService({key,publicKey,role,clock=Date.now,send=fe
       check(btoa(data)===content&&encode(recovery(JSON.parse(data)))===data);
       const expected=await blobSha(bytes.encode(data));
       check(expected!==sha);
-      const r=await request(file,await authorize(),'PUT',{message:'Update ordinary apex inventory',branch:'main',sha,content});
-      check(r.content?.path===path&&r.content.sha===expected);
-      return {content:{path,sha:expected}};
+      check(!attempted&&sha===expectedBlob);
+      attempted=true;
+      const token=await authorize();
+      await head(token,expectedHead);
+      check((await readFile(token,expectedHead)).sha===sha);
+      // GitHub compares the branch tip atomically. Never fall back to
+      // replacing by blob alone, even if a concurrent edit kept its bytes.
+      const change={branch:{repositoryNameWithOwner:name,branchName:'main'},expectedHeadOid:expectedHead,
+        message:{headline:'Update ordinary apex inventory'},fileChanges:{additions:[{path,contents:content}]}};
+      const response=await request('/graphql',token,'POST',{query:mutation,variables:{input:change}});
+      const commit=response.data?.createCommitOnBranch?.commit;
+      check(!Object.hasOwn(response,'errors')&&oid(commit?.oid)&&commit.oid!==expectedHead&&
+        commit.parents?.totalCount===1&&same(commit.parents.nodes,[{oid:expectedHead}]));
+      await head(token,commit.oid);
+      const actual=await readFile(token,commit.oid);
+      check(actual.sha===expected&&actual.content===content);
+      await head(token,commit.oid);
+      return {content:{path,sha:expected},commit:commit.oid};
     })
   });
   // Keep shutdown out of the broker binding. This covers only this instance.
   return {rpc,async close(){
     check(!busy);closed=true;
-    try{await retire();}catch{held();}
+    try{await retire();check(!unsettled);return {retired:true};}catch{held();}
   }};
 }
 
@@ -136,7 +172,13 @@ export async function qualifyRecoveryRead({key,publicKey,expectedPin,expectedBlo
     const {rpc,close}=await recoveryService({key,publicKey,send,clock,settle,allowWrite:false});
     try{
       check(await rpc.identify()===grant);
-      const file=await rpc.read(grant);
+      const oid=s=>typeof s==='string'&&/^[a-f0-9]{40}$/.test(s)&&!/^0+$/.test(s);
+const mutation=`mutation Replace($input: CreateCommitOnBranchInput!) {
+  createCommitOnBranch(input: $input) {
+    commit { oid parents(first: 2) { totalCount nodes { oid } } }
+  }
+}`;
+const file=await rpc.read(grant);
       check(file.sha===expectedBlob);
     }finally{await close();}
   }

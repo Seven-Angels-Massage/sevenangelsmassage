@@ -33,9 +33,9 @@ export function ordinaryVault({role,issuer,consume,storage}){
       const data=encode(target),expected=await blobSha(bytes.encode(data)),seal=await digest(msg);
       check(data.length<=98304&&prior[1]!==expected);
       check(await consume(seal,structuredClone(claim))===true);
-      const r=await issuer.replace(grant,{sha:prior[1],content:btoa(data)});
+      const r=await issuer.replace(grant,{sha:prior[1],content:btoa(data)},{seal,claim});
       check(r.content?.path===path&&r.content.sha===expected);
-      return recordTerminal(storage,msg,{seal,receipt:await digest({seal,path,sha:expected})});
+      return recordTerminal(storage,msg,{seal,receipt:await digest({seal,path,sha:expected})},r.settle);
     }
   });
 }

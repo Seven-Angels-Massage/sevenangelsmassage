@@ -21,3 +21,21 @@ Freeze the exact draft commit after base reconciliation. Check its hosted result
 5. Refresh the snapshot. Use enrollmentReview and the existing two-role envelope. Check reviewSignedSnapshot with the same manifest, raw files and current input inside the drain freshness and minute limits. This report has no authority. The one-shot installer must independently revalidate custody, settlement, regional evidence, time and replay state.
 
 Keep the recovery lock closed until separate P4.9 approval. Stop on drift, missing evidence, unexpected access, unresolved cleanup, an exhausted allowance or an expired window. No automatic activation or changes to live DNS.
+
+## Automatic managed changes
+
+The observer keeps separate Cloudflare and Bunny candidates in durable storage. Treat A and AAAA as a pair per provider. Require six matching observations spanning at least 300 seconds. Ignore duplicates less than 40 seconds apart. Restart after a gap over 95 seconds, reversal, changed pair, control revision, owner, epoch, prior inventory or failed confirmation. Consume the streak on promotion. Run the final DNS rounds, independent provider checks and signed publication requirements as applicable. Additions precede retirement in each family. A subsequent removal must qualify against the new inventory for another five minutes.
+
+Bunny quarantine retains the existing two-failure threshold. Steady Manila observations can carry the same proposed removal for five minutes. Require fresh health evidence for the failed address and passing siblings in its family before retirement. Insufficient survey capacity holds removal. Keep the signed reservation budget and all START reserves. Manual START goes straight to its normal validation. STOP uses the existing ownership and settlement rules. Neither waits for a stability timer.
+
+## P4.8 scoped issuer
+
+The privateRecoveryVault constructor is for separate installer integration. No review host selects it. It requires the scoped build, an independently authenticated main commit and blob, a bounded window, current exclusive authority and the broker's single-use permit. Revalidate authority before each token request and submission. Allow up to four separate read-only sessions for build, plan verification, preparation and readback, and a single replacement in the window. Reject any unresolved previous lease. Both roles use their own pinned identity and existing encrypted storage.
+
+The fixed file mutation uses createCommitOnBranch with expectedHeadOid. Check the previous blob at that commit, exactly one matching parent, resulting branch tip, bytes and blob, then recheck the tip. Require retirement and a denial check before committing the terminal receipt and settlement together. A later broker read uses the resulting commit and blob. A missing acknowledgement or interrupted retirement stays held. Do not replay, reset the marker or infer settlement from matching bytes. Live wiring, signed permits, lock changes and real retirement evidence require separate supervision.
+
+## P6.1 offline preparation
+
+Use maintenancePlan with the final reviewed revision, approved prod-03 public profile and unmodified pack.cjs output. Review the digest independently. Compare actual public projections using reviewMaintenance. Confirm the two broker roles, observer, resolver and source all reference the same build. The proposed prod04 tag keeps zero normal traffic. Preserve both prior tags and the existing 100% route. Service and revision min 0, max 2 with request-based billing and concurrency 1 are proposed only. Raising a service cap affects the entire service. Verify remaining shared free allowances, current routing and rollback limits before requesting deployment. Keep the two distinct signed process challenges before the restricted read.
+
+Run inspectObserver locally inside the protected observer boundary against the installed identity. Preserve its existing replay ledger. Run inspectEnrollment inside the intended broker object with the independently authenticated ordered history and digest. Missing evidence, previous use of this key for another release, any state, schema or alarm blocks first use. A namespace listing cannot substitute for these checks. Neither helper mutates production. Recheck all prerequisites at the drain. P6.1 remains on hold.

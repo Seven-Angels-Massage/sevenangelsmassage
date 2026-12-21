@@ -17,6 +17,8 @@ const audience='https:'+provider;
 function endpointFor(deployment){
   if(!deployment?.release?.startsWith('sam-apex-ipv6-witness-prod-'))return service+'/v1/cloudflare';
   check(deployment.version===1);
+  if(deployment.release==='sam-apex-ipv6-witness-prod-04')
+    return 'https://prod04---sam-apex-ipv6-witness-796339105798.us-central1.run.app/v1/cloudflare';
   if(deployment.release==='sam-apex-ipv6-witness-prod-03')
     return 'https://prod03---sam-apex-ipv6-witness-796339105798.us-central1.run.app/v1/cloudflare';
   check(deployment.release==='sam-apex-ipv6-witness-prod-02');

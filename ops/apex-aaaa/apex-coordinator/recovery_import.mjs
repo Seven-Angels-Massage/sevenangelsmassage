@@ -1,6 +1,7 @@
 // Node 24 trusted issuer only. No HTTP handler, disk access, environment
 // variables or generic signing operation. The vault adapter supplies a
 // disposable, exclusively owned Buffer. Do not bind this module to a broker.
+import {Buffer} from 'node:buffer';
 import {createHash,createPrivateKey,createPublicKey} from 'node:crypto';
 import {app,installation,repository} from './recovery_binding.mjs';
 import {qualifyRecoveryRead,recoveryService} from './recovery_service.mjs';
@@ -74,4 +75,11 @@ export async function importedReader(pem,review,until){
     return fetch(url,options);
   };
   return recoveryService({...credentials,send,allowWrite:false});
+}
+
+// Local to the separately composed issuer. Never used by importedReader.
+export async function scopedPrimary(pem,review,policy){
+  const credentials=consume(pem,review);
+  return recoveryService({...credentials,role:'enrollment',allowWrite:policy.write,
+    expectedHead:policy.head,send:policy.send});
 }

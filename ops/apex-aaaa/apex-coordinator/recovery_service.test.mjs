@@ -13,7 +13,8 @@ const data=encode({version:3,phase:'active',records:[],retired:[],closed_at:null
 const sha=await blobSha(raw(data)),permissions={contents:'write',metadata:'read'};
 const content=btoa(encode({...JSON.parse(data),phase:'paused',closed_at:'2026-12-17T00:00:00Z'}));
 async function trial(fault='',enabled=false,issuer=pair,start=1800000000000){
-  let now=start,count=0,token,revoked=false,expires;
+  const tip='a'.repeat(40),next='b'.repeat(40);
+  let changed=false,now=start,count=0,token,revoked=false,expires;
   const scope=enabled?permissions:{contents:'read',metadata:'read'};
   const calls=[],repo={id:repository,full_name:name,owner:{id:owner},default_branch:'main',
     archived:false,disabled:false,private:false,fork:false};
@@ -55,17 +56,29 @@ async function trial(fault='',enabled=false,issuer=pair,start=1800000000000){
       return Response.json({total_count:fault==='more'?2:1,repositories:[repo]},
         {headers:fault==='pagination'?{link:'next'}:{}});
     }
-    assert.equal(route,'/repos/'+name+'/contents/'+path+(method==='GET'?'?ref=main':''));
-    if(method==='GET'){
-      if(fault==='redirect')return Response.redirect('https://example.invalid');
-      return Response.json({type:'file',path,sha,content:btoa(data)+'\n',encoding:'base64'});
+    if(route==='/repos/'+name+'/git/ref/heads/main'){
+      assert.equal(method,'GET');
+      const stale=fault==='stale'||changed&&fault==='moved';
+      return Response.json({ref:'refs/heads/main',object:{type:'commit',sha:stale?'c'.repeat(40):changed?next:tip}});
     }
-    assert.equal(method,'PUT');
-    assert.deepEqual(JSON.parse(body),{message:'Update ordinary apex inventory',branch:'main',sha,content});
-    if(fault==='lost')throw Error(token);
-    return Response.json({content:{path,sha:fault==='mismatch'?sha:await blobSha(raw(atob(content)))}});
+    if(route==='/graphql'){
+      assert.equal(method,'POST');
+      const {query,variables}=JSON.parse(body);
+      assert.match(query,/createCommitOnBranch/);
+      assert.deepEqual(variables.input,{branch:{repositoryNameWithOwner:name,branchName:'main'},expectedHeadOid:tip,
+        message:{headline:'Update ordinary apex inventory'},fileChanges:{additions:[{path,contents:content}]}});
+      if(fault==='lost')throw Error(token);
+      changed=true;
+      const commit={oid:next,parents:{totalCount:1,nodes:[{oid:fault==='parent'?next:tip}]}};
+      return Response.json({data:{createCommitOnBranch:{commit}},...fault==='race'?{errors:[{}]}:{}});
+    }
+    assert.equal(route,'/repos/'+name+'/contents/'+path+'?ref='+(enabled?changed?next:tip:'main'));
+    assert.equal(method,'GET');
+    if(fault==='redirect')return Response.redirect('https://example.invalid');
+    const value=changed&&fault!=='mismatch'||!changed&&fault==='wrong-blob'?content:btoa(data);
+    return Response.json({type:'file',path,sha:await blobSha(raw(atob(value))),content:value+'\n',encoding:'base64'});
   };
-  const {rpc,close}=await recoveryService({key:issuer.privateKey,publicKey:issuer.publicKey,clock:()=>now,send,settle:async()=>{},allowWrite:enabled});
+  const {rpc,close}=await recoveryService({key:issuer.privateKey,publicKey:issuer.publicKey,clock:()=>now,send,settle:async()=>{},allowWrite:enabled,...enabled?{expectedHead:tip,expectedBlob:sha}:{}});
   const grant=await rpc.identify();
   return {rpc,grant,calls,close,options:{key:issuer.privateKey,publicKey:issuer.publicKey,send,clock:()=>now,
     settle:async()=>{},expectedPin:Buffer.from(await crypto.subtle.digest('SHA-256',await crypto.subtle.exportKey('spki',issuer.publicKey))).toString('hex'),
@@ -110,17 +123,17 @@ for(const fault of ['suspend','global','admin','broad','expired','substitute','m
     const f=await trial(fault,true);
     await assert.rejects(f.rpc.read(f.grant),/recovery service held/);
     await assert.rejects(f.rpc.identify());
-    assert.equal(f.calls.filter(c=>c.startsWith('PUT')).length,0);
+    assert.equal(f.calls.filter(c=>c==='POST /graphql'||c.startsWith('PUT')).length,0);
     if(['suspend','global','admin'].includes(fault))assert.equal(f.count(),0);
     else assert.equal(f.calls.filter(c=>c==='DELETE /installation/token').length,1);
   });
 }
-for(const fault of ['lost','mismatch']){
+for(const fault of ['lost','mismatch','moved','race','parent']){
   test('hold without replay after '+fault+' receipt',async()=>{
     const f=await trial(fault,true);
     await assert.rejects(f.rpc.replace(f.grant,{sha,content}),{message:'recovery service held'});
     await assert.rejects(f.rpc.replace(f.grant,{sha,content}));
-    assert.equal(f.calls.filter(c=>c.startsWith('PUT')).length,1);
+    assert.equal(f.calls.filter(c=>c==='POST /graphql'||c.startsWith('PUT')).length,1);
   });
 }
 test('revoke failure and clock rollback cannot silently renew',async()=>{
@@ -149,7 +162,7 @@ for(const fault of ['grant-link','write','alive','unclear','lost-delete','revoke
     assert.equal(t.count(),fault==='pin'?0:1);
     assert.equal(t.calls.filter(c=>c.startsWith('DELETE')).length,t.count());
     if(fault==='write')assert.ok(!t.calls.some(c=>c.includes('/contents/')));
-    assert.ok(!t.calls.some(c=>c.startsWith('PUT')));
+    assert.ok(!t.calls.some(c=>c==='POST /graphql'||c.startsWith('PUT')));
   });
 }
 test('failed retirement during renewal cannot cause a second revoke or issuance',async()=>{
@@ -158,7 +171,7 @@ test('failed retirement during renewal cannot cause a second revoke or issuance'
   t.advance(3300000);
   await assert.rejects(t.rpc.read(t.grant));
   await assert.rejects(t.rpc.identify());
-  await t.close();
+  await assert.rejects(t.close(),/recovery service held/);
   assert.equal(t.count(),1);
   assert.equal(t.calls.filter(c=>c.startsWith('DELETE')).length,1);
 });
@@ -256,7 +269,7 @@ test('sealed review confirms two read-only leases, consumes the attempt, never c
   assert.deepEqual(f.rows.get('vault'),before);
   assert.equal(f.m.count(),2);
   assert.equal(f.m.calls.filter(c=>c.startsWith('DELETE')).length,2);
-  assert.ok(!f.m.calls.some(c=>c.startsWith('PUT')));
+  assert.ok(!f.m.calls.some(c=>c==='POST /graphql'||c.startsWith('PUT')));
 });
 test('sealed review rejects stale approvals, changed identity, wrong context and tampering before issuance',async t=>{
   const f=await sealedTrial(t);
@@ -338,4 +351,25 @@ test('a partial or stale qualification cannot open a private lease',async t=>{
     await assert.rejects(reader.identify());
   }
   assert.equal(f.m.calls.length,0);
+});
+
+for(const fault of ['stale','wrong-blob','lost-delete','alive']){
+  test('recovery cannot settle '+fault,async()=>{
+    const f=await trial(fault,true);
+    if(['stale','wrong-blob'].includes(fault)){
+      await assert.rejects(f.rpc.replace(f.grant,{sha,content}));
+      assert.ok(!f.calls.includes('POST /graphql'));
+    }else{
+      await f.rpc.replace(f.grant,{sha,content});
+      await assert.rejects(f.close());
+      await assert.rejects(f.close());
+    }
+    assert.equal(f.calls.filter(c=>c.startsWith('DELETE')).length,1);
+  });
+}
+test('no writable issuer without both a pinned parent commit and the independent previous blob',async()=>{
+  const f=await trial();
+  for(const override of [{},{expectedHead:'0'.repeat(40)},{expectedHead:'1'.repeat(40),expectedBlob:undefined}])
+    await assert.rejects(recoveryService({...f.options,allowWrite:true,...override}));
+  assert.deepEqual(f.calls,[]);
 });

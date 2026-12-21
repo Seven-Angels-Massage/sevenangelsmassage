@@ -14,15 +14,11 @@ function safePair(pair){
   return pair;
 }
 const pause=ms=>new Promise(resolve=>setTimeout(resolve,ms));
-// Routine only. A disjoint singleton replacing multiple managed A or AAAA records
-// must survive independent ticks. This is never evidence authorizing a write.
-const candidateKey='observer-cloud-candidate-v1';
-function stableCandidate(kv,identity,now){
+// Only the automatic planner can build a streak. Its witnesses are still
+// required on promotion. An overlap changes prior, so retirement starts over.
+const cloudKey='observer-cloud-candidate-v1',bunnyKey='observer-bunny-candidate-v1';
+function stableCandidate(kv,candidateKey,identity,now){
   const prior=kv.get(candidateKey);
-  if(!identity){
-    if(prior)kv.delete(candidateKey);
-    return true;
-  }
   if(!prior||!same(prior.identity,identity)||now<prior.last||now-prior.last>95000){
     kv.put(candidateKey,{identity,first:now,last:now,count:1});
     return false;
@@ -65,41 +61,48 @@ export function managedReader({context,sourceReady,confirmChange,observations,se
           }else retire.push(...old.filter(ip=>!next.includes(ip)));
         }
       }
+      const inventory=id=>Object.fromEntries(types.map(k=>[k,owned(rows,id,k)]));
+      function clear(key,expected){
+        const current=observations?.get(key);
+        if(current&&(!expected||same(current,expected)))observations.delete(key);
+      }
+      const own=new Map();
+      async function guard(key,id,prior,seed,reason){
+        check(observations);
+        const {owner,epoch}=await context();
+        check(!signal.aborted&&['actions','northflank'].includes(owner)&&Number.isSafeInteger(epoch)&&epoch>0);
+        const identity={host:id==='4'?managedSource:'manila',owner,epoch,control:control[id],prior,seed,reason};
+        // Time the completed observation, not when the wake began.
+        const at=clock();
+        check(Number.isSafeInteger(at)&&at>=now);
+        const ready=stableCandidate(observations,key,identity,at);
+        const record=observations.get(key);
+        own.set(key,record);
+        return ready?record:null;
+      }
+      function finish(key,streak,id,desired){
+        check(!signal.aborted&&same(streak,observations.get(key)));
+        clear(key,streak);
+        reconcile(id,desired);
+      }
       async function cloud(){
         if(scope!=='routine')return;
+        const prior=inventory('4');
         if(control['4'].mode!=='START'){
-          if(observations)stableCandidate(observations,null,now);
-          check(types.every(k=>!owned(rows,'4',k).length));return;
+          clear(cloudKey);
+          check(types.every(k=>!prior[k].length));return;
         }
-        let seed;
-        try{seed=safePair(await sourceSample(signal));}
-        catch(e){if(observations)stableCandidate(observations,null,now);throw e;}
-        const prior=Object.fromEntries(types.map(k=>[k,owned(rows,'4',k)]));
-        const collapse=types.some(k=>prior[k].length>1&&seed[k].length===1&&!prior[k].includes(seed[k][0]));
-        let streak;
-        if(collapse){
-          check(observations);
-          const {owner,epoch}=await context();
-          check(!signal.aborted);
-          if(!stableCandidate(observations,{host:managedSource,owner,epoch,control:control['4'],prior,seed},now))return;
-          streak=observations.get(candidateKey);
-        }else if(observations)stableCandidate(observations,null,now);
-        if(types.some(k=>!same(owned(rows,'4',k),seed[k]))){
-          // Routine changes retain four observations with five-second gaps.
-          // Explicit START never enters the timer path.
-          try{
-            for(let i=1;i<4;i++){
-              await delay(5000);check(!signal.aborted&&same(seed,safePair(await sourceSample(signal))));
-            }
-            const desired=await confirm('4');
-            check(!signal.aborted&&same(seed,desired)&&(!streak||same(streak,observations.get(candidateKey))));
-            reconcile('4',desired);
-          }catch(error){
-            // A failed final round must not prime the next wake. Preserve a
-            // newer observation if another wake has already replaced ours.
-            if(streak&&same(streak,observations.get(candidateKey)))observations.delete(candidateKey);
-            throw error;
+        const seed=safePair(await sourceSample(signal));
+        if(same(prior,seed))clear(cloudKey);
+        else{
+          const streak=await guard(cloudKey,'4',prior,seed,'rotation');
+          if(!streak)return;
+          for(let i=1;i<4;i++){
+            await delay(5000);check(!signal.aborted&&same(seed,safePair(await sourceSample(signal))));
           }
+          const desired=await confirm('4');
+          check(same(seed,desired));
+          finish(cloudKey,streak,'4',desired);
         }
         for(const k of types)payload[k].source=seed[k];
       }
@@ -112,7 +115,7 @@ export function managedReader({context,sourceReady,confirmChange,observations,se
           b.confirmed={};b.manila={};b.surveyed_at=null;
           b.published=Object.fromEntries(current.map(ip=>[ip,b.published[ip]??{failures:0,incident:false}]));
         }
-        if(control['25'].mode!=='START'){check(!current.length&&scope==='routine');return;}
+        if(control['25'].mode!=='START'){clear(bunnyKey);check(!current.length&&scope==='routine');return;}
         const due=b.surveyed_at===null||now-Date.parse(b.surveyed_at)>=600000;
         check(b.surveyed_at===null||Date.parse(b.surveyed_at)<=now);
         let used=0;
@@ -143,24 +146,33 @@ export function managedReader({context,sourceReady,confirmChange,observations,se
             return result;
           };
           const first=await sample(0);
-          if(!same(first,owned(rows,'25',k))||!same(first,b.confirmed[k])){
+          return {k,first,sample};
+        }));
+        const prior=inventory('25');
+        b.manila=Object.fromEntries(readings.map(({k,first})=>[k,first]));
+        b.checked_at=stamp;b.probe_minutes={};
+        const desired=structuredClone(b.manila),rotating=!same(desired,prior);
+        let quarantined=false;
+        const rotation=rotating&&await guard(bunnyKey,'25',prior,desired,'rotation');
+        if(!rotating||rotation)await Promise.all(readings.map(async({k,first,sample})=>{
+          if(!same(first,prior[k])||!same(first,b.confirmed[k])){
             for(const slot of [1,0,1]){
               await delay(5000);check(!signal.aborted&&same(first,await sample(slot)));
             }
           }
-          return [k,first];
         }));
-        b.manila=Object.fromEntries(readings);b.checked_at=stamp;b.probe_minutes={};
-        const desired=structuredClone(b.manila);
-        const rotating=types.some(k=>!same(desired[k],owned(rows,'25',k)));
-        if(rotating){
-          // The signed two-authority START checks also verify both protocols.
-          // Never infer a replacement from disjoint or incomplete answers.
-          check(same(desired,await confirm('25')));
-          reconcile('25',desired);
-        }else if(due&&cp.healthRoom-used>=4*current.length){
-          // Defer as a group if the entire survey cannot fit. Preserve
-          // the old survey timestamp, health and incidents until observed.
+        // Survey evidence can start a quarantine timer. A cached failure
+        // can maintain that proposal, but can never authorize a removal.
+        function quarantine(health){
+          const target=structuredClone(prior);
+          for(const k of types){
+            const gone=prior[k].filter(ip=>b.published[ip].failures===2&&health[ip]==='fail');
+            const peers=prior[k].filter(ip=>!gone.includes(ip));
+            if(gone.length&&peers.length&&peers.every(ip=>health[ip]==='pass'))target[k]=peers;
+          }
+          return target;
+        }
+        async function survey(){
           await Promise.all(types.map(async k=>{
             const feed=await regional.edges(k,signal);
             check(desired[k].every(ip=>feed.has(ip)));
@@ -178,16 +190,8 @@ export function managedReader({context,sourceReady,confirmChange,observations,se
             if(record.incident!==incident)payload.alerts.push({rrtype:family(ip),kind:record.incident?'https_failure':'https_recovery',
               records:[ip],added:[],removed:[]});
           }
-          for(const k of types){
-            const gone=desired[k].filter(ip=>b.published[ip].failures===2&&health[ip]==='fail');
-            const peers=desired[k].filter(ip=>!gone.includes(ip));
-            if(gone.length&&peers.length&&peers.every(ip=>health[ip]==='pass')){
-              desired[k]=peers;delete b.confirmed[k];
-            }
-          }
-          reconcile('25',desired);
           // Do not spend optional probes against a stale peer count.
-          if(!changed&&cp.headroom-used>=6)await Promise.all(types.map(async k=>{
+          if(due&&!changed&&Math.min(cp.headroom,cp.healthRoom)-used>=6)await Promise.all(types.map(async k=>{
             await reserve(3);
             for(const ip of await regional.survey(k,signal))seen.add(address(ip,k));
           }));
@@ -196,12 +200,36 @@ export function managedReader({context,sourceReady,confirmChange,observations,se
             b.candidates[ip]??={first_seen:stamp};
             Object.assign(b.candidates[ip],{https:status,checked_at:stamp});
           }
+          return quarantine(health);
+        }
+        if(rotating){
+          if(rotation){
+            check(same(desired,await confirm('25')));
+            finish(bunnyKey,rotation,'25',desired);
+          }
+        }else{
+          const room=cp.healthRoom-used>=4*current.length;
+          const fresh=due&&room;
+          const proposal=fresh?await survey():quarantine(Object.fromEntries(current.map(ip=>{
+            const c=b.candidates[ip];
+            return [ip,c?.checked_at===b.surveyed_at?c?.https:'unknown'];
+          })));
+          if(same(proposal,prior)||due&&!room)clear(bunnyKey);
+          else{
+            const streak=await guard(bunnyKey,'25',prior,proposal,'quarantine');
+            if(streak){
+              if(room&&(fresh||same(proposal,await survey()))){
+                finish(bunnyKey,streak,'25',proposal);quarantined=true;
+                for(const k of types)if(!same(proposal[k],prior[k]))delete b.confirmed[k];
+              }else clear(bunnyKey,streak);
+            }
+          }
         }
         for(const ip of seen){
           b.candidates[ip]??={first_seen:stamp,checked_at:null,https:'unknown'};
           b.candidates[ip].last_seen=stamp;
         }
-        for(const k of types)if(same(desired[k],b.manila[k]))b.confirmed[k]=desired[k];
+        if(!quarantined&&(!rotating||rotation))for(const k of types)b.confirmed[k]=desired[k];
         const retained=new Set([...seen,...Object.values(b.reported_publication??{}).flat()]);
         const extra=Object.keys(b.candidates).filter(ip=>!retained.has(ip))
           .sort((x,y)=>b.candidates[y].last_seen.localeCompare(b.candidates[x].last_seen));
@@ -209,7 +237,16 @@ export function managedReader({context,sourceReady,confirmChange,observations,se
         check(pinned<=256);
         for(const ip of extra.slice(256-pinned))delete b.candidates[ip];
       }
-      await Promise.all([cloud(),bunny()]);
+      async function observe(key,run){
+        try{await run();}
+        catch(error){
+          // Do not erase a newer independent wake when a delayed sample fails.
+          if(own.has(key))clear(key,own.get(key));
+          else if(observations?.get(key)?.last<=now)clear(key);
+          throw error;
+        }
+      }
+      await Promise.all([observe(cloudKey,cloud),observe(bunnyKey,bunny)]);
       check(!signal.aborted&&payload.alerts.length<=64);
       const target={...rows};
       for(const ip of retire)delete target[ip];

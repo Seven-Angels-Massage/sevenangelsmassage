@@ -92,7 +92,13 @@ export async function prove(env,objectId,row,id,pin){
 
 // Private rollback issuer only. The service fixes the app and installation
 // from the reviewed SPKI. No unwrapped handle crosses the RPC boundary.
-export async function standbyReader(env,objectId,row,until){
+export function standbyReader(env,objectId,row,until){
+  return standbyService(env,objectId,row,until);
+}
+export function scopedStandby(env,objectId,row,until,policy){
+  return standbyService(env,objectId,row,until,policy);
+}
+async function standbyService(env,objectId,row,until,policy){
   const pin=reviewedPin('rollback');
   check(row.id===reviewedIdentity('rollback',pin).app&&match(row.pin,pin)&&
     match(env.PRIMARY_PIN,reviewedPin('enrollment')));
@@ -103,7 +109,8 @@ export async function standbyReader(env,objectId,row,until){
     const algorithm={name:'RSASSA-PKCS1-v1_5',hash:'SHA-256'};
     const start=Date.now();
     check(Number.isSafeInteger(until)&&until>start&&until-start<=300000);
-    return await recoveryService({role:'rollback',allowWrite:false,
+    return await recoveryService({role:'rollback',allowWrite:policy?.write??false,
+      expectedHead:policy?.head,expectedBlob:policy?.blob,
       key:pair.key.toCryptoKey(algorithm,false,['sign']),
       publicKey:pair.peer.toCryptoKey(algorithm,true,['verify']),
       send(url,options){
@@ -111,7 +118,7 @@ export async function standbyReader(env,objectId,row,until){
           const now=Date.now();
           check(start<=now&&now<until);
         }
-        return fetch(url,options);
+        return policy?policy.send(url,options):fetch(url,options);
       }});
   }finally{raw.fill(0);}
 }

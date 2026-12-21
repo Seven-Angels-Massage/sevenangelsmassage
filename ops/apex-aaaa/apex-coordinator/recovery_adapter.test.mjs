@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {adapter,reviewHosts} from './recovery_adapter.mjs';
+import {adapter,reviewHosts,privateRecoveryVault} from './recovery_adapter.mjs';
 import {slot,hash} from './standby_envelope.mjs';
 import {owner,path,reviewedIdentity,reviewedPin,reviewedRecoveryGrant,recoveryBinding} from './recovery_binding.mjs';
 import {blobSha,encode,digest} from './native_inventory.mjs';
@@ -90,4 +90,57 @@ for(const role of ['enrollment','rollback']){
         assert.equal(o[method],undefined);
     }
   });
+}
+
+for(const role of ['enrollment','rollback']){
+  for(const fault of ['','lock','permit','lost','retirement','bytes','parent','interruption']){
+    test(role+' scoped recovery with '+(fault||'verified settlement and restart'),async()=>{
+      const f=await fixture(role),{ctx,env,state,sha,grant,kv}=f;
+      const target={...state,phase:'paused',closed_at:'2026-12-20T06:00:00Z'};
+      const claim={stage:'recovery',epoch:1,actor:'actions',source:await digest(state),target:await digest(target)};
+      const msg={role,grant,claim,prior:[state,sha],target};
+      const seal=await digest(msg),query={grant,role,claim,seal};
+      const head='1'.repeat(40),next='2'.repeat(40),blob=await blobSha(Buffer.from(encode(target)));
+      const opts={head,blob:sha,consume:s=>s===seal&&fault!=='permit',
+        authority:c=>c.role===role&&c.head===head&&(!c.write||fault!=='lock')};
+      let opened=0,submitted=0,closed=0;
+      ctx.storage.kv.put=(k,v)=>kv.set(k,v);
+      const host=()=>privateRecoveryVault(ctx,env,role,opts,{clock:()=>100,open:async(e,l,row,end,p)=>{
+        opened++;
+        assert.equal(l,role);assert.equal(p.head,submitted?next:head);
+        return {rpc:{identify:()=>grant,read:()=>submitted?{...f.file,sha:blob,content:btoa(encode(target))}:f.file,replace(id,input){
+          submitted++;
+          assert.equal(id,grant);assert.deepEqual(input,{sha,content:btoa(encode(target))});
+          if(fault==='lost')throw Error('ambiguous');
+          return {commit:fault==='parent'?head:next,content:{path,sha:fault==='bytes'?sha:blob}};
+        }},close(){
+          closed++;
+          if(p.write&&fault==='interruption')ctx.storage.transactionSync=()=>{throw Error('shutdown');};
+          return {retired:!p.write||fault!=='retirement'};
+        }};
+      }});
+      assert.throws(host);env.ADMISSION='scoped';
+      assert.throws(f.host);
+      for(let read=0;read<3;read++)assert.deepEqual(await host().read(grant),f.file);
+      assert.equal(host().replace,undefined);
+      if(fault){
+        await assert.rejects(host().replaceClaim(msg));
+        await assert.rejects(host().terminal(query));
+      }else{
+        const receipt=await host().replaceClaim(msg);
+        assert.deepEqual(await host().terminal(query),receipt);
+        const final=kv.get('private-recovery-read-v1');
+        assert.equal(final.settled.commit,next);assert.equal(final.retired,true);
+        assert.equal(final.settled.receipt,receipt.receipt);
+        assert.equal((await host().read(grant)).sha,blob);
+        assert.deepEqual(await host().terminal(query),receipt);
+        await assert.rejects(host().terminal({...query,seal:'4'.repeat(64)}));
+      }
+      await assert.rejects(host().replaceClaim(msg));
+      if(['lock','permit'].includes(fault))assert.deepEqual(await host().read(grant),f.file);
+      await assert.rejects(host().read(grant));
+      assert.equal(submitted,['lock','permit'].includes(fault)?0:1);
+      assert.equal(opened,3+submitted+Number(['lock','permit',''].includes(fault)));assert.equal(closed,opened);
+    });
+  }
 }

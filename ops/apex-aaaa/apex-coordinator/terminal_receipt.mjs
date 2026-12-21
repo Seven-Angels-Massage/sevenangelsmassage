@@ -3,13 +3,14 @@
 import {check,digest,exact,same} from './native_inventory.mjs';
 const key=stage=>'private-terminal-v1:'+stage;
 const hash=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x);
-export async function recordTerminal(storage,msg,result){
+export async function recordTerminal(storage,msg,result,settle){
   const {claim,role,grant}=msg;
   check(exact(result,['seal','receipt'])&&hash(result.receipt)&&result.seal===await digest(msg));
   const entry={claim,role,grant,...result};
   storage.transactionSync(()=>{
     const prior=storage.kv.get(key(claim.stage));
     check(prior===undefined||prior.claim.epoch<claim.epoch||same(prior,entry));
+    if(settle!==undefined)check(settle(entry)===true);
     storage.kv.put(key(claim.stage),entry);
   });
   return result;

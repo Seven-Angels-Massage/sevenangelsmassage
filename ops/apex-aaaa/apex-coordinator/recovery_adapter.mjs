@@ -1,11 +1,11 @@
 // Installer-selected private services. There is no permit binding or write
 // transport on the review path, even when presented with a valid claim.
 import {Buffer} from 'node:buffer';
-import {check,blobSha,encode,recovery} from './native_inventory.mjs';
+import {check,blobSha,encode,recovery,same} from './native_inventory.mjs';
 import {ordinaryVault} from './ordinary_recovery.mjs';
 import {reviewedPin,reviewedIdentity,reviewedRecoveryGrant,repository,owner,path} from './recovery_binding.mjs';
-import {importedReader} from './recovery_import.mjs';
-import {standbyReader,hash,slot} from './standby_envelope.mjs';
+import {importedReader,scopedPrimary} from './recovery_import.mjs';
+import {standbyReader,scopedStandby,hash,slot} from './standby_envelope.mjs';
 import {privateDispatch} from './provider_dispatch.mjs';
 import {protectedStore} from './provider_store.mjs';
 import {terminal} from './terminal_receipt.mjs';
@@ -15,10 +15,10 @@ const origin='https://sam-apex-recovery-intake.sevenangelsmassage.workers.dev';
 const deny=()=>false;
 const held=()=>{throw Error('Private recovery held');};
 const valid=(v,n)=>typeof v==='string'&&v.length===n&&/^[a-f0-9]+$/.test(v)&&!/^0+$/.test(v);
-function fixed(env,role,kind,now){
+function fixed(env,role,kind,now,mode='disabled'){
   const start=Number(env.START),end=Number(env.END);
   check(['enrollment','rollback'].includes(role)&&['provider','vault'].includes(kind)&&
-    env.LANE===role&&env.ADMISSION==='disabled'&&env.MANAGED_PERMIT===undefined&&
+    env.LANE===role&&env.ADMISSION===mode&&env.MANAGED_PERMIT===undefined&&
     valid(env.ID,64)&&[start,end,now].every(Number.isSafeInteger)&&start>0&&
     start<=now&&now<end&&end-start<=300000);
   const standby=kind==='vault'&&role==='rollback';
@@ -45,7 +45,8 @@ async function metadata(db,role){
     row.data instanceof ArrayBuffer&&state.digest===hash(Buffer.from(row.data)));
   return row;
 }
-async function reader(env,role,row,end){
+async function reader(env,role,row,end,policy){
+  if(role==='rollback'&&policy)return scopedStandby(env,env.ID,row,end,policy);
   if(role==='rollback')return standbyReader(env,env.ID,row,end);
   const {app,installation}=reviewedIdentity(role,reviewedPin(role));
   check(env.ORIGIN===origin&&valid(env.AUD,64));
@@ -56,6 +57,8 @@ async function reader(env,role,row,end){
     const wrap=await crypto.subtle.importKey('raw',raw,'AES-GCM',false,['decrypt']);
     const additionalData=Buffer.from(JSON.stringify(['vault',origin,env.AUD,row.metadata]));
     plain=Buffer.from(await crypto.subtle.decrypt({name:'AES-GCM',iv:row.iv,additionalData},wrap,row.data));
+    if(policy)return await scopedPrimary(plain,{app,installation,repository,
+      fingerprint:row.metadata.pin,blob:policy.blob},policy);
     return await importedReader(plain,{app,installation,repository,
       fingerprint:row.metadata.pin,blob:env.REVIEW_BLOB},end);
   }finally{raw.fill(0);plain?.fill(0);}
@@ -147,4 +150,91 @@ export function reviewHosts(Worker,Durable,role,kind){
   return {
     Service:class extends Base{replaceClaim(q){return service(this).replaceClaim(q);}},
     Store:class extends Local{replaceClaim(q){return store(this).replaceClaim(q);}}};
+}
+
+// Future installer-local composition only. No Worker export, route or default
+// authority. The installer must independently authenticate the expected head,
+// blob, window and exclusive role. A controller can provide none of these.
+export function privateRecoveryVault(ctx,env,role,{head,blob,consume,authority},{clock=Date.now,open=reader}={}){
+  const db=ctx.storage;
+  const {start,end}=fixed(env,role,'vault',clock(),'scoped');
+  const grant=reviewedRecoveryGrant(role,reviewedPin(role));
+  check(valid(head,40)&&valid(blob,40)&&typeof consume==='function'&&typeof authority==='function');
+  function guard(){
+    const current=fixed(env,role,'vault',clock(),'scoped');
+    check(current.start===start&&current.end===end&&ctx.id.equals(current.id)&&env.REVIEW_BLOB===blob);
+  }
+  guard();
+  async function identify(){guard();await metadata(db,role);guard();return grant;}
+  async function run(id,input,proof){
+    try{
+      guard();check(id===await grant);
+      const write=input!==undefined;
+      if(write)check(input.sha===blob&&valid(proof.seal,64));
+      const base={role,start,end,head,blob};
+      // Each read is a distinct read-only grant. Build, verify, prepare and
+      // final readback may use up to four in this one bounded window. Only
+      // one replacement is possible. Anchor subsequent reads to its commit.
+      const last=await db.get(marker);
+      const sameWindow=last?.start===start;
+      if(last!==undefined)check(last.state==='closed'&&Number.isSafeInteger(last.end)&&
+        (last.end<=start||sameWindow&&last.end===end&&last.role===role&&
+          last.head===head&&last.blob===blob&&last.retired===true));
+      const reads=sameWindow?last.reads:0,settled=sameWindow?last.settled:null;
+      check(Number.isSafeInteger(reads)&&reads>=0&&reads<4&&
+        (settled===null||!write&&valid(settled?.commit,40)&&valid(settled?.target,40)&&
+          valid(settled?.seal,64)&&valid(settled?.receipt,64)));
+      const expected=settled?{head:settled.commit,blob:settled.target}:{head,blob};
+      const claim={...base,state:'claimed',reads:reads+Number(!write),settled,write,...proof};
+      const authorize=async()=>{
+        guard();check(await authority(structuredClone(claim))===true);guard();
+      };
+      await authorize();
+      // Share the read latch with review builds. Crashes, a missing reply
+      // or incomplete revocation block even a subsequent window.
+      const row=await db.transaction(async tx=>{
+        guard();check(same(await tx.get(marker),last));
+        const row=await metadata(tx,role);
+        await tx.put(marker,claim);
+        return row;
+      });
+      await authorize();
+      const service=await open(env,role,row,end,{...expected,write,async send(url,options){
+        // Never prevent revocation or denial verification after expiration.
+        if(options.method==='POST')await authorize();
+        return fetch(url,options);
+      }});
+      let result;
+      try{
+        guard();check(await service.rpc.identify()===id);
+        result=write?await service.rpc.replace(id,input):await service.rpc.read(id);
+      }finally{check(same(await service.close(),{retired:true}));}
+      guard();
+      const closed={...base,state:'closed',reads:claim.reads,settled,retired:true};
+      if(!write){
+        check(result.type==='file'&&result.path===path&&result.sha===expected.blob&&result.encoding==='base64'&&
+          await blobSha(Buffer.from(result.content,'base64'))===expected.blob);
+        await db.transaction(async tx=>{
+          check(same(await tx.get(marker),claim));
+          await tx.put(marker,closed);
+        });
+        guard();return result;
+      }
+      const {commit,content}=result;
+      check(valid(commit,40)&&commit!==head&&content.path===path&&
+        content.sha===await blobSha(Buffer.from(input.content,'base64')));
+      // Commit the positive terminal receipt and retirement together.
+      // A restart before this transaction leaves the original claim held.
+      return {content,settle(entry){
+        guard();
+        check(entry.seal===proof.seal&&same(entry.claim,proof.claim)&&same(db.kv.get(marker),claim));
+        db.kv.put(marker,{...closed,settled:{commit,target:content.sha,seal:entry.seal,receipt:entry.receipt}});
+        return true;
+      }};
+    }catch{return held();}
+  }
+  const issuer={identify,read:id=>run(id),replace:run};
+  return ordinaryVault({role,issuer,storage:db,consume:async(seal,claim)=>{
+    guard();return consume(seal,claim);
+  }});
 }

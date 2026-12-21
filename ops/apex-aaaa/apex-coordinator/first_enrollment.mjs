@@ -10,7 +10,7 @@ import {reviewRegionalEnrollment} from './regional_enrollment.mjs';
 import {same,exact} from './native_inventory.mjs';
 import {routineOperation,importedMinutes} from './routine_store.mjs';
 
-function empty({kv,sql}){
+export function empty({kv,sql}){
   return kv.list({limit:1})[Symbol.iterator]().next().done&&
     !sql.exec("SELECT name FROM sqlite_schema WHERE type <> 'table' OR name NOT IN ('_cf_KV','_cf_METADATA') LIMIT 1").toArray().length;
 }

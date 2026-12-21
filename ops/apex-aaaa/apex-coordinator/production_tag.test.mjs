@@ -2,7 +2,7 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {privateWitness,witnessProfile} from './private_witness.mjs';
 
-for(const [suffix,tag] of [['02','prod'],['03','prod03']])
+for(const [suffix,tag] of [['02','prod'],['03','prod03'],['04','prod04']])
 test('production witness '+suffix+' pins the tag but authenticates to the service',async()=>{
   const pair=alg=>crypto.subtle.generateKey(alg,false,['sign','verify']);
   const observer=await pair('Ed25519'),witness=await pair('Ed25519');
@@ -16,7 +16,7 @@ test('production witness '+suffix+' pins the tag but authenticates to the servic
     await assert.rejects(witnessProfile({...config,deployment:{...deployment,...change}}));
   const other={...deployment,release:'sam-apex-ipv6-witness-prod-'+(suffix==='02'?'03':'02')};
   assert.notEqual(await witnessProfile(config),await witnessProfile({...config,deployment:other}));
-  await assert.rejects(witnessProfile({...config,deployment:{...deployment,release:'sam-apex-ipv6-witness-prod-04'}}));
+  await assert.rejects(witnessProfile({...config,deployment:{...deployment,release:'sam-apex-ipv6-witness-prod-05'}}));
   const urls=[];
   let audience;
   const send=async(url,init)=>{
