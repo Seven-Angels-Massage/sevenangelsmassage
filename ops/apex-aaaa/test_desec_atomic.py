@@ -6,7 +6,7 @@ from desec_atomic import apply_atomic, AtomicUpdateError, BULK_URL
 @dataclass(frozen=True)
 class Snapshot:
     records: tuple
-    ttl: int = 900
+    ttl: int = 60
     touched: str = 'initial'
 
 class ApiError(Exception):
@@ -24,7 +24,7 @@ class AtomicTests(unittest.TestCase):
         for item in payload:
             self.live[item['type']] = Snapshot(tuple(item['records'])) if item['records'] else None
     def apply(self):
-        return apply_atomic(request=self.request, bulk_url=getattr(self, 'url', BULK_URL), readers={k:lambda k=k:self.live[k] for k in self.live}, initial=self.initial, targets=self.targets, ttl=getattr(self, 'ttl', 900), api_error=ApiError, guard=self.guard, wait=getattr(self, "wait", lambda _: None), retry_current=getattr(self, "retry_current", False), settlement_guard=getattr(self, "settlement_guard", None))
+        return apply_atomic(request=self.request, bulk_url=getattr(self, 'url', BULK_URL), readers={k:lambda k=k:self.live[k] for k in self.live}, initial=self.initial, targets=self.targets, ttl=getattr(self, 'ttl', 60), api_error=ApiError, guard=self.guard, wait=getattr(self, "wait", lambda _: None), retry_current=getattr(self, "retry_current", False), settlement_guard=getattr(self, "settlement_guard", None))
     def test_two_families_one_request(self):
         self.assertTrue(self.apply())
         self.request.assert_called_once()
@@ -136,7 +136,7 @@ class AtomicTests(unittest.TestCase):
         with self.assertRaises(AtomicUpdateError): self.apply()
         self.request.assert_not_called()
     def test_wrong_ttl(self):
-        self.ttl = 60
+        self.ttl = 900
         with self.assertRaises(AtomicUpdateError): self.apply()
         self.request.assert_not_called()
     def test_invalid_address(self):

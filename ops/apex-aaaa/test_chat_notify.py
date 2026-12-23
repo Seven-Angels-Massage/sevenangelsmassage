@@ -20,7 +20,7 @@ ACK = b'{"name":"spaces/SPACE1/messages/message-id"}'
 def result(action="sync", control="open", changed=False, **extra):
     answer = {"domain": n.DOMAIN, "rrtype": "AAAA", "subname": "", "mode": "apply", "decision": {"action": action, "records": list(AAAA)},
               "maintenance": {"state": control}, "api_verified": True,
-              "changed": changed, "target_ttl": 900, "duration_ms": 125,
+              "changed": changed, "target_ttl": 60, "duration_ms": 125,
               "result": "changed; deSEC API state verified" if changed else "already matches"}
     answer.update(extra)
     return answer

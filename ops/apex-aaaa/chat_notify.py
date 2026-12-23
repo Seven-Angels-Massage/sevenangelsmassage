@@ -117,7 +117,7 @@ PROVIDER_REASONS = {
     "DESEC_PUBLICATION_PENDING": "API state verified, but authoritative apex AAAA/TTL publication not yet confirmed",
     "DESEC_RETAINED": "Retained; no write authorized",
     "DESEC_API_MISSING": "deSEC token unavailable",
-    "DESEC_TTL_BLOCKED": "deSEC minimum TTL exceeds 900; publication held",
+    "DESEC_TTL_BLOCKED": "deSEC minimum TTL exceeds 60; publication held",
     "DESEC_UNCONFIRMED": "deSEC state unconfirmed",
     "DESEC_A_UNMANAGED_ADDRESSES": "deSEC apex A has unexpected addresses; reconciliation held",
     "DESEC_AAAA_UNMANAGED_ADDRESSES": "deSEC apex AAAA has unexpected addresses; reconciliation held",
@@ -304,9 +304,9 @@ def classify_dual(result, outcome, state, decision):
             rrtype = state.get("rrtype", "AAAA")
             records = canonical_records(decision.get("records"), rrtype)
             if (not records and rrtype == "AAAA" and result.get("ordinary_covers_managed_source") is not True
-                    or result.get("target_ttl") != 900):
+                    or result.get("target_ttl") != 60):
                 raise NotificationError("Invalid dual-provider verified records")
-            state.update(status="ACTIVE", records=records, ttl=900, verified=True)
+            state.update(status="ACTIVE", records=records, ttl=60, verified=True)
         elif (action == "withdraw" and ds_ok and confirmed
                 and state["control"] in {"open", "closed"}
                 and (cf_ok or (state["control"] == "open" and codes["cloudflare"] == "CF_RETAINED_DNS_DOWN"))):
@@ -588,7 +588,7 @@ def render_message(event, *, observation=None):
             lines.append(source + " source: CONFIRMED (" + str(len(meta["source_records"])) + " " + address_family + " addresses)")
             if not state["verified"]:
                 lines.extend(meta["source_records"])
-                lines.append("Desired TTL: 900 seconds")
+                lines.append("Desired TTL: 60 seconds")
         if observation:
             lines += ["Message: " + observation.message,
                       "Added: " + (", ".join(observation.added) or "None"),

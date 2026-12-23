@@ -12,7 +12,7 @@ import chat_notify as n
 
 ARTIFACT_NAME = "apex-aaaa-reconcile-state-v1"
 OWNERSHIP_ARTIFACT_NAME = "apex-aaaa-reconcile-ownership-v1"
-TTL = 900
+TTL = 60
 SOURCE_NAME = n.MANAGED_SOURCE
 FALLBACK_MAX_AGE = timedelta(minutes=15)
 REFRESH_AFTER = timedelta(minutes=5)

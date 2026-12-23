@@ -446,7 +446,7 @@ def validate_publish(records: tuple[str, ...], networks: tuple) -> tuple[str, ..
 def target_ttl(minimum) -> int:
     if type(minimum) is not int or not 1 <= minimum <= 86400:
         raise ControllerError("Invalid or missing deSEC minimum_ttl")
-    return max(300, minimum)
+    return max(60, minimum)
 
 
 def assert_patch_scope(payload):

@@ -187,13 +187,13 @@ class ReceiptTests(unittest.TestCase):
         cf = Mock()
         cf.list_name.return_value = [
             {"id": f"{i:032x}", "type": "A", "name": dns.DOMAIN,
-             "content": ip, "ttl": 900, "proxied": False}
+             "content": ip, "ttl": 60, "proxied": False}
             for i, ip in enumerate(targets["cloudflare"]["A"])]
         clients = {"A": Mock(), "AAAA": Mock()}
-        clients["A"].snapshot.return_value = dns.Snapshot(targets["desec"]["A"], 900)
+        clients["A"].snapshot.return_value = dns.Snapshot(targets["desec"]["A"], 60)
         clients["AAAA"].snapshot.return_value = None
         self.assertEqual(switch.publication_api_target_status(targets, cf, clients), "current")
-        clients["AAAA"].snapshot.return_value = dns.Snapshot((BUNNY_AAAA,), 900)
+        clients["AAAA"].snapshot.return_value = dns.Snapshot((BUNNY_AAAA,), 60)
         self.assertEqual(switch.publication_api_target_status(targets, cf, clients), "changed")
         clients["A"].snapshot.side_effect = dns.ControllerError("read unavailable")
         self.assertEqual(switch.publication_api_target_status(targets, cf, clients), "unknown")

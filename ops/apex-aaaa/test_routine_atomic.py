@@ -31,7 +31,7 @@ NOW = datetime(2026, 12, 12, tzinfo=timezone.utc)
 
 def cf_state(kind, values):
     cls = a.CFIPv4State if kind == "A" else d.CFState
-    return cls(tuple(d.CFRecord(f"{i:032x}", ip, 900, False)
+    return cls(tuple(d.CFRecord(f"{i:032x}", ip, 60, False)
                      for i, ip in enumerate(values, 1 if kind == "A" else 1001)), True, BASES[kind])
 
 
@@ -39,7 +39,7 @@ class Integration(unittest.TestCase):
     def setUp(self):
         self.cf = {kind: Mock() for kind in BASES}
         self.ds = {kind: Mock() for kind in BASES}
-        self.values = {kind: c.Snapshot(BASES[kind], 900) for kind in BASES}
+        self.values = {kind: c.Snapshot(BASES[kind], 60) for kind in BASES}
         self.issues = {kind: c.MaintenanceState("open") for kind in BASES}
         self.invalidate = {kind: Mock() for kind in BASES}
         self.request = Mock(side_effect=self.patch)
@@ -50,7 +50,7 @@ class Integration(unittest.TestCase):
             cf.apex_snapshot.return_value = cf.snapshot.return_value = cf_state(kind, ())
             cf.request = self.cf_request
             self.ds[kind].snapshot.side_effect = lambda kind=kind: self.values[kind]
-            self.ds[kind].minimum_ttl.return_value = 900
+            self.ds[kind].minimum_ttl.return_value = 60
 
     def cf_patch(self, method, *, payload):
         self.assertEqual(method, "POST")
@@ -60,7 +60,7 @@ class Integration(unittest.TestCase):
             cf = self.cf[kind]
             before = cf.apex_snapshot.return_value
             records = [r for r in before.records if r.id not in deletes]
-            records = [d.CFRecord(r.id, r.address, 900, False) if r.id in patches else r for r in records]
+            records = [d.CFRecord(r.id, r.address, 60, False) if r.id in patches else r for r in records]
             for i, row in enumerate(payload["posts"], 2001):
                 if row["type"] == kind:
                     records.append(d.CFRecord(f"{i:032x}", row["content"], row["ttl"], row["proxied"]))
@@ -95,7 +95,7 @@ class Integration(unittest.TestCase):
             self.states[kind].update(control="open", baseline=list(BASES[kind]),
                 desec_managed=list(MANAGED[kind]), known_desec=list(TARGETS[kind]),
                 providers={"cloudflare": list(MANAGED[kind]), "desec": list(TARGETS[kind])})
-            self.values[kind] = c.Snapshot(TARGETS[kind], 900)
+            self.values[kind] = c.Snapshot(TARGETS[kind], 60)
             self.cf[kind].apex_snapshot.return_value = self.cf[kind].snapshot.return_value = cf_state(kind, MANAGED[kind])
 
     def test_start_both_families_one_bulk_patch(self):
@@ -162,7 +162,7 @@ class Integration(unittest.TestCase):
         self.load_healthy()
         self.states["AAAA"]["providers"]["desec"] = list(BASE_V6)
         self.states["AAAA"]["desec_managed"] = []
-        self.values["AAAA"] = c.Snapshot(BASE_V6, 900)
+        self.values["AAAA"] = c.Snapshot(BASE_V6, 60)
         (ar, _), v6 = self.run_pair()
         self.request.assert_called_once()
         self.assertEqual([item["type"] for item in self.request.call_args.args[2]], ["AAAA"])
@@ -175,8 +175,8 @@ class Integration(unittest.TestCase):
         self.load_healthy()
         self.states["AAAA"]["providers"]["desec"] = list(BASE_V6)
         self.states["AAAA"]["desec_managed"] = []
-        self.values["AAAA"] = c.Snapshot(BASE_V6, 900)
-        self.values["A"] = c.Snapshot(tuple(sorted(TARGETS["A"] + ("8.8.8.8",))), 900)
+        self.values["AAAA"] = c.Snapshot(BASE_V6, 60)
+        self.values["A"] = c.Snapshot(tuple(sorted(TARGETS["A"] + ("8.8.8.8",))), 60)
         (ar, ast), v6 = self.run_pair()
         self.request.assert_not_called()
         self.invalidate["A"].assert_called_once()
@@ -184,7 +184,7 @@ class Integration(unittest.TestCase):
         self.assertFalse(v6["api_verified"])
 
     def test_unknown_ownership_in_either_family_prevents_patch(self):
-        self.values["AAAA"] = c.Snapshot(("2001:4860:4860::8888",), 900)
+        self.values["AAAA"] = c.Snapshot(("2001:4860:4860::8888",), 60)
         (ar, _), v6 = self.run_pair()
         self.request.assert_not_called()
         self.assertEqual(ar["status"], "PARTIAL")
@@ -312,7 +312,7 @@ class Integration(unittest.TestCase):
         self.states["AAAA"]["providers"]["cloudflare"] = []
         self.states["AAAA"]["providers"]["desec"] = list(BASE_V6)
         self.states["AAAA"]["desec_managed"] = []
-        self.values["AAAA"] = c.Snapshot(BASE_V6, 900)
+        self.values["AAAA"] = c.Snapshot(BASE_V6, 60)
         (ar, _), v6 = self.run_pair()
         self.cf_request.assert_called_once()
         self.assertEqual({row["type"] for row in self.cf_request.call_args.kwargs["payload"]["posts"]}, {"AAAA"})
@@ -333,7 +333,7 @@ class Integration(unittest.TestCase):
         self.load_healthy()
         self.states["AAAA"]["providers"]["desec"] = list(BASE_V6)
         self.states["AAAA"]["desec_managed"] = []
-        self.values["AAAA"] = c.Snapshot(BASE_V6, 900)
+        self.values["AAAA"] = c.Snapshot(BASE_V6, 60)
         self.request.side_effect = BulkAPIError("simulated timeout", uncertain=True)
         (ar, ast), v6 = self.run_pair()
         self.request.assert_called_once()
@@ -436,7 +436,7 @@ class Integration(unittest.TestCase):
         for kind in BASES:
             for address in TARGETS[kind]:
                 row = {"id": f"{len(rows)+1:032x}", "name": c.DOMAIN, "type": kind,
-                       "content": address, "ttl": 900, "proxied": False}
+                       "content": address, "ttl": 60, "proxied": False}
                 if address in MANAGED[kind]:
                     row["comment"] = d.MANAGED_A_COMMENT if kind == "A" else d.MANAGED_AAAA_COMMENT
                 rows.append(row)
@@ -541,7 +541,7 @@ class Integration(unittest.TestCase):
     def test_cf_api_unavailable_stale_desec_checkpoint(self):
         self.load_healthy()
         self.cf["AAAA"].apex_snapshot.side_effect = d.CFError("CF_API_TRANSPORT")
-        self.values["AAAA"] = c.Snapshot(tuple(sorted(BASE_V6 + MANAGED_V6[:1])), 900)
+        self.values["AAAA"] = c.Snapshot(tuple(sorted(BASE_V6 + MANAGED_V6[:1])), 60)
         (ar, _), v6 = self.run_pair("withdraw", "DUAL_DNS_DOWN")
         self.request.assert_not_called()
         self.assertEqual(ar["status"], "PARTIAL")
@@ -549,7 +549,7 @@ class Integration(unittest.TestCase):
 
     def test_emergency_never_adds_missing_ordinary(self):
         self.load_healthy()
-        self.values["AAAA"] = c.Snapshot(MANAGED_V6, 900)
+        self.values["AAAA"] = c.Snapshot(MANAGED_V6, 60)
         (ar, _), v6 = self.run_pair("withdraw", "DUAL_DNS_DOWN")
         self.request.assert_not_called()
         self.assertEqual(ar["status"], "PARTIAL")
@@ -568,7 +568,7 @@ class Integration(unittest.TestCase):
         # Previous ordinary address is recognizable, but not managed-owned.
         old = "8.8.4.4"
         self.states["A"]["known_desec"] = sorted((*TARGETS["A"], old))
-        self.values["A"] = c.Snapshot(tuple(sorted((*TARGETS["A"], old))), 900)
+        self.values["A"] = c.Snapshot(tuple(sorted((*TARGETS["A"], old))), 60)
         (ar, _), v6 = self.run_pair("withdraw", "DUAL_DNS_DOWN")
         self.request.assert_not_called()
         self.assertEqual(ar["status"], "PARTIAL")
