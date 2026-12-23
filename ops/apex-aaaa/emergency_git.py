@@ -1,4 +1,4 @@
-"""Draft ledger for emergency_desec.execute. No workflow or provisioning.
+"""Historical Git-based ledger qualification. No RC2 runtime binding.
 
 An isolated repository stores one sanitized event per commit. A single
 fast-forward is the claim. On ANY uncertainty abandon the run without
@@ -16,10 +16,11 @@ from dataclasses import dataclass
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
-from emergency_desec import REPO as WORKFLOW_REPO, Held, encode, require
+from emergency_desec import Held, encode, require
 
-# The emergency workflow stays on reviewed website main. Its installation
-# token must only reach this separate ledger, never the workflow repository.
+# Retain the website exclusion in legacy audit evidence. No GitHub lookup
+# or Git credential is required by the Northflank manual controller.
+WORKFLOW_REPO = 'Seven-Angels-Massage/sevenangelsmassage'
 REPO = 'Seven-Angels-Massage/sam-apex-emergency-ledger'
 OWNER_ID = 235253333
 WEBSITE_ID = 1123555108

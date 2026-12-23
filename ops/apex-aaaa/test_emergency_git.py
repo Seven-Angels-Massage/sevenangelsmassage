@@ -128,19 +128,19 @@ class SignedIsolation(unittest.TestCase):
         return report,self.signer.sign(g.audit_bytes(report))
 
     def test_split_authority(self):
-        self.assertEqual(e.REPO,'Seven-Angels-Massage/sevenangelsmassage')
+        self.assertEqual(g.WORKFLOW_REPO,'Seven-Angels-Massage/sevenangelsmassage')
         self.assertEqual(g.REMOTE,'https://github.com/Seven-Angels-Massage/sam-apex-emergency-ledger.git')
         self.assertEqual(g.REF,'refs/heads/main')
         self.assertTrue(self.guard(*self.args))
         with self.assertRaises(e.Held):
-            self.guard(e.REPO,*self.args[1:])
+            self.guard(g.WORKFLOW_REPO,*self.args[1:])
         with self.assertRaises(e.Held):
             g.GitLedger(g.GENESIS_SHA,lambda *a:True)
         with self.assertRaises(e.Held):
             g.GitLedger('a'*40,self.guard)
 
     def test_wrong_or_overbroad_installation(self):
-        for patch in (dict(repository=e.REPO),dict(repository_id=g.WEBSITE_ID),dict(owner_id=1),
+        for patch in (dict(repository=g.WORKFLOW_REPO),dict(repository_id=g.WEBSITE_ID),dict(owner_id=1),
                       dict(repository_selection='all'),dict(repository_ids=[g.LEDGER_ID,g.WEBSITE_ID]),
                       dict(token_repository_ids=[g.WEBSITE_ID]),dict(app_id=456),dict(installation_id=123),
                       dict(permissions={'contents':'write','metadata':'read','administration':'read'}),
@@ -153,7 +153,7 @@ class SignedIsolation(unittest.TestCase):
 
     def test_locked_redacted_or_replaced_rules_cannot_authorize(self):
         for change in (lambda r:r[1].update(bypass_actors=[]),lambda r:r[0].pop('bypass_actors'),
-                       lambda r:r[0].update(source=e.REPO),lambda r:r[1].update(id=333),
+                       lambda r:r[0].update(source=g.WORKFLOW_REPO),lambda r:r[1].update(id=333),
                        lambda r:r[0].update(bypass_actors=r[1]['bypass_actors'])):
             self.change=lambda data:change(data['rulesets'])
             with self.assertRaises(e.Held):
@@ -181,7 +181,7 @@ class SignedIsolation(unittest.TestCase):
         self.assertFalse(g.ledger_locked([writer,history]))
         self.assertTrue(g.rules_allow_ledger([writer,history],123))
         missing={k:v for k,v in lock.items() if k!='bypass_actors'}
-        for invalid in (missing,dict(lock,id=999),dict(lock,source=e.REPO),
+        for invalid in (missing,dict(lock,id=999),dict(lock,source=g.WORKFLOW_REPO),
                         dict(lock,enforcement='disabled'),dict(lock,rules=[]),
                         dict(lock,conditions={'ref_name':{'include':['~ALL'],'exclude':[]}})):
             self.assertFalse(g.ledger_locked([history,invalid]))
