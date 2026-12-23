@@ -22,7 +22,7 @@ RUN python -m pip install --no-cache-dir --no-input --require-hashes --only-bina
 # Explicit runtime import closure. Do not ship tests, credentials, provisioning or fixture tools.
 COPY apex_ipv4.py apex_priority.py apex_publication.py apex_switch.py bunny_cloudflare.py bunny_watch.py bunny_tls.py \
      bunny_ecs_gate.py bunny_ecs_shadow.py bunny_edge_shadow.py bunny_regional_shadow.py \
-     candidate_https.py chat_notify.py controller.py desec_atomic.py desec_bulk_transport.py dual_controller.py \
+     candidate_https.py parallel_witness.py chat_notify.py controller.py desec_atomic.py desec_bulk_transport.py dual_controller.py \
      ipv6_witness.py managed_discovery.py monthly_event.py monthly_report.py ordinary_apex.py \
      ordinary_fanout_preview.py ordinary_state.py provider_settlement.py publication_handoff.py publication_watch.py \
      reconcile_state.py routine_atomic.py switch_atomic_adapter.py switch_receipt.py warm_admission.py \

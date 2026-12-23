@@ -1,5 +1,7 @@
 # Apex DNS controller operations
 
+> [SAM Apex Control Map v1.0 RC2](RC2-WITNESSES.md) governs new development. Only the active controller starts checks. The VM backs up native IPv4 and supplies primary IPv6. Private Cloud Run checks IPv6 in parallel. Earlier witness and bypass descriptions below are historical. Release remains on hold.
+
 ## Cloudflare discovery in draft PR #45
 
 Both managed families query `cloudflare.sevenangelsmassage.com` at Hazel and Nick.

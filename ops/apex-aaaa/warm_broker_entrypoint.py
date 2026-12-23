@@ -46,20 +46,28 @@ class Components:
 
 def assemble(*, actor, rpc, providers, read_states, read_controls, probes,
              controlled_discover, managed_history, source_ready, minimum_ttl,
-             verify_bunny_mirror, now, start_token, send_chat, heartbeat):
+             verify_bunny_mirror, now, start_token, send_chat, heartbeat,
+             witnesses=None, rc2_planner=None):
     """Use authenticated broker RPC and read-only inventory for every component."""
     if actor not in ("actions", "northflank"):
         raise ValueError("Invalid broker actor")
     readers = read_only(providers)
     durable = Durable(rpc, providers=readers, read_controls=read_controls)
-    planner = ManagedPlanner(providers=readers, read_states=read_states,
-        load_checkpoints=lambda:None, source_ready=source_ready, minimum_ttl=minimum_ttl,
-        verify_bunny_mirror=verify_bunny_mirror, now=now, durable=durable,
-        start_token=start_token, probes=probes)
+    if (witnesses is None) != (rc2_planner is None):
+        raise ValueError("RC2 requires both witness and routine capabilities")
+    if witnesses is not None:
+        # Only a reviewed direct-source planner may supply RC2 proposals.
+        # Do not pre-run the legacy foreground Globalping / IPv6 paths.
+        planner = rc2_planner
+    else:
+        planner = ManagedPlanner(providers=readers, read_states=read_states,
+            load_checkpoints=lambda:None, source_ready=source_ready, minimum_ttl=minimum_ttl,
+            verify_bunny_mirror=verify_bunny_mirror, now=now, durable=durable,
+            start_token=start_token, probes=probes)
     runner = BrokerReserved(rpc, read_controls, readers)
     runtime = Runtime(actor=actor, rpc=rpc, read_states=read_states, reserved=runner,
         discover_managed=None, controlled_discover=controlled_discover,
-        managed_history=managed_history, managed_plan=planner)
+        managed_history=managed_history, managed_plan=planner, witnesses=witnesses)
     reporter = Reporter(rpc, send_chat=send_chat, heartbeat=heartbeat,
                         read_controls=read_controls)
     return Components(durable, planner, runner, runtime, reporter, probes, rpc, actor)

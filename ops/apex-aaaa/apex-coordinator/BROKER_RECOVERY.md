@@ -1,5 +1,7 @@
 # Apex cutover and recovery — private Cloudflare broker candidate
 
+> [SAM Apex Control Map v1.0 RC2](../RC2-WITNESSES.md) governs new development. Only the active controller starts checks. The VM backs up native IPv4 and supplies primary IPv6. Private Cloud Run checks IPv6 in parallel. Earlier witness and bypass descriptions below are historical. Release remains on hold.
+
 No production adapter, route, grant or change of owner is provisioned here.
 Run from this directory: `node --test custody_rehearsal.test.mjs`. This uses
 temporary SQLite files, disposable signatures, and simulated providers only.

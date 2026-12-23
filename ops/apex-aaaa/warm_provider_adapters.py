@@ -245,7 +245,7 @@ class Reserved:
                         journal={"retired": plan.retired_ordinary}, actions=actions,
                         source_ok=lambda rows: rows == before, groups=[("recovery", "desec")])
 
-    def managed_normal(self, before, initial, plan, *, expected_control, routine_checkpoint=None, expected_epoch=None):
+    def managed_normal(self, before, initial, plan, *, expected_control, routine_checkpoint=None, expected_epoch=None, check_grant=None):
         """Commit an exact routine proposal from a separately qualified planner.
 
         This deliberately restrictive bridge is not a discovery or eligibility
@@ -299,6 +299,8 @@ class Reserved:
             "cloudflare": lambda guard: self.providers.cloudflare(before, plan, guard),
             "desec": lambda guard: self.providers.mirror(initial, plan.desec_targets, guard),
         }
+        if check_grant is not None:
+            check_grant()
         return self.run(status=status, control=control, kind="routine", issue=None, mode=None,
                         before=before, initial=initial, targets=targets, next_checkpoint=None,
                         journal={"batch": plan.cloudflare_batch, **({"routineCheckpoint":routine_checkpoint}
@@ -307,9 +309,11 @@ class Reserved:
                         groups=[("cloudflare",), ("desec",)],
                         final_source_ok=lambda rows: live_view(rows) == target)
 
-    def switch(self, number, state, *, desired=None, history=()):
+    def switch(self, number, state, *, desired=None, history=(), expected_epoch=None, check_grant=None):
         """Caller must qualify managed START discovery/witness before entry."""
         status, control = self.rpc({"op": "status"}), self.read_controls()
+        if expected_epoch is not None:
+            require(status["epoch"] == expected_epoch and callable(check_grant), "Stale witness epoch")
         issue = str(number)
         mode = "START" if state.state == "open" else "STOP"
         require(number in (4, 25, 32) and state.state in ("open", "closed") and control[issue] ==
@@ -356,6 +360,8 @@ class Reserved:
             actions["recovery"] = lambda guard: self.providers.recovery(recovery, guard, expected=loaded)
             groups = [("recovery",), ("cloudflare", "desec")] if mode == "STOP" else [
                 ("cloudflare", "desec"), ("recovery",)]
+        if check_grant is not None:
+            check_grant()
         return self.run(status=status, control=control, kind="switch", issue=issue, mode=mode,
                         before=before, initial=initial, targets=targets, next_checkpoint=cp,
                         journal={"batch": plan.cloudflare_batch, "prior_recovery": loaded,
