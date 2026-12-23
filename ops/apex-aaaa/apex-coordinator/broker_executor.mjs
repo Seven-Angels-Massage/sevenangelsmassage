@@ -3,12 +3,12 @@
 import {initialState} from './state.mjs';
 import {claimDispatch,finishDispatch} from './broker_dispatch.mjs';
 
-// Only a sibling's progress within the same ordinary operation can
+// Only a sibling's progress within the same parallel operation can
 // invalidate an otherwise identical snapshot and permit a fresh plan check.
 function siblingProgress(before,after,stage){
   const a=before.active;
   const sibling=a.kind==='ordinary-normal'?'recovery':
-    a.kind==='switch'&&a.issue==='32'?'cloudflare':null;
+    a.kind==='switch'?'cloudflare':null;
   if(!sibling||![sibling,'desec'].includes(stage))return false;
   const other=stage==='desec'?sibling:'desec';
   const prior=a.stages[other],next=after?.active?.stages?.[other];

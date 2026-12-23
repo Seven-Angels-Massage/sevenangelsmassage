@@ -172,13 +172,15 @@ class Runtime:
                             for n in set(self.automatic.progress) - {g.issue for g, _ in work}:
                                 del self.automatic.progress[n]
                             ready = [self.automatic.ready(g.issue, (g, control, pair, proposal.before,
-                                      proposal.initial, proposal.plan)) for g, pair in work]
+                                      proposal.initial, proposal.plan, proposal.direct_sources)) for g, pair in work]
                             if not all(ready):
                                 return result("held-stability")
                             self.automatic.reset()
                             started = self.witnesses.clock()
                             for grant, pair in work:
-                                self.witnesses.qualify(grant, expected=pair, retained=proposal.before)
+                                observed = self.witnesses.qualify(grant, expected=pair, retained=proposal.before)
+                                if proposal.direct_sources is not None:
+                                    rc2.require(observed == proposal.direct_sources[grant.issue])
                             self._recheck([g for g, _ in work], control, proposal.epoch)
                             opts["check_grant"] = lambda: self._fresh(
                                 [g for g, _ in work], control, proposal.epoch, started)

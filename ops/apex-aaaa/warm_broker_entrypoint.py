@@ -53,12 +53,14 @@ def assemble(*, actor, rpc, providers, read_states, read_controls, probes,
         raise ValueError("Invalid broker actor")
     readers = read_only(providers)
     durable = Durable(rpc, providers=readers, read_controls=read_controls)
-    if (witnesses is None) != (rc2_planner is None):
+    if witnesses is None and rc2_planner is not None:
         raise ValueError("RC2 requires both witness and routine capabilities")
     if witnesses is not None:
         # Only a reviewed direct-source planner may supply RC2 proposals.
         # Do not pre-run the legacy foreground Globalping / IPv6 paths.
-        planner = rc2_planner
+        from rc2_planner import DirectPlanner
+        planner = (DirectPlanner(providers=readers, durable=durable, witnesses=witnesses)
+                   if rc2_planner is None else rc2_planner)
     else:
         planner = ManagedPlanner(providers=readers, read_states=read_states,
             load_checkpoints=lambda:None, source_ready=source_ready, minimum_ttl=minimum_ttl,

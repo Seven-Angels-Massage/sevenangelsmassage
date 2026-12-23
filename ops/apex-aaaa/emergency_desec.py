@@ -1,4 +1,4 @@
-"""Offline-only Actions emergency protocol. No workflow, API client or keys.
+"""Offline-only RC2 Northflank emergency protocol. No workflow, API client or keys.
 
 Trust inputs (identity, fresh deSEC policy audit, stable inventory, controls,
 clock and durable compare-and-swap ledger) must come from independent
@@ -14,8 +14,7 @@ from desec_atomic import BULK_URL, PROTECTED_A, PROTECTED_ADDRESSES, KINDS
 from controller import DOMAIN, ipv6_records
 from dual_controller import apex_ipv4_records
 
-REPO = 'Seven-Angels-Massage/sevenangelsmassage'
-WORKFLOW = REPO + '/.github/workflows/apex-emergency.yml@refs/heads/main'
+PROFILE = 'sam-apex-northflank-manual-rc2'
 SCOPE = ((DOMAIN, '', 'A'), (DOMAIN, '', 'AAAA'))
 GROUPS = ('4', '25', '32')
 
@@ -78,11 +77,11 @@ def plan(pair, inventory, issue, mode):
 
 
 def signed_bytes(ticket):
-    return b'sam-apex-emergency-v1\n' + encode(ticket)
+    return b'sam-apex-northflank-emergency-rc2\n' + encode(ticket)
 
 
 def execute(ticket, signatures, *, trusted_keys, revision, identity, audit,
-            inventory, controls, read, ledger, clock, send):
+            inventory, controls, read, ledger, clock, send, witnesses=None):
     """One protected manual run per decision. Test doubles only in this draft.
 
     ledger.claim must be durable and atomic across job retries and restarts.
@@ -109,18 +108,20 @@ def execute(ticket, signatures, *, trusted_keys, revision, identity, audit,
 
     def guard():
         now = clock()
-        require(identity() == ('actions', REPO, WORKFLOW, revision, 'workflow_dispatch',
-                               'apex-emergency', t['run'], '1'))
+        require(identity() == ('northflank', PROFILE, revision, 'manual',
+                               t['incident'], t['run'], '1'))
         evidence = audit()
         require(type(now) is int and 0 <= now - t['issued'] <= 120
                 and 0 <= now - evidence['at'] <= 15 and evidence['incident'] == t['incident']
                 and evidence['broker_revoked'] is True and evidence['drained'] is True
-                and evidence['audit_complete'] is True)
+                and evidence['audit_complete'] is True
+                and evidence['normal_writers_excluded'] is True
+                and evidence['local_recovery_verified'] is True)
         require(evidence['writers'] == ([] if handback else [t['grant']]))
         if handback:
             require(evidence['emergency_revoked'] is True and evidence['reconciled'] is True)
         else:
-            require(evidence['controller'] == 'actions' and evidence['scope'] == SCOPE
+            require(evidence['controller'] == 'northflank' and evidence['scope'] == SCOPE
                     and evidence['default_deny'] is True and evidence['admin'] is False
                     and now < evidence['expires'] <= t['issued'] + 900)
         vector = controls()
@@ -135,6 +136,14 @@ def execute(ticket, signatures, *, trusted_keys, revision, identity, audit,
         return approved
 
     approved = guard()
+    grant = None
+    if not handback and t['mode'] == 'START' and t['issue'] in ('4','25'):
+        require(witnesses is not None and witnesses.actor == 'northflank')
+        grant = witnesses.current(int(t['issue']))
+        require(grant is not None and grant.emergency and grant.grant_id == t['grant']
+                and grant.issue == int(t['issue']) and grant.revision == controls()[t['issue']]['revision'])
+        started = witnesses.clock()
+        witnesses.qualify(grant, expected=approved[t['issue']])
     before = read()
     require(digest(before) == t['baseline'])
     initial = snapshot(before)
@@ -148,6 +157,9 @@ def execute(ticket, signatures, *, trusted_keys, revision, identity, audit,
     guard()
     payload = [{'subname': '', 'type': k, 'records': target[k].copy(),
                 **({'ttl': 900} if target[k] else {})} for k in KINDS if target[k] != initial[k]]
+    if grant is not None:
+        witnesses.check(grant)
+        require(0 <= witnesses.clock() - started < witnesses.timeout)
     if payload:
         require(send('PATCH', BULK_URL, payload, t['grant']) is True)
     require(snapshot(read()) == target)

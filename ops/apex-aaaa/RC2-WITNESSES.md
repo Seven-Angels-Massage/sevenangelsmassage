@@ -17,7 +17,23 @@ One controller owns checks and writes. Both can be started. STANDBY issues no ch
 
 For #4 and #25, dispatch all four routes together on the same candidate sets. Compare both outcomes per IP. Never wait for a primary failure to launch a backup. Reject a mismatched owner, grant, epoch, group, revision, request, route, family or IP. Recheck control and freshness before reservation. A STOP, PAUSE or transfer invalidates earlier work.
 
-The draft extends RC2's IPv4 rule to IPv6. Two passes qualify. A single fresh pass requires positive evidence of no local route on the other path. Hold on missing receipts, timeout, conflict, failed endpoint validation or stale evidence. A VM outage can affect both families. Service silence proves nothing about routing. Confirm this degraded-mode rule before release.
+Nathan approved the same rule for IPv4 and IPv6 on 23 December 2026. Two passes qualify. A single fresh pass requires positive evidence of no local route on the other path. Hold on missing receipts, timeout, conflict, failed endpoint validation or stale evidence. A VM outage can affect both families. Service silence proves nothing about routing.
+
+## Manual switch contract and permutations
+
+The same rule applies on either host. Capture one control revision and one independently checked target per provider. On manual START submit the equivalent of both dashboard Save actions in parallel. On manual STOP submit both Delete actions in parallel. No waiting for the other provider's write or readback. The managed discovery source determines eligibility only. Neither DNS API supplies the other provider's manual write.
+
+| Group | START | STOP | While running |
+| --- | --- | --- | --- |
+| #4 Cloudflare | Qualify the managed set, then publish both | Withdraw its owned rows from both | Retain automatic managed policy |
+| #25 Bunny | Qualify the ECS set, then publish both | Withdraw its owned rows from both | Retain automatic managed policy |
+| #32 Ordinary | Restore verified storage to both, then mark active | Persist and verify the latest active snapshot before withdrawing from both | Cloudflare dashboard additions and deductions feed durable storage and deSEC independently in parallel |
+
+Apply one Cloudflare batch and one deSEC apex bulk PATCH covering changed A and AAAA values per attempt. Skip unchanged operations. Preserve metadata, foreign records, managed ownership and both protected Netlify addresses. A provider-local transaction cannot guarantee simultaneous cross-provider commit or DNS visibility. Require both readbacks. Retain an unresolved reservation on an uncertain outcome. Never replay a completed leg blindly.
+
+Positions may arrive in any order. Three single, six ordered pairs and six ordered triples give 15 orders. Across eight initial states and both modes at each position this yields 48 + 192 + 384 = 624 dispatcher cases per owner. A repeated command is legal. Honor the current revision, defer a START behind a pending STOP, then reconcile. Only one shared apex mutation plan can own the set at a time. Within each switch its two provider legs run together. Inventory order must never determine ownership. Match canonical addresses to verified record IDs. Test shuffled mixed-family records separately from command order.
+
+The direct deSEC emergency exception is manual and Northflank-only. It requires verified independent exclusion, local recovery, an incident-specific one-use decision and fresh RC2 evidence on managed START. Handback requires reconciliation and revocation. The rehearsal has no live transport.
 
 ## Decisions preserved
 
@@ -34,6 +50,6 @@ The shared warm runtime accepts a paired RC2 planner and witness capability. par
 
 Only authenticated adapters can supply verified receipts. The local slot cannot enforce cross-host exclusion. The issuing authority must enforce exclusive ownership and the VM must enforce a shared limit with WWW. Run the VM checker isolated and unprivileged with no DNS write rights. Apply a bounded deadline to each transport and verify signed evidence before constructing a receipt. No bearer secrets, listener or default grant are included.
 
-The existing legacy assembly remains isolated for earlier qualifications. It does not satisfy RC2. Before release, bind and test a direct-source durable planner, separate Globalping additions, independent PH proof, authenticated VM and private Cloud Run readers for both managed groups, shared Free Tier limits, independent emergency fencing and end-to-end readback. The prior Cloud Run contract alone cannot attest every new batch. Keep P6.1 on hold. Retain unknown key history and the prod-04 hold.
+The existing legacy assembly remains isolated for earlier qualifications. It does not satisfy RC2. rc2_planner.py proposes additions from direct sources against the durable checkpoint and retains overlap. rc2_readers.py verifies role-pinned signed challenges for VM, Cloud Run and regional evidence. The offline tests use disposable identities. Before release, integrate and verify independent broker plan reconstruction, proof-backed retirement, separate Globalping additions, real PH measurements, service authentication, cross-host capacity admission, independent emergency exclusion and end-to-end readback. The prior Cloud Run contract alone cannot attest every new batch. Keep P6.1 on hold. Retain unknown key history and the prod-04 hold.
 
 Run the isolated regression with `python -m unittest test_parallel_witness` from this directory. It uses simulated endpoints and authority changes. Existing hosted checks do not demonstrate native routing, shared capacity or live takeover.

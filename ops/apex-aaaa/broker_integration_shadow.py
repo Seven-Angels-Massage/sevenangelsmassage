@@ -125,8 +125,6 @@ class Broker:
         self._fresh(state)
         a=state["active"]; p=a["plan"]; j=p["journal"]
         require(stage in p["targets"],"Stage not in approved plan")
-        if a["kind"]=="switch" and a["issue"]!="32" and stage=="desec":
-            require(a["stages"]["cloudflare"]=="verified","Managed Cloudflare stage first")
         target=j["targets"][stage]; expected=p["targets"][stage]
         if stage=="cloudflare":
             return scope.cloudflare(self.sink.cf_rows(),target,expected,source=p["source"])

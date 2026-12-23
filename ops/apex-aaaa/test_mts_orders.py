@@ -56,6 +56,11 @@ class SwitchOrders(TestCase):
         c.restart()
 
     def test_dispatch_matrix(self):
+        for actor in ("actions", "northflank"):
+            with self.subTest(actor=actor):
+                self._dispatch_matrix(actor)
+
+    def _dispatch_matrix(self, actor):
         # Real dispatcher, simulated coordinator and provider completions.
         from types import SimpleNamespace
         from unittest.mock import patch
@@ -77,7 +82,7 @@ class SwitchOrders(TestCase):
             applied[str(n)] = validated_vector(current)[str(n)]
             completed.append(n)
             return {}, True
-        runtime = Runtime(actor="actions", rpc=lambda _: dict(owner="actions", applied=applied,
+        runtime = Runtime(actor=actor, rpc=lambda _: dict(owner=actor, applied=applied,
                           active=None, epoch=1), read_states=lambda: current,
                           reserved=SimpleNamespace(switch=apply), managed_history=lambda n: (),
                           discover_managed=lambda n: {"A":["a"], "AAAA":["b"]})

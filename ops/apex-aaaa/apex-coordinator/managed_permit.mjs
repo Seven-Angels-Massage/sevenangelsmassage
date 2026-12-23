@@ -46,7 +46,7 @@ export function managedPermits(storage,role,pins,clock=Date.now,allowOrdinary=fa
         typeof g==='string'&&/^[0-9a-f]{64}$/.test(g)&&!/^0+$/.test(g)&&kv.get('retired-grant-v1:'+g)===undefined));
     check(s.owner===a.actor&&s.epoch===a.epoch&&same(c,{stage:c.stage,epoch:a.epoch,actor:a.actor,
       source:a.plan.source,target:a.plan.targets[c.stage]})&&
-      (regular||c.stage==='cloudflare'||a.stages.cloudflare==='verified'));
+      (regular||a.kind==='switch'||c.stage==='cloudflare'||a.stages.cloudflare==='verified'));
     transition(s,c.actor,{op:'guard',epoch:c.epoch,stage:c.stage,source:c.source});
     providerScope(s,allowOrdinary,c.stage);
     const j=a.plan.journal;

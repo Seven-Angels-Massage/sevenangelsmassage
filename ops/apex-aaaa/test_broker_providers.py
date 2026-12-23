@@ -131,13 +131,9 @@ class PrivateWire(TestCase):
                     value=self.private.execute(claim,owner="actions",reservation=self.r,
                             guard=lambda c:rpc(dict(cmd,op="guard"))["admitted"])
                     rpc(dict(cmd,op="receipt",readback=value))
-                if number==32:
-                    if mode=="STOP":step("recovery")
-                    with ThreadPoolExecutor(max_workers=2) as pool:
-                        list(pool.map(step,("cloudflare","desec")))
-                    if mode=="START":step("recovery")
-                else:
-                    step("cloudflare")
-                    step("desec")
+                if number==32 and mode=="STOP":step("recovery")
+                with ThreadPoolExecutor(max_workers=2) as pool:
+                    list(pool.map(step,("cloudflare","desec")))
+                if number==32 and mode=="START":step("recovery")
                 rpc(dict(request,op="complete"))
             self.assertEqual((bp.live_view(f.provider.source()),bp.pair(f.provider.bulk.snapshot_pair())),before)

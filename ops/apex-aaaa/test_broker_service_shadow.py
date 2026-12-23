@@ -319,6 +319,34 @@ class IntegratedService(TestCase):
         self.assertEqual(self.sink.calls(),["desec","recovery"])
         self.assertIn("9.9.9.9",checkpoint(self.sink.recovery()[0])["records"])
 
+    def test_managed_providers_can_each_finish_first(self):
+        # Exercise the broker path as well as the direct provider adapter.
+        from threading import Barrier
+        original = self.sink.send
+        initial = live_view(self.sink.source())
+        for i, (number, mode) in enumerate(((4,"STOP"),(4,"START"),(25,"STOP"),(25,"START"))):
+            self.change(number, mode, i)
+            rendezvous = Barrier(2, timeout=10)
+            completed = Event()
+            first = "desec" if i in (0,3) else "cloudflare"
+            def together(stage, request):
+                rendezvous.wait()
+                if stage == first:
+                    original(stage, request)
+                    completed.set()
+                else:
+                    self.assertTrue(completed.wait(10))
+                    original(stage, request)
+            self.sink.send = together
+            try:
+                result = self.runtime.tick(scheduled=False)
+                self.assertEqual(result.status, "api-verified", (number, mode))
+                self.assertEqual(self.sink.calls()[-2], first)
+                self.assertCountEqual(self.sink.calls()[-2:], ["cloudflare","desec"])
+            finally:
+                self.sink.send = original
+        self.assertEqual(live_view(self.sink.source()), initial)
+
     def test_ordinary_switch_parallel_with_recovery_boundaries(self):
         initial=live_view(self.sink.source())
         original=self.sink.send

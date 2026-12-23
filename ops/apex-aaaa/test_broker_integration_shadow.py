@@ -150,7 +150,7 @@ class Integration(unittest.TestCase):
                     self.assertFalse(self.ask(self.command(a,"desec"))["accepted"])
                 if mode=="START" and n==32:
                     self.assertFalse(self.ask(self.command(a,"recovery"))["accepted"])
-                if n!=32: self.assertFalse(self.ask(self.command(a,"desec"))["accepted"])
+                if n!=32: sequence=("desec","cloudflare")  # Neither DNS API waits on its peer.
                 before=len(self.sink.calls())
                 for stage in sequence:self.dispatch(a,stage)
                 self.complete(a)

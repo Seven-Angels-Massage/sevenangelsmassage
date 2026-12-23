@@ -120,12 +120,12 @@ def no_route(ip):
 
 
 def native(batch, guard, deadline, *, missing=no_route, probe=candidate_https.https_ok):
-    """For the local IPv4 worker or a trusted, isolated VM worker.
+    """For the local IPv4, private VM and private Cloud Run workers.
 
     Sequential IPs per family bound VM load. HTTP/HTTPS run together for one
     IP. The VM host must also enforce a single Apex batch and WWW headroom.
     """
-    require((batch.route, batch.family) in {("local4", "A"), ("vm4", "A"), ("vm6", "AAAA")})
+    require((batch.route, batch.family) in {("local4", "A"), ("vm4", "A"), ("vm6", "AAAA"), ("cloud-run6", "AAAA")})
     require(batch.addresses and tuple(apex_switch.VALIDATE[batch.family](batch.addresses)) == batch.addresses)
     rows = []
     for ip in batch.addresses:

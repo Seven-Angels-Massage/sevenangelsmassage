@@ -116,6 +116,7 @@ class Prepared:
     epoch: int | None = None
     control: dict | None = None
     held_families: tuple[str, ...] = ()
+    direct_sources: dict | None = None
 
     def __iter__(self):
         yield self.before

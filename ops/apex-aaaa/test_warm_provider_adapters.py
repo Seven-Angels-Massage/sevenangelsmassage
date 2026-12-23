@@ -204,7 +204,7 @@ class AdaptersTests(TestCase):
                 self.assertEqual(self.wire.calls[0], "recovery")
                 self.assertEqual(self.wire.store["phase"],"paused")
             else:
-                self.assertEqual(self.wire.calls, ["cloudflare","desec"])
+                self.assertCountEqual(self.wire.calls, ["cloudflare","desec"])
             self.wire.calls.clear()
             self.controls[str(number)] = {"mode":"START","revision":START}
             desired = {4:fixtures.SwitchTests.cf,25:fixtures.SwitchTests.bunny}.get(number)
@@ -214,7 +214,7 @@ class AdaptersTests(TestCase):
                 self.assertEqual(self.wire.calls[-1], "recovery")
                 self.assertEqual(self.wire.store["phase"],"active")
             else:
-                self.assertEqual(self.wire.calls, ["cloudflare","desec"])
+                self.assertCountEqual(self.wire.calls, ["cloudflare","desec"])
             self.assertEqual({k:row for k,(_,row) in self.provider.source().items()}, original)
 
     def test_stop_storage_failure_blocks_both_provider_writes(self):

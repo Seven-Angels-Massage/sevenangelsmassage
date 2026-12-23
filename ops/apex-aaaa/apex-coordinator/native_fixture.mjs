@@ -259,6 +259,8 @@ export async function exercise(storage,v,actor,fault='',latency=0,installer,prot
       if(trip)return;
       await Promise.all([step('cloudflare'),step('desec')]);
       if(r.mode==='START')await step('recovery');
+    }else if(r.kind==='switch'&&!fault){
+      await Promise.all([step('cloudflare'),step('desec')]);
     }else{await step('cloudflare');if(trip)return;await step('desec');if(trip)return;}
     ok((await request({op:'complete',...args})).accepted,'complete');
     ok(state().active===null&&sets.A.records.includes('1.1.1.1'),'unrelated record');
@@ -284,7 +286,8 @@ export async function exercise(storage,v,actor,fault='',latency=0,installer,prot
   }
   ok(same(view(rows),view(initial.before))&&same(sets,initial.initial)&&same(saved,v.recovery),'restoration');
   if(protectedRole&&!full){
-    ok(same(calls,Array(4).fill(['cloudflare','desec']).flat()),'managed sends');
+    ok(calls.length===8&&[0,2,4,6].every(i=>
+      same(calls.slice(i,i+2).sort(),['cloudflare','desec'])),'one provider pair per managed switch');
     return {role:protectedRole,actor,sends,restored:true};
   }
   ok(calls.length===14,'provider count');

@@ -99,11 +99,11 @@ export function switchReceiver({key,admission,broker,read,controls,policy,build,
       const c=await build(s,issueSet,issue,mode);
       const {epoch}=await call(c),source=c.plan.source;
       const step=async stage=>check((await call({op:'dispatch',stage,epoch,source})).status==='verified');
-      if(number===32){
-        if(mode==='STOP')await step('recovery');
-        await Promise.all([step('cloudflare'),step('desec')]);
-        if(mode==='START')await step('recovery');
-      }else{await step('cloudflare');await step('desec');}
+      if(number===32&&mode==='STOP')await step('recovery');
+      // Drain both claims even when one provider fails. Never retry here.
+      const outcomes=await Promise.allSettled([step('cloudflare'),step('desec')]);
+      check(outcomes.every(item=>item.status==='fulfilled'));
+      if(number===32&&mode==='START')await step('recovery');
       await call({op:'complete',epoch,source});
       const result={status:'api-verified',receipt:receipt(read(),epoch,c,r.event,clock())};
       return await signResult(result);

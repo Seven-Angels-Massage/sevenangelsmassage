@@ -194,7 +194,7 @@ export async function nativeBroker(storage,{admission,credentials,grants,provide
   function verifyPlan(s,c){
     const a=s.active;
     check(a.epoch===c.epoch&&a.plan.source===c.source&&same(a.control,s.observed));
-    if(c.stage==='desec'&&(a.kind==='routine'||a.kind==='switch'&&a.issue!=='32'))
+    if(c.stage==='desec'&&a.kind==='routine')
       check(a.stages.cloudflare==='verified');
     return {state:s,stage:c.stage,target:a.plan.targets[c.stage]};
   }

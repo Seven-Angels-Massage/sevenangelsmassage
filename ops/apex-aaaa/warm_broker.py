@@ -48,10 +48,9 @@ class BrokerReserved(Reserved):
             except dns.ControllerError:
                 return "unconfirmed"
 
-        # Ordinary normal and manual provider fan-out are independent.
-        # Manual STOP persists recovery first; START finalizes it last.
-        if kind!="ordinary-normal" and not (kind=="switch" and issue=="32"):
-            groups=[(stage,) for group in groups for stage in group]
+        # Use the reserved plan's stage groups. All manual switches pair
+        # the providers. Only ordinary STOP/START brackets them with storage.
+        # Routine managed reconciliation retains its separate ordering.
         outcomes={}
         for group in groups:
             with ThreadPoolExecutor(max_workers=len(group)) as pool:

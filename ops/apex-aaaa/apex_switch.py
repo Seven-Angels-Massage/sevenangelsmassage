@@ -120,9 +120,9 @@ def apply_once(cf, clients, before, snapshots, plan, read_control, expected, *, 
         guard_mutation()
 
     with ThreadPoolExecutor(max_workers=4) as pool:
-        # The combined ordinary path below already re-reads deSEC in
+        # The combined switch path below already re-reads deSEC in
         # prepare_atomic and Cloudflare/control immediately before dispatch.
-        # Do not repeat that same preflight round. Keep legacy/managed paths
+        # Do not repeat that same preflight round. Keep legacy single-family paths
         # unchanged, and retain both last pre-write checks and API readback.
         if not (parallel_ordinary and bulk_transport is not None):
             combined = pool.submit(bulk_transport.snapshot_pair) if bulk_transport else None
@@ -176,9 +176,10 @@ def apply_once(cf, clients, before, snapshots, plan, read_control, expected, *, 
                           "deSEC API state differs from the switch target")
                 raise dns.ControllerError(detail)
 
+        # Historical option name. All atomic manual groups use this path.
         if parallel_ordinary:
             if bulk_token is None:
-                raise dns.ControllerError("Parallel ordinary switching requires atomic bulk credentials")
+                raise dns.ControllerError("Parallel switching requires atomic bulk credentials")
             with (nullcontext(None) if bulk_transport else requests.Session()) as session:
                 transport = bulk_transport or BulkTransport(bulk_token, session, requests.RequestException)
                 # Prepare both family payloads and validate all snapshots before
@@ -193,7 +194,7 @@ def apply_once(cf, clients, before, snapshots, plan, read_control, expected, *, 
                 final_cf = pool.submit(ordinary.inventory, cf)
                 final_control = pool.submit(read_control)
                 if not dns.same_issue_revision(final_control.result(), expected) or final_cf.result() != before:
-                    raise dns.ControllerError("Ordinary source or control changed before parallel writes")
+                    raise dns.ControllerError("Switch inventory or control changed before parallel writes")
                 writes = {"Cloudflare": pool.submit(apply_cloudflare),
                           "deSEC": pool.submit(commit)}
                 outcomes = {}
@@ -633,7 +634,7 @@ def apply_switch(number, expected, close_time, event_time, state, cf, token,
                 cf, clients, before, snapshots, plan, lambda: read_issue(number), state,
                 replan=lambda rows, current: plan_switch(number, state, rows, current,
                             journal=journal, desired=desired, history=retry_history),
-                bulk_token=bulk_token, parallel_ordinary=durable, bulk_transport=bulk_transport)
+                bulk_token=bulk_token, parallel_ordinary=True, bulk_transport=bulk_transport)
         else:
             outcomes = apply_once(cf, clients, before, snapshots, plan, lambda: read_issue(number), state,
                                   bulk_token=bulk_token, parallel_ordinary=durable)

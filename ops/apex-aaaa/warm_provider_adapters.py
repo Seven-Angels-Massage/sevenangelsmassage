@@ -148,10 +148,12 @@ class Reserved:
                                     "ordinaryCheckpoint": next_checkpoint, "journal": full_journal}})
         epoch = result["epoch"]
 
-        def fresh():
+        def fresh(*, check_inventory=True):
             current = self.read_controls()
             self.rpc({"op": "observe", "control": current})
             require(current == control, "Issue vector changed")
+            if not check_inventory:
+                return None
             rows = self.providers.source()
             require(source_ok(rows), "Cloudflare source changed")
             return rows
@@ -164,7 +166,10 @@ class Reserved:
                 require(response.get("admitted") is True, "Stage not admitted")
                 began = True
                 def guard():
-                    rows = fresh()
+                    # Both snapshots were validated before the switch. Check
+                    # the deSEC revision independently, without waiting for a
+                    # concurrent Cloudflare POST holding the client lock.
+                    rows = fresh(check_inventory=not (kind == "switch" and name == "desec"))
                     response = self.rpc({"op": "guard", "epoch": epoch, "stage": name, "source": source})
                     require(response.get("admitted") is True, "Mutation not admitted")
                     return rows
@@ -195,8 +200,8 @@ class Reserved:
                 pass
             return outcomes, False
         for group in groups:
-            # Only normal storage/mirror or ordinary switch provider stages
-            # are in a parallel group. STOP/START recovery ordering is fixed.
+            # All manual provider pairs share a target and run concurrently.
+            # Recovery still brackets the ordinary switch.
             with ThreadPoolExecutor(max_workers=len(group)) as pool:
                 outcomes.update(zip(group, pool.map(stage, group)))
             if any(outcomes[k] != "verified" for k in group):
@@ -354,7 +359,7 @@ class Reserved:
             "cloudflare": lambda guard: self.providers.cloudflare(before, plan, guard),
             "desec": lambda guard: self.providers.mirror(initial, plan.desec_targets, guard),
         }
-        groups = [("cloudflare",), ("desec",)]
+        groups = [("cloudflare", "desec")]
         if number == 32:
             targets["recovery"] = recovery
             actions["recovery"] = lambda guard: self.providers.recovery(recovery, guard, expected=loaded)

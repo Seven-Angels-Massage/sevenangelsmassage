@@ -42,7 +42,7 @@ class ServiceBroker(base.Broker):
 
     def _compile(self,state,stage):
         active=state["active"]
-        if (active["kind"]=="routine" or (active["kind"]=="switch" and active["issue"]!="32")) and stage=="desec":
+        if active["kind"]=="routine" and stage=="desec":
             require(active["stages"]["cloudflare"]=="verified","Cloudflare routine first")
         return super()._compile(state,stage)
 
