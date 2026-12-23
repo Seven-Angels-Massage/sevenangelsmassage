@@ -8,6 +8,7 @@ this does not independently attest real discovery, TLS or provider settlement.
 from threading import RLock
 from copy import deepcopy
 import json
+import hashlib
 
 import broker_integration_shadow as base
 import controller as dns
@@ -22,19 +23,51 @@ class ServiceBroker(base.Broker):
     using captured synthetic observations. No second external discovery spend.
     Checkpoint saves and seeds are checked by independent fixture callbacks.
     """
-    def __init__(self,*args,independent_plan,independent_checkpoint,**kw):
+    def __init__(self,*args,independent_plan,independent_checkpoint,rc2_evidence=None,**kw):
         super().__init__(*args,**kw)
+        self.rc2_evidence=rc2_evidence
         self.independent_plan=independent_plan
         self.independent_checkpoint=independent_checkpoint
         self.lock=RLock()
 
+    def reservation_proof(self, state, command, envelope):
+        # Called only after independent reconstruction and exact equality.
+        # The private envelope covers this proof. It is never a writer field.
+        if self.rc2_evidence is None or not (command["kind"]=="routine" or
+                command["kind"]=="switch" and command["mode"]=="START" and
+                command["issue"] in ("4","25")):
+            return None
+        require(state["owner"]==envelope["actor"] and state["epoch"]==command["epoch"],
+                "RC2 authority changed")
+        return dict(actor=state["owner"], epoch=state["epoch"], nonce=envelope["nonce"],
+                    digest=hashlib.sha256(envelope["body"].encode()).hexdigest())
+
     def independent_reserve(self,state,command):
+        if self.rc2_evidence is not None and command["kind"]=="switch" and command["issue"] in ("4","25") and command["mode"]=="START":
+            # The live control vector decides which route is eligible. No
+            # caller-supplied pair, HTTP body, keys or nonce enter this path.
+            n = int(command["issue"])
+            control = self.controls()
+            require(control==state["observed"]==command["control"] and
+                    control[str(n)]["mode"]=="START", "Stale RC2 intent")
+            pair = self.rc2_evidence(state, n)
+            reader = base.Capture(lambda c:deepcopy(state) if c=={"op":"status"} else None,
+                                  self.controls, self.sink.readers)
+            issue = dns.MaintenanceState("open", updated_at=control[str(n)]["revision"])
+            return json.loads(base.raw(reader.switch(n,issue,desired=pair,history=self.history(n))))
         if command["kind"]!="routine":
             return super().independent_reserve(state,command)
         control=self.controls()
         prepared=self.independent_plan(control)
         require(prepared is not None and prepared.plan is not None and prepared.durable is not None,
                 "Independent routine proof absent")
+        if self.rc2_evidence is not None:
+            from parallel_witness import changes
+            require(prepared.direct_sources and prepared.control==control==state["observed"]
+                    and prepared.epoch==state["epoch"], "Missing RC2 source proof")
+            for number, _ in changes(prepared):
+                require(self.rc2_evidence(state,number)==prepared.direct_sources[number],
+                        "RC2 routine source differs")
         reader=base.Capture(lambda c:deepcopy(state) if c=={"op":"status"} else None,
                             self.controls,self.sink.readers)
         return json.loads(base.raw(reader.managed_normal(prepared.before,prepared.initial,prepared.plan,

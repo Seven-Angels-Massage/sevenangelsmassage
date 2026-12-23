@@ -99,3 +99,78 @@ def serve(batch, seconds, *, role, deployment, authorize, claim, sign, check_ph=
     validate(batch,rows)
     guard()
     return rows, sign(message(batch,deployment,rows))
+
+
+class PrivateRound:
+    """One private admission proof. Never accept this object from a writer RPC.
+
+    Open at budget reservation with the authenticated owner, the single-use
+    challenge and the independently verified source snapshot. For Bunny this
+    includes ECS and edge membership. The trusted caller supplies the signed
+    remote responses and the local IPv4 result from the authenticated owner.
+    No second network measurement or transfer of signing keys to the broker.
+    """
+    def __init__(self, *, grant, request, control, pair, vm, cloud_run, regional,
+                 current, consume, clock=monotonic, timeout=10):
+        from copy import deepcopy
+        from threading import Lock
+        from parallel_witness import Grant, normalize
+        import re
+        require(type(grant) is Grant and grant.owner in ("actions", "northflank") and
+                grant.issue in (4,25) and type(grant.epoch) is int and grant.epoch > 0 and
+                grant.emergency is False and type(grant.grant_id) is str and grant.grant_id and
+                control[str(grant.issue)] == {"mode":"START", "revision":grant.revision} and
+                current(grant.issue) == grant and type(request) is str and
+                re.fullmatch("[a-f0-9]{48}", request) and callable(consume) and 0 < timeout <= 30)
+        self._grant, self._control, self._pair = grant, deepcopy(control), normalize(pair)
+        self._request, self._current, self._consume = request, current, consume
+        self._clock, self._start, self._timeout = clock, clock(), timeout
+        self._lock, self._spent = Lock(), False
+        bindings = (vm, cloud_run, regional)
+        require(all(type(b) is Binding and type(b.public_key) is bytes and
+                    type(b.deployment) is str and b.deployment for b in bindings))
+        require(len({b.public_key for b in bindings}) == len({b.deployment for b in bindings}) == 3)
+        self._pins = {name:(b.deployment, Ed25519PublicKey.from_public_bytes(b.public_key))
+                      for name,b in (("vm4",vm), ("vm6",vm), ("cloud-run6",cloud_run), ("ph",regional))}
+
+    def verify(self, state, issue, *, local, authenticated_actor, signed):
+        """Rebuild signed messages from the broker's challenge and candidate pair.
+
+        consume(grant, request) must atomically spend the private ticket across
+        processes. The local lock alone cannot provide durable replay protection.
+        """
+        from parallel_witness import normalize
+        with self._lock:
+            require(not self._spent)
+            self._spent = True
+        g = self._grant
+        def fresh():
+            require(self._current(g.issue) == g and 0 <= self._clock() - self._start < self._timeout)
+        fresh()
+        require(issue == g.issue and authenticated_actor == state["owner"] == g.owner and
+                state["active"] is None and state["epoch"] == g.epoch and state["observed"] == self._control)
+        a, aaaa = self._pair["A"], self._pair["AAAA"]
+        expected = {"vm4":("A", a), "vm6":("AAAA", aaaa), "cloud-run6":("AAAA", aaaa)}
+        if issue == 25:
+            expected["ph"] = ("A+AAAA", a+aaaa)
+        require(type(signed) is dict and signed.keys() == expected.keys())
+        local_batch = Batch(g, self._request, "local4", "A", a)
+        require(type(local) is Receipt and local.batch == local_batch)
+        validate(local_batch, local.results)
+        results = {"local4":dict(local.results)}
+        for route, (family, addresses) in expected.items():
+            batch = Batch(g, self._request, route, family, addresses)
+            rows, signature = signed[route]
+            validate(batch, rows)
+            require(type(signature) is bytes and len(signature)==64)
+            deployment, key = self._pins[route]
+            key.verify(signature, message(batch, deployment, rows))
+            results[route] = dict(rows)
+        for left, right, addresses in (("local4","vm4",a), ("vm6","cloud-run6",aaaa)):
+            for ip in addresses:
+                outcomes = results[left][ip], results[right][ip]
+                require("pass" in outcomes and "fail" not in outcomes)
+        fresh()
+        require(self._consume(g, self._request) is True)
+        fresh()
+        return normalize(self._pair)

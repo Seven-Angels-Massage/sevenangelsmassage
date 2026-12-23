@@ -102,6 +102,9 @@ class Broker:
         hist = self.history(number) if number != 32 else ()
         return json.loads(raw(reader.switch(number,issue,desired=desired,history=hist)))
 
+    def reservation_proof(self, state, command, envelope):
+        return None
+
     def _fresh(self, state, *, final=False):
         a = state["active"]
         require(a and self.controls()==a["control"]==state["observed"],"Fresh authoritative controls required")
@@ -164,6 +167,7 @@ class Broker:
             verified=None; request=None
             if op=="reserve":
                 require(command==self.independent_reserve(state,command),"Proposed plan differs from private planner")
+                verified=self.reservation_proof(state,command,envelope)
             elif op=="observe":
                 require(command["control"]==self.controls(),"False issue vector")
             elif op=="complete":

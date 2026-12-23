@@ -3,7 +3,7 @@
 import {initialState,transition} from './state.mjs';
 import {verify,applyVerified} from './writer_admission.mjs';
 import {writerAllowed,claimDispatch,finishDispatch} from './broker_dispatch.mjs';
-import {verifyHandoff,applyHandoff,snapshot} from './operator_handoff.mjs';
+import {verifyHandoff,applyHandoff,snapshot,sha256} from './operator_handoff.mjs';
 import {initializeReports,enqueueReport,operateReport,enqueueRoutine,readRoutine} from './report_store.mjs';
 import {operateNotification,recordCompletion} from './notification_store.mjs';
 import {routineOperation,routineIntent,completeRoutine,bunnyStartAdmitted} from './routine_store.mjs';
@@ -13,7 +13,8 @@ const exact=(x,k)=>x!==null&&typeof x==='object'&&!Array.isArray(x)&&Object.keys
 const denied={accepted:false};
 const enc=new TextEncoder();
 const unhex=s=>Uint8Array.from(s.match(/../g),x=>parseInt(x,16));
-const serviceCases=new Set(['service-actions','service-wakes','service','service-switches','service-routine','service-normal','service-manual','service-webhook']);
+const rc2Cases=new Set(['service-rc2-actions','service-rc2-northflank']);
+const serviceCases=new Set([...rc2Cases,'service-actions','service-wakes','service','service-switches','service-routine','service-normal','service-manual','service-webhook']);
 const cases=['switches','normal','competition','drift','crash-claim','crash-send','handoff','verified-handoff','ambiguous','superseded',...serviceCases];
 const validEnv=(env,now)=>keys.every(k=>hex(env[k]))&&new Set(keys.map(k=>env[k])).size===keys.length&&
  /^[0-9a-f]{32}$/.test(env.SHADOW_RUN??'')&&/^\d{13}$/.test(env.SHADOW_EXPIRES??'')&&now<Number(env.SHADOW_EXPIRES);
@@ -49,6 +50,14 @@ async function invokeInternal(storage,env,envelope,instance,abort,clock,resident
   const save=row=>storage.kv.put('broker-network-v1',row);
   let a=null,before=null;
   if(req.op==='writer'&&exact(req.data,['envelope','before','verified']))a=await verify(req.data.envelope,env,clock(),true);
+  // Only the authenticated private shadow broker supplies the result of
+  // independent reconstruction. The signed writer command cannot opt in.
+  const rc2=rc2Cases.has(req.case), c=a?.command, proof=req.data?.verified;
+  const requiresProof=rc2&&c?.op==='reserve'&&(c.kind==='routine'||
+    (c.kind==='switch'&&c.mode==='START'&&['4','25'].includes(c.issue)));
+  if(requiresProof&&(!exact(proof,['actor','epoch','nonce','digest'])||
+     proof.actor!==a.actor||proof.epoch!==c.epoch||proof.nonce!==a.nonce||
+     proof.digest!==await sha256(req.data.envelope.body)))return denied;
   if(req.op==='handoff'){
     before=get();
     if(before.initialized)a=await verifyHandoff(req.data,env,before.state,clock());
@@ -58,6 +67,7 @@ async function invokeInternal(storage,env,envelope,instance,abort,clock,resident
   try{
     result=storage.transactionSync(()=>{
       const row=get(),now=clock();
+      if(row.initialized&&Boolean(row.rc2)!==rc2)return denied;
       if(!fresh(req,env,now)||now<row.privateNonces.lastNow||!Number.isSafeInteger(row.calls)||
          row.calls>=(resident?Number.MAX_SAFE_INTEGER:400))return denied;
       const live=row.privateNonces.entries.filter(e=>e.until>=now);
@@ -69,7 +79,8 @@ async function invokeInternal(storage,env,envelope,instance,abort,clock,resident
       else if(req.op==='instance'&&req.data===null)out=success(row,{instance,calls:row.calls});
       else if(req.op==='restart'&&req.data===null&&row.initialized){restart=true;out=success(row);}
       else if(req.op==='bootstrap'&&!row.initialized&&exact(req.data,['control','ordinaryCheckpoint'])){
-        row.state=transition(row.state,'operator',{op:'activate',owner:!['service-actions','service-wakes'].includes(req.case)&&serviceCases.has(req.case)?'northflank':'actions',epoch:0,evidence:'a'.repeat(64),...req.data}).state;
+        row.state=transition(row.state,'operator',{op:'activate',owner:!['service-actions','service-wakes','service-rc2-actions'].includes(req.case)&&serviceCases.has(req.case)?'northflank':'actions',epoch:0,evidence:'a'.repeat(64),...req.data}).state;
+        if(rc2)row.rc2=true;
         row.initialized=true;out=success(row);
       }else if(req.op==='fixture-known-zero-spend'&&req.data===null&&row.initialized&&
           req.case!=='service'&&serviceCases.has(req.case)&&!row.fixtureBudgetQualified&&
@@ -99,11 +110,12 @@ async function invokeInternal(storage,env,envelope,instance,abort,clock,resident
           if(a.command.op==='dispatch'){
             const c=claimDispatch(row.state,a.actor,a.command,req.data.verified);
             if(c.accepted){row.state=c.state;out=success(row,c.dispatch);}
-          }else if((writerAllowed(a.command)||special)&&next.accepted&&req.data.verified===null){
+          }else if((writerAllowed(a.command)||special)&&next.accepted&&(req.data.verified===null||requiresProof)){
             const active=next.state.active,last=next.state.last;
             const invalid=service&&a.command.op==='reserve'&&(
               (active?.kind==='routine'&&!routineIntent(storage.kv,row.state,active))||
-              (active?.kind==='switch'&&active.issue==='25'&&active.mode==='START'&&!bunnyStartAdmitted(storage.kv,row.state,active,now)));
+              (requiresProof&&(!storage.kv.get('routine-checkpoint-v1')||now-req.stamp>=10000))||
+              (!rc2&&active?.kind==='switch'&&active.issue==='25'&&active.mode==='START'&&!bunnyStartAdmitted(storage.kv,row.state,active,now)));
             if(!invalid){
               if(service&&a.command.op==='complete'){
                 if(last?.kind==='routine'){

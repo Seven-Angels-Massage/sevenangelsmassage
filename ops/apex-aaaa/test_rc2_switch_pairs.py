@@ -99,3 +99,77 @@ class Pairs(TestCase):
             self.assertCountEqual(f.wire.calls,["cloudflare","desec"])
             self.assertIsNotNone(f.coordinator.state["active"])
             self.assertEqual(f.coordinator.state["applied"]["4"]["mode"],"START")
+
+
+class OrdinaryLifecycle(TestCase):
+    """Each ordered subset traverses the dispatcher, JS state and HTTP adapters."""
+
+    def test_post_start_edits_and_paused_restoration_on_both_hosts(self):
+        addresses = ("8.8.8.8", "2001:4860:4860::8888", "9.9.9.9", "2620:fe::fe")
+        for actor in ("actions", "northflank"):
+            cases = 0
+            for length in range(len(addresses)+1):
+                for order in permutations(addresses, length):
+                    with self.subTest(actor=actor, records=order):
+                        self.lifecycle(actor, order)
+                    cases += 1
+            self.assertEqual(cases, 65)
+
+    def lifecycle(self, actor, order):
+        from test_warm_runtime import RuntimeTests
+        from warm_provider_adapters import live_view
+        case = RuntimeTests()
+        case.setUp()
+        f = case.fixture
+        co, wire, runtime = f.coordinator, f.wire, case.runtime
+        if actor == "northflank":
+            co.call("operator", dict(op="freeze", epoch=co.state["epoch"], evidence="c"*64))
+            co.call("operator", dict(op="activate", owner=actor, epoch=co.state["epoch"],
+                                    control=f.controls, ordinaryCheckpoint=co.state["ordinaryCheckpoint"],
+                                    evidence="a"*64))
+        runtime.actor = actor
+        runtime.rpc = runtime.reserved.rpc = lambda cmd: co.call(actor, cmd)
+        before = f.provider.source()
+        original = ordinary_apex.ordinary(before)
+        other = {ip:v[1] for ip,v in before.items() if ip not in original}
+
+        def verify(expected):
+            self.assertEqual(live_view(f.provider.source()), {**other, **expected})
+            for kind in ("A", "AAAA"):
+                wanted = {ip for ip,row in {**other, **expected}.items() if row["type"] == kind}
+                if kind == "A":
+                    wanted.add("1.1.1.1")  # Unrelated deSEC-only address.
+                self.assertCountEqual(wire.ds[kind], wanted)
+
+        def switch(index, mode):
+            case.change(32, mode, f"2026-12-13T00:00:0{index}Z")
+            wire.calls.clear()
+            self.assertEqual(runtime.tick(scheduled=False).status, "api-verified")
+            self.assertEqual(len(wire.calls), len(set(wire.calls)))
+            self.assertEqual(wire.calls[0 if mode=="STOP" else -1], "recovery")
+
+        switch(1, "STOP")
+        verify({})
+        switch(2, "START")
+        verify({ip:v[1] for ip,v in original.items()})
+        wire.cf.rows = {k:v for k,v in wire.cf.rows.items() if v["content"] not in original}
+        edited = {ip:t.fixtures.row(ip, "manual") for ip in order}
+        for j,row in enumerate(edited.values()):
+            wire.cf.rows[f"{j+500:032x}"] = row
+        wire.calls.clear()
+        wire.barrier = Barrier(2, timeout=4)
+        self.assertEqual(runtime.tick().status, "ordinary-verified")
+        self.assertCountEqual(wire.calls, ["desec", "recovery"])
+        wire.barrier = None
+        verify(edited)
+        self.assertEqual(wire.store, ordinary_state.initial(list(edited.values())))
+        switch(3, "STOP")
+        verify({})
+        self.assertEqual({r["content"]:r for r in wire.store["records"]}, edited)
+        switch(4, "START")
+        verify(edited)
+        self.assertEqual(wire.store, ordinary_state.initial(list(edited.values())))
+        wire.calls.clear()
+        self.assertEqual(runtime.tick().status, "ordinary-verified")
+        self.assertEqual(wire.calls, [])
+        case.discover.assert_not_called()
