@@ -47,6 +47,9 @@ def normalize_endpoints(values):
 
 def validate(saved):
     template = empty()
+    # Carry over ownership evidence only. The old TTL cannot verify publication.
+    if isinstance(saved, dict) and type(saved.get("ttl")) is int and saved["ttl"] == 900:
+        saved = dict(saved, ttl=TTL)
     # Older checkpoints without an owner also require fresh observations.
     ordinary_fields = {"baseline", "desec_managed", "known_desec"}
     if isinstance(saved, dict) and "source_owner" not in saved:
