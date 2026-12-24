@@ -7,15 +7,15 @@ import {blobSha,digest,domain,encode,labels,protectedA} from './native_inventory
 import {recoveryService} from './recovery_service.mjs';
 
 const managed='104.21.11.22',extra='1.1.1.1';
-const row=(content,comment)=>({content,name:domain,type:content.includes(':')?'AAAA':'A',ttl:900,proxied:false,...(comment?{comment}:{})});
+const row=(content,comment)=>({content,name:domain,type:content.includes(':')?'AAAA':'A',ttl:60,proxied:false,...(comment?{comment}:{})});
 const ordinary=[row('216.24.57.1'),row('2604:2dc0:100:307b::1')];
 const stamp='2026-12-19T01:00:00Z';
 const snapshot=paused=>({records:ordinary,version:3,retired:[],phase:paused?'paused':'active',closed_at:paused?stamp:null});
 const sha=v=>blobSha(new TextEncoder().encode(encode(v)));
 function sample(stop=true){
   const rows=on=>[row(protectedA),row('99.83.231.61'),row(managed,labels['4'].A),...(on?ordinary:[])];
-  const mirror=on=>({A:{ttl:900,records:[extra,protectedA,'99.83.231.61',managed,...(on?[ordinary[0].content]:[])].sort()},
-    AAAA:on?{ttl:900,records:[ordinary[1].content]}:null});
+  const mirror=on=>({A:{ttl:60,records:[extra,protectedA,'99.83.231.61',managed,...(on?[ordinary[0].content]:[])].sort()},
+    AAAA:on?{ttl:60,records:[ordinary[1].content]}:null});
   const before=Object.fromEntries(rows(stop).map((r,i)=>[r.content,[String(i).repeat(32),r]]));
   const targets={cloudflare:Object.fromEntries(rows(!stop).map(r=>[r.content,r])),desec:mirror(!stop),recovery:snapshot(stop)};
   const cp={digest:'d'.repeat(64),records:ordinary.map(r=>r.content)};

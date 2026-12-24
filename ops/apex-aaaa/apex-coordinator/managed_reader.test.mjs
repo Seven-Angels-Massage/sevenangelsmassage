@@ -24,7 +24,7 @@ function fixture({active='25',next=bunny,fault='',health='pass',due=false,more=f
       sample[ip]=['a'.repeat(32),{type:k,content:ip,comment:labels[active][k]}];
       if(active==='25')payload.bunny.published[ip]={failures:more&&ip.endsWith('53')?1:0,incident:false};
     }
-    initial[k]={ttl:900,records:[...current[k],...(k==='A'?[protectedA,'99.83.231.61']:[])].sort()};
+    initial[k]={ttl:60,records:[...current[k],...(k==='A'?[protectedA,'99.83.231.61']:[])].sort()};
   }
   sample['99.83.231.61']=['c'.repeat(32),{type:'A',content:'99.83.231.61'}];
   sample[protectedA]=['b'.repeat(32),{type:'A',content:protectedA}];

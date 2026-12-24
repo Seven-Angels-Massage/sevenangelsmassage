@@ -3,13 +3,13 @@ import assert from 'node:assert/strict';
 import {domain,digest,inventory,ordinary,recovery,rrsets,view} from './native_inventory.mjs';
 import {batch,derive} from './native_plan.mjs';
 const pair=['75.2.60.5','99.83.231.61'];
-const row=(content,i)=>({name:domain,id:i.toString(16).padStart(32,'0'),ttl:900,proxied:false,type:'A',content});
+const row=(content,i)=>({name:domain,id:i.toString(16).padStart(32,'0'),ttl:60,proxied:false,type:'A',content});
 const rows=[...pair,'8.8.8.8'].map(row);
 test('Netlify pair cannot be withdrawn, reclassified or placed in either recovery list',()=>{
   for(const ip of pair){
     const partial=rows.filter(r=>r.content!==ip);
     assert.throws(()=>inventory(partial));
-    assert.throws(()=>rrsets([{type:'A',domain,subname:'',touched:'test',ttl:900,records:partial.map(r=>r.content)}]));
+    assert.throws(()=>rrsets([{type:'A',domain,subname:'',touched:'test',ttl:60,records:partial.map(r=>r.content)}]));
     const before=inventory(rows),target=view(before);
     delete target[ip];
     assert.throws(()=>batch(before,target));
@@ -25,7 +25,7 @@ test('#32 STOP and START preserve both Netlify records and mirror membership',as
   let saved={version:3,phase:'active',closed_at:null,records,retired:[]};
   let initial=Object.fromEntries(['A','AAAA'].map(k=>{
     const values=Object.keys(original).filter(x=>original[x].type===k).sort();
-    return [k,values.length?{ttl:900,records:values,touched:'fixture'}:null];
+    return [k,values.length?{ttl:60,records:values,touched:'fixture'}:null];
   }));
   for(const mode of ['STOP','START']){
     const revision=mode==='STOP'?'2026-12-20T01:00:00Z':'2026-12-20T01:01:00Z';

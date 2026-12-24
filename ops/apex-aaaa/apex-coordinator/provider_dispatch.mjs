@@ -1,6 +1,6 @@
 // Private adapter for an already-claimed operation. The store reconstructs
 // the request and checks an independent permit. No HTTP or timer entry.
-import {check,digest,domain,exact,inventory,pair,protectedAddresses,rrsets,same,types,view} from './native_inventory.mjs';
+import {DNS_TTL,check,digest,domain,exact,inventory,pair,protectedAddresses,rrsets,same,types,view} from './native_inventory.mjs';
 import {batch} from './native_plan.mjs';
 import {cf,ds} from './provider_binding.mjs';
 
@@ -33,7 +33,7 @@ export async function providerOperation(input){
     check(exact(sets,types)&&protectedAddresses.every(ip=>sets.A?.records.includes(ip)));
     const rows=types.filter(k=>sets[k]!==null).map(type=>{
       const set=sets[type];
-      check(exact(set,['ttl','records'])&&set.ttl===900&&set.records.length<=500);
+      check(exact(set,['ttl','records'])&&set.ttl===DNS_TTL&&set.records.length<=500);
       return {domain,subname:'',type,...set,touched:'validated'};
     });
     check(same(pair(rrsets(rows)),sets));

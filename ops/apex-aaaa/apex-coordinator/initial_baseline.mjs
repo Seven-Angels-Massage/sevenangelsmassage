@@ -1,7 +1,7 @@
 // Offline and private only. Inputs are complete apex snapshots and a managed
 // payload prevalidated by warm_checkpoint.validated. No fetch or discovery.
 // Require exact agreement. Never repair mismatches during enrollment.
-import {check,digest,exact,inventory,labels,ordinary,pair,recovery,rrsets,same,types,view} from './native_inventory.mjs';
+import {DNS_TTL,check,digest,exact,inventory,labels,ordinary,pair,recovery,rrsets,same,types,view} from './native_inventory.mjs';
 import {initialState,transition} from './state.mjs';
 
 export async function prepareBaseline(input){
@@ -26,7 +26,7 @@ export async function prepareBaseline(input){
   for(const type of types){
     const group=rows.filter(r=>r.type===type);
     const ips=group.map(r=>r.content).sort();
-    check(same(pair(sets)[type],ips.length?{ttl:900,records:ips}:null));
+    check(same(pair(sets)[type],ips.length?{ttl:DNS_TTL,records:ips}:null));
     for(const issue of ['4','25']){
       check(!group.some(r=>r.comment===labels[issue][type==='A'?'AAAA':'A']));
       const owned=group.filter(r=>r.comment===labels[issue][type]).map(r=>r.content).sort();

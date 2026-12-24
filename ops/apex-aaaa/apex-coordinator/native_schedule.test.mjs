@@ -77,7 +77,7 @@ function sample(){
     ['routine-checkpoint-v1',cp],['globalping-budget-v1',{lastNow:0,minutes:{}}]]);
   const storage={kv:{get:k=>structuredClone(map.get(k)),put:(k,v)=>map.set(k,structuredClone(v))},transactionSync:f=>f()};
   const input={kind:'routine',epoch:1,scope:'bunny',before:{},control,
-    initial:{A:{ttl:900,records:[]},AAAA:{ttl:900,records:[]}}};
+    initial:{A:{ttl:60,records:[]},AAAA:{ttl:60,records:[]}}};
   const result={sourceReady:true,publicationVerified:true,routine:{checkpoint:cp,retire:[],add:[],mirror:[]}};
   return {input,storage,result,map};
 }
@@ -111,7 +111,7 @@ test('discard observations that cross an owner change',async()=>{
 
 test('missing, transferred or uncertain mirror cannot bootstrap an idle read',async()=>{
   const {storage,map}=sample(),s=map.get('apex-v1');
-  const sets={A:{records:['75.2.60.5','99.83.231.61'],ttl:900,touched:'x'},AAAA:null};
+  const sets={A:{records:['75.2.60.5','99.83.231.61'],ttl:60,touched:'x'},AAAA:null};
   s.epoch=3;
   s.last={actor:s.owner,epoch:2,outcome:'verified',stages:{desec:'verified'},
     plan:{targets:{desec:await digest(pair(sets))}}};
@@ -146,9 +146,9 @@ test('an hour of 1-minute and 5-minute idle wakes never consults a live mirror',
   const {scheduledReceiver}=await import('./native_schedule.mjs');
   const {view,domain}=await import('./native_inventory.mjs');
   const {storage,map,input}=sample(),s=map.get('apex-v1');
-  const before={'99.83.231.61':['e'.repeat(32),{type:'A',name:domain,content:'99.83.231.61',proxied:false,ttl:900}],
-      '75.2.60.5':['0'.repeat(32),{type:'A',name:domain,content:'75.2.60.5',proxied:false,ttl:900}]};
-  const sets={A:{ttl:900,touched:'test',records:['75.2.60.5','99.83.231.61']},AAAA:null};
+  const before={'99.83.231.61':['e'.repeat(32),{type:'A',name:domain,content:'99.83.231.61',proxied:false,ttl:60}],
+      '75.2.60.5':['0'.repeat(32),{type:'A',name:domain,content:'75.2.60.5',proxied:false,ttl:60}]};
+  const sets={A:{ttl:60,touched:'test',records:['75.2.60.5','99.83.231.61']},AAAA:null};
   const source=await digest(view(before));
   s.epoch=3;
   s.ordinaryCheckpoint={records:[],digest:await digest({version:3,phase:'active',closed_at:null,records:[],retired:[]})};
@@ -227,10 +227,10 @@ test('ordinary STOP, pending control and metadata drift never open a recovery or
   const {domain}=await import('./native_inventory.mjs');
   for(const mode of ['STOP','pending','metadata']){
     const {storage,map,input}=sample(),s=map.get('apex-v1');
-    const sets={A:{ttl:900,touched:'test',records:['75.2.60.5','99.83.231.61']},AAAA:null};
-    const row={name:domain,content:'8.8.8.8',ttl:900,proxied:false,type:'A'};
+    const sets={A:{ttl:60,touched:'test',records:['75.2.60.5','99.83.231.61']},AAAA:null};
+    const row={name:domain,content:'8.8.8.8',ttl:60,proxied:false,type:'A'};
     const before={'8.8.8.8':['1'.repeat(32),{...row,comment:'edited'}],
-      '99.83.231.61':['e'.repeat(32),{type:'A',name:domain,content:'99.83.231.61',proxied:false,ttl:900}],
+      '99.83.231.61':['e'.repeat(32),{type:'A',name:domain,content:'99.83.231.61',proxied:false,ttl:60}],
       '75.2.60.5':['0'.repeat(32),{...row,content:'75.2.60.5'}]};
     s.epoch=3;
     s.ordinaryCheckpoint={records:mode==='metadata'?[row.content]:[],
@@ -269,4 +269,20 @@ test('recorded receipt separates provider changes from publication with no DNS r
   assert.equal(await deliver(input),true);
   assert.deepEqual(requests,[[delivery.chat,'POST'],[delivery.heartbeat,'GET']]);
   assert.deepEqual(commands,['notification-list','notification-get','notification-begin','notification-ack','cycle-record','cycle-ack']);
+});
+
+test('both provider inventories require 60 seconds on live A and AAAA sets',async()=>{
+  const {domain,inventory,rrsets,protectedAddresses}=await import('./native_inventory.mjs');
+  const addresses=[...protectedAddresses,'2606:4700:4700::1111'];
+  const cf=addresses.map((content,i)=>({id:(i+1).toString(16).padStart(32,'0'),
+    content,name:domain,type:content.includes(':')?'AAAA':'A',ttl:60,proxied:false}));
+  const ds=['A','AAAA'].map(type=>({domain,type,subname:'',ttl:60,touched:'fixture',
+    records:cf.filter(r=>r.type===type).map(r=>r.content)}));
+  assert.equal(Object.keys(inventory(cf)).length,cf.length);
+  assert.equal(rrsets(ds).AAAA.ttl,60);
+  for(const type of ['A','AAAA'])for(const ttl of [1,300,900,'60']){
+    const stale=r=>r.type===type?{...r,ttl}:r;
+    assert.throws(()=>inventory(cf.map(stale)));
+    assert.throws(()=>rrsets(ds.map(stale)));
+  }
 });

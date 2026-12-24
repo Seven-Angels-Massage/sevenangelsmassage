@@ -1,6 +1,6 @@
 // Derive targets from provider observations. Never forward a caller's batch.
 // Verified managed discovery and history must originate inside the broker.
-import {same,view,ordinary,types,protectedAddresses,labels,domain,address,check,digest,recovery,inventory} from './native_inventory.mjs';
+import {DNS_TTL,same,view,ordinary,types,protectedAddresses,labels,domain,address,check,digest,recovery,inventory} from './native_inventory.mjs';
 const sorted=rows=>rows.sort((a,b)=>a.content<b.content?-1:a.content>b.content?1:0);
 export function batch(before,target){
   for(const ip of protectedAddresses)check(before[ip]&&same(before[ip][1],target[ip]));
@@ -51,7 +51,7 @@ export async function derive(state,c,observed,proof,construct=false){
         for(const ip of values){
           address(ip,type);
           check(!live[ip]||selected.includes(ip));
-          target[ip]={name:domain,type,content:ip,ttl:900,proxied:false,comment:labels[issue][type]};
+          target[ip]={name:domain,type,content:ip,ttl:DNS_TTL,proxied:false,comment:labels[issue][type]};
           added.add(ip);
         }
       }
@@ -75,7 +75,7 @@ export async function derive(state,c,observed,proof,construct=false){
     const set=new Set(initial[type]?.records??[]);
     for(const ip of removed)set.delete(ip);
     for(const ip of added)if(target[ip].type===type)set.add(ip);
-    desec[type]=set.size?{ttl:900,records:[...set].sort()}:null;
+    desec[type]=set.size?{ttl:DNS_TTL,records:[...set].sort()}:null;
   }
   check(protectedAddresses.every(ip=>initial.A?.records.includes(ip)&&desec.A?.records.includes(ip)));
   const targets={desec};

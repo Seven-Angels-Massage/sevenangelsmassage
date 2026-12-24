@@ -211,7 +211,7 @@ test("exact adapter journal survives restart and is held on uncertain outcome",c
   const f=fixture(ctx);f.activate();
   const cmd=f.build();
   const journal={before:{"8.8.8.8":["fixture-id",{content:"8.8.8.8"}]},
-    initial:{A:{records:["8.8.8.8"],ttl:900},AAAA:null},
+    initial:{A:{records:["8.8.8.8"],ttl:60},AAAA:null},
     targets:{recovery:{records:[]},desec:{A:null,AAAA:null}},detail:{retired:["8.8.8.8"]}};
   cmd.plan.journal=journal;
   const e=f.call("actions",cmd).epoch;

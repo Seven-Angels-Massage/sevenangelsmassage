@@ -181,9 +181,9 @@ async function scenario(t,fault='',owner='actions',paired=false){
   };
   const storage=database();
   let epoch=1;
-  const initial={A:{records:[protectedA,'99.83.231.61'],ttl:900,touched:'fixture'},AAAA:null};
-  const before={'99.83.231.61':['f'.repeat(32),{content:'99.83.231.61',type:'A',name:domain,ttl:900,proxied:false}],
-    [protectedA]:['1'.repeat(32),{content:protectedA,type:'A',name:domain,ttl:900,proxied:false}]};
+  const initial={A:{records:[protectedA,'99.83.231.61'],ttl:60,touched:'fixture'},AAAA:null};
+  const before={'99.83.231.61':['f'.repeat(32),{content:'99.83.231.61',type:'A',name:domain,ttl:60,proxied:false}],
+    [protectedA]:['1'.repeat(32),{content:protectedA,type:'A',name:domain,ttl:60,proxied:false}]};
   const applied=Object.fromEntries(['4','25','32'].map(k=>[k,{mode:'STOP',revision:'2026-01-01T00:00:00Z'}]));
   const control=structuredClone(applied);
   control['4'].mode='START';
@@ -276,9 +276,9 @@ async function scenario(t,fault='',owner='actions',paired=false){
     const cloudflare=Object.values(before).map(([id,r])=>({...r,id}));
     const desec=[],payload={bunny:{eligibility_version:3,published:{},reported_publication:{}},alerts:[]};
     for(const type of ['A','AAAA']){
-      for(const content of managed[type])cloudflare.push({type,name:domain,content,ttl:900,proxied:false,
+      for(const content of managed[type])cloudflare.push({type,name:domain,content,ttl:60,proxied:false,
         id:random().slice(0,32),comment:labels['4'][type]});
-      desec.push({type,domain,subname:'',ttl:900,touched:'fixture',records:sets[type]});
+      desec.push({type,domain,subname:'',ttl:60,touched:'fixture',records:sets[type]});
       payload[type]={desec_managed:managed[type],providers:{cloudflare:managed[type],desec:sets[type]}};
     }
     if(regional)payload.bunny.probe_minutes={};

@@ -1,7 +1,7 @@
 import {routineOperation} from './routine_store.mjs';
 // Only private, independently validated observations may populate these
 // records. No controller method can supply, write or refresh them.
-import {labels,address,check,digest,family,same,types} from './native_inventory.mjs';
+import {DNS_TTL,labels,address,check,digest,family,same,types} from './native_inventory.mjs';
 function published(bunny){
   const entries=bunny.published;
   check(entries&&typeof entries==='object'&&!Array.isArray(entries));
@@ -47,7 +47,7 @@ export async function localEvidence(storage,input,now=Date.now()){
       const next=owned.filter(ip=>!retire.includes(ip)).concat(add.map(r=>r.content));
       check(same(owned.sort(),published(cp.payload.bunny).sort())&&
         same(next.sort(),published(checkpoint.payload.bunny).sort())&&
-        types.every(k=>input.initial[k]?.ttl===900&&same(input.initial[k].records,
+        types.every(k=>input.initial[k]?.ttl===DNS_TTL&&same(input.initial[k].records,
           Object.keys(input.before).filter(ip=>input.before[ip][1].type===k).sort())));
       check(input.control['25'].mode==='START'&&types.every(k=>same(checkpoint.payload[k],cp.payload[k]))&&
         retire.every(ip=>bunny(input.before[ip]?.[1]))&&add.every(bunny)&&

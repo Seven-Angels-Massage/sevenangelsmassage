@@ -489,14 +489,14 @@ import {domain,protectedA,labels,inventory} from './native_inventory.mjs';
 import {settledMirror,scheduledReceiver} from './native_schedule.mjs';
 
 function baselineSample(){
-  const record=(content,type)=>({name:domain,type,content,ttl:900,proxied:false});
+  const record=(content,type)=>({name:domain,type,content,ttl:60,proxied:false});
   const saved={version:3,phase:'active',closed_at:null,retired:[],
     records:[record('2606:4700:4700::1111','AAAA'),record('8.8.8.8','A')]};
   const cloudflare=[record(protectedA,'A'),record('99.83.231.61','A'),...saved.records,
     {...record('1.1.1.1','A'),comment:labels['4'].A},
     {...record('9.9.9.9','A'),comment:labels['25'].A}]
     .map((v,i)=>({...v,id:i.toString(16).padStart(32,'0')}));
-  const desec=['A','AAAA'].map(type=>({type,ttl:900,domain,subname:'',touched:'2026-12-15T00:00:00Z',
+  const desec=['A','AAAA'].map(type=>({type,ttl:60,domain,subname:'',touched:'2026-12-15T00:00:00Z',
     records:cloudflare.filter(r=>r.type===type).map(r=>r.content)}));
   const payload={A:{desec_managed:['1.1.1.1']},AAAA:{desec_managed:null},alerts:[],
     bunny:{eligibility_version:3,published:{'9.9.9.9':{failures:0,incident:false}},
@@ -792,7 +792,7 @@ async function deployableFixture(t,accountFlow=false){
     jwk:{x,y,kty:'EC',crv:'P-256',use:'sig',kid:'isolated',alg:'ES256'}};
   const {input}=f;
   for(const [issue,ip] of [['4','2606:4700:3034::1'],['25','2400:52e0:1500::1']]){
-    input.cloudflare.push({id:issue.padStart(32,'a'),content:ip,name:domain,ttl:900,
+    input.cloudflare.push({id:issue.padStart(32,'a'),content:ip,name:domain,ttl:60,
       proxied:false,type:'AAAA',comment:labels[issue].AAAA});
     input.desec.find(r=>r.type==='AAAA').records.push(ip);
     if(issue==='4')input.payload.AAAA.desec_managed=[ip];

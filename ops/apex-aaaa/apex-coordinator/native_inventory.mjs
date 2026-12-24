@@ -1,5 +1,6 @@
 // Cloudflare Durable Object only. No Node imports or controller-selected URLs.
 import {sha256,snapshot} from './operator_handoff.mjs';
+export const DNS_TTL=60;
 export const domain='sevenangelsmassage.com', protectedA='75.2.60.5';
 export const managedSource='cloudflare.'+domain, managedTarget='public.r2.dev';
 export const protectedAddresses=Object.freeze([protectedA,'99.83.231.61']);
@@ -55,8 +56,8 @@ export function ordinary(r){
   return !protectedAddresses.includes(r.content)&&!Object.values(labels).some(o=>Object.values(o).includes(r.comment));
 }
 function normalize(r){
-  check(r.name===domain&&r.ttl===900&&r.proxied===false);
-  const x={name:domain,type:r.type,content:address(r.content,r.type),ttl:900,proxied:false};
+  check(r.name===domain&&r.ttl===DNS_TTL&&r.proxied===false);
+  const x={name:domain,type:r.type,content:address(r.content,r.type),ttl:DNS_TTL,proxied:false};
   if(r.comment!=null){check(typeof r.comment==='string');if(r.comment)x.comment=r.comment;}
   if(r.tags!==undefined){
     check(Array.isArray(r.tags)&&r.tags.every(t=>typeof t==='string'));
@@ -89,7 +90,7 @@ export function rrsets(rows){
   for(const r of rows){
     check(r.domain===domain&&r.subname===''&&typeof r.type==='string');
     if(!types.includes(r.type))continue;
-    check(!pair[r.type]&&Number.isInteger(r.ttl)&&r.ttl>0&&r.ttl<=86400&&typeof r.touched==='string'&&r.touched&&
+    check(!pair[r.type]&&r.ttl===DNS_TTL&&typeof r.touched==='string'&&r.touched&&
       Array.isArray(r.records)&&r.records.length&&new Set(r.records).size===r.records.length);
     pair[r.type]={ttl:r.ttl,touched:r.touched,records:r.records.map(ip=>address(ip,r.type)).sort()};
   }

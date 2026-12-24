@@ -29,7 +29,7 @@ function synth(c){
     const stages=commandStages(c);if(!stages||!vector(c.control)||![CP.digest,NEXT.digest].includes(c.previousOrdinaryCheckpoint))return false;
     const ordinary=c.kind==='ordinary-normal'||c.issue==='32';
     const expected={source:H('b'),targets:Object.fromEntries(stages.map(s=>[s,HASH[s]])),ordinaryCheckpoint:ordinary?NEXT:null,
-      journal:{before:{'192.0.2.10':['fixture-id',{content:'192.0.2.10'}]},initial:{A:{records:['192.0.2.10'],ttl:900},AAAA:null},targets:Object.fromEntries(stages.map(s=>[s,{fixture:s}])),detail:{test:'signed-admission'}}};
+      journal:{before:{'192.0.2.10':['fixture-id',{content:'192.0.2.10'}]},initial:{A:{records:['192.0.2.10'],ttl:60},AAAA:null},targets:Object.fromEntries(stages.map(s=>[s,{fixture:s}])),detail:{test:'signed-admission'}}};
     return equal(c.plan,expected);
   }
   if(['begin-stage','guard'].includes(c.op))return STAGES.includes(c.stage)&&c.source===H('b');

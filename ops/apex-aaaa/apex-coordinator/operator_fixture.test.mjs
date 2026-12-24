@@ -53,7 +53,7 @@ test('full isolated Worker wrapper, dual signatures, sink fence, restart and han
   const reserve={op:'reserve',epoch:s.epoch,kind:'ordinary-normal',issue:null,mode:null,control:c,
     previousOrdinaryCheckpoint:s.ordinaryCheckpoint.digest,plan:{source:H('b'),targets:{recovery:H('1'),desec:H('2')},
       ordinaryCheckpoint:{digest:H('c'),records:['192.0.2.20','2001:db8::20']},
-      journal:{before:{'192.0.2.10':['fixture-id',{content:'192.0.2.10'}]},initial:{A:{records:['192.0.2.10'],ttl:900},AAAA:null},
+      journal:{before:{'192.0.2.10':['fixture-id',{content:'192.0.2.10'}]},initial:{A:{records:['192.0.2.10'],ttl:60},AAAA:null},
         targets:{recovery:{fixture:'recovery'},desec:{fixture:'desec'}},detail:{test:'signed-admission'}}}};
   const e=(await writer(reserve)).result.epoch;
   const begin={op:'begin-stage',epoch:e,stage:'desec',source:H('b')};

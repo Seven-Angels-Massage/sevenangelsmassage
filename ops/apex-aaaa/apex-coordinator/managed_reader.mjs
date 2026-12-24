@@ -1,9 +1,9 @@
-import {address,check,domain,family,fitCandidateCache,labels,managedSource,same,types,view} from './native_inventory.mjs';
+import {DNS_TTL,address,check,domain,family,fitCandidateCache,labels,managedSource,same,types,view} from './native_inventory.mjs';
 import {regionalReader,bunnyAuthorities,bunnyBackup} from './regional_reader.mjs';
 
 const owned=(rows,id,k)=>Object.values(rows).filter(r=>r.type===k&&r.comment===labels[id][k]).map(r=>r.content).sort();
 const byType=(ips,k)=>ips.filter(ip=>family(ip)===k).sort();
-const addRow=(id,k,ip)=>({type:k,name:domain,ttl:900,proxied:false,comment:labels[id][k],content:address(ip,k)});
+const addRow=(id,k,ip)=>({type:k,name:domain,ttl:DNS_TTL,proxied:false,comment:labels[id][k],content:address(ip,k)});
 const unique=xs=>[...new Set(xs)].sort();
 function safePair(pair){
   for(const k of types){
@@ -45,7 +45,7 @@ export function managedReader({context,sourceReady,confirmChange,observations,se
       const prior=Object.keys(rows);
       for(const k of types){
         const expected=byType(prior,k);
-        check(same(initial[k]?.records??[],expected)&&(!expected.length||initial[k].ttl===900));
+        check(same(initial[k]?.records??[],expected)&&(!expected.length||initial[k].ttl===DNS_TTL));
       }
       function reconcile(id,desired){
         safePair(desired);

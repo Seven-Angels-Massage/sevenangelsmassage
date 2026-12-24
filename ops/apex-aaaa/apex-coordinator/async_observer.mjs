@@ -1,7 +1,7 @@
 import {bunnyAuthorities,bunnyBackup} from './regional_reader.mjs';
 // Private Worker capability. Only locally provisioned readers can supply
 // observations. No fetch handler, provider tokens, mutable plan or URL input.
-import {address,check,digest,exact,family,fitCandidateCache,inventory,labels,rrsets,same,types,domain,timestamp} from './native_inventory.mjs';
+import {DNS_TTL,address,check,digest,exact,family,fitCandidateCache,inventory,labels,rrsets,same,types,domain,timestamp} from './native_inventory.mjs';
 import {sha256} from './operator_handoff.mjs';
 
 const bytes=s=>new TextEncoder().encode(s);
@@ -32,7 +32,7 @@ function normalized(initial,sample){
   });
   check(same(inventory(rows),sample));
   const pair=types.filter(k=>initial[k]!==null).map(k=>{
-    check(exact(initial[k],['ttl','records','touched'])&&initial[k].ttl===900);
+    check(exact(initial[k],['ttl','records','touched'])&&initial[k].ttl===DNS_TTL);
     return {domain,subname:'',type:k,...initial[k]};
   });
   check(same(rrsets(pair),initial));
