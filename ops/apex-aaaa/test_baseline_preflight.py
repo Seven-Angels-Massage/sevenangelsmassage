@@ -10,11 +10,11 @@ def example():
     return dict(control=control,
                 saved=dict(version=3, phase='paused', closed_at=control['32']['revision'],
                            records=[], retired=[]),
-                cloudflare=[dict(id='1'*32, name=domain, type='A', content='75.2.60.5', ttl=900, proxied=False),
+                cloudflare=[dict(id='1'*32, name=domain, type='A', content='75.2.60.5', ttl=60, proxied=False),
                             dict(id='2'*32, name=domain, type='A', content='99.83.231.61',
-                                 ttl=900, proxied=False)],
+                                 ttl=60, proxied=False)],
                 desec=[dict(domain=domain, subname='', type='A', records=['75.2.60.5','99.83.231.61'],
-                            ttl=900, touched='2026-01-01T00:00:00Z')],
+                            ttl=60, touched='2026-01-01T00:00:00Z')],
                 payload=dict(A=w.apex_ipv4.empty(), AAAA=w.reconcile_state.empty(),
                              bunny=w.bunny_watch.empty(), alerts=[]))
 
