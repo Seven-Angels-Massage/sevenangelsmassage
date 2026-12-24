@@ -2,7 +2,7 @@
 
 The one-minute Python workflow owns the complete deSEC apex AAAA RRset.
 Cloudflare is the source for ordinary apex AAAA. Add an ordinary public IPv6
-address at the apex as DNS-only with TTL 900 and a blank or custom comment.
+address at the apex as DNS-only with TTL 60 and a blank or custom comment.
 The reserved comment `SAM managed apex IPv6 backup` identifies Cloudflare-managed
 rows. `IPv6 apex redirect via Bunny` is reserved for the independently controlled
 [Bunny group](README.md#bunny-managed-apex-a-and-aaaa).
@@ -41,7 +41,7 @@ is read-only and does not send Chat messages. Never enable live dual mode before
   If Cloudflare returns an unflattened CNAME, the evidence is inconclusive and managed
   addresses are held. Keep the dedicated discovery CNAME proxied for normal operation.
 - Normal unchanged source: one observation, compare with the saved confirmed
-  source and last independently API-verified destination RRsets (TTL 900).
+  source and last independently API-verified destination RRsets (TTL 60).
   One Cloudflare apex API read observes ordinary AAAA. The healthy unchanged path
   skips deSEC management calls and DNS writes. Reconcile unknown or outdated destinations.
 - New or absent source: initial observation plus three confirmations at five

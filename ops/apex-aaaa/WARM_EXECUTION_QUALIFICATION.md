@@ -635,7 +635,7 @@ authorized TLS 1.2/1.3, exact 301 to https://www.sevenangelsmassage.com/,
 HSTS max-age >=31536000, includeSubDomains and preload. New draft-only
 checks independently observe plain HTTP 301/308 to HTTPS apex or HTTPS
 www and exact HTTPS redirect with strict HSTS. No removal of current
-global-pinned HTTPS or Manila gate. Current TTL remains 900 seconds;
+global-pinned HTTPS or Manila gate. At this historical checkpoint the TTL was 900 seconds;
 one-minute polling is distinct from DNS TTL. No nameserver IP literals
 from screenshot hardcoded, authoritative alias equivalence still required.
 

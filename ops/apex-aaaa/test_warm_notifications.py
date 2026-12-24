@@ -72,7 +72,7 @@ class ReportingTests(TestCase):
     def test_reporting_uses_verified_journal_without_provider_clients(self):
         from warm_provider_adapters import digest
         cf={"A":("75.2.60.5",),"AAAA":()}
-        ds={"A":{"ttl":900,"records":["75.2.60.5"]},"AAAA":None}
+        ds={"A":{"ttl":60,"records":["75.2.60.5"]},"AAAA":None}
         work=Mock(control=self.control(),epoch=2,targets={"cloudflare":cf,"desec":cf})
         rows={"75.2.60.5":{"type":"A"}}
         plan={"journal":{"targets":{"desec":ds,"cloudflare":rows}},

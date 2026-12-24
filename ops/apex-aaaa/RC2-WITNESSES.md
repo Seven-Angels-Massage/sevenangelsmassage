@@ -63,3 +63,12 @@ The earlier shadow coordinator required a Globalping reservation for Bunny START
 Run `python -m unittest test_rc2_broker test_rc2_switch_pairs` from this directory for the new isolated tests. They cover both hosts, all six commands, a fully consumed synthetic Globalping allowance, and the 65 ordered subsets of two Ordinary A and two Ordinary AAAA rows on each host. The empty subset must stay empty on restoration. Check record IDs and metadata, preserve unrelated rows and issue no mutation on an unchanged tick.
 
 The fixture supplies private source evidence, authenticated local results, a clock and one-use tickets. Actual service authentication, independent PH evidence, durable cross-process admission, the native broker and real provider settlement remain release gates. These fixtures grant no authority. Keep P6.1 on hold.
+
+## DNS TTL
+
+Effective 24 December 2026 for sevenangelsmassage.com. The incumbent change in #47 also applies to the GitHub and Northflank RC2 paths. All Cloudflare DNS-only apex A and AAAA and nonempty deSEC apex A and AAAA sets use **60 seconds**, including #4, #25, #32 and the protected Netlify pair. Proxied sources stay Auto. Leave apex NS, DNSSEC and WWW controls alone.
+
+* START and STOP dispatch both provider operations in parallel. A withdrawal deletes selected rows, retains other groups at 60 and omits the TTL for an empty deSEC deletion. Verify both outcomes independently. A partial or uncertain result needs reconciliation.
+* During normal #32 operation Cloudflare supplies both storage and deSEC. The incumbent migration handles only the exact approved pre-migration snapshot. The protected repository is separate. Hold enrollment until both raw inventories agree at 60 under the separately authorized recovery transition. Keep the original parent identity and all existing protections. Never relax admission or rewrite history to fix a mismatch.
+* Check observed values honestly. Hold drift in broker inputs and reject direct authoritative apex address answers with an incorrect TTL or original signature TTL. Recursive cache lifetimes and proxied discovery answers do not set the publication TTL. Northflank emergency exercises enforce the same 60 seconds on deSEC.
+* The five-minute managed stability rule, switch timing targets, grant expiry, independent witness and release gates remain separate. Historical 900-second observations document earlier runs only. No deployment or production authority follows from the TTL change.

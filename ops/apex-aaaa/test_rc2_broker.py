@@ -120,7 +120,7 @@ class Rounds(TestCase):
         f.broker.discovery = Mock(side_effect=AssertionError("unexpected legacy discovery"))
         comp = assemble(actor=actor,rpc=f.rpc,providers=f.sink.readers,read_states=f.states,
             read_controls=f.sink.controls, probes=f.probes, controlled_discover=None,
-            managed_history=lambda n:(),source_ready=lambda:True,minimum_ttl=lambda:900,
+            managed_history=lambda n:(),source_ready=lambda:True,minimum_ttl=lambda:60,
             verify_bunny_mirror=None, now=lambda:f.fixed_now, start_token="synthetic",
             send_chat=None, heartbeat=None, witnesses=reader)
         f.runtime = comp.runtime

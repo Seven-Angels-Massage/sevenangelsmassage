@@ -15,8 +15,8 @@ NOW=datetime(2026,12,3,tzinfo=timezone.utc)
 ENV={"APEX_A_BACKUP_MODE":"enabled","EXCLUSIVE_APEX_A_OWNER":"true","APEX_AAAA_DUAL_MODE":"enabled","EXCLUSIVE_APEX_AAAA_OWNER":"true"}
 OPEN=c.MaintenanceState("open")
 CLOSED=c.MaintenanceState("closed")
-def fixed(**kw):return {**{"id":"0"*32,"type":"A","name":c.DOMAIN,"content":NETLIFY_EXAMPLE,"proxied":False,"ttl":900},**kw}
-def extra(ip,**kw):return {**{"id":"1"*32,"type":"A","name":c.DOMAIN,"content":ip,"proxied":False,"ttl":900,"comment":a.COMMENT},**kw}
+def fixed(**kw):return {**{"id":"0"*32,"type":"A","name":c.DOMAIN,"content":NETLIFY_EXAMPLE,"proxied":False,"ttl":60},**kw}
+def extra(ip,**kw):return {**{"id":"1"*32,"type":"A","name":c.DOMAIN,"content":ip,"proxied":False,"ttl":60,"comment":a.COMMENT},**kw}
 def observed(state,now):return "sync",IPS,"DUAL_SYNC",4
 
 class Tests(unittest.TestCase):
@@ -32,8 +32,8 @@ class Tests(unittest.TestCase):
             self.assertFalse(d.apex_a_ready(rows))
     def test_cloudflare_batch_preserves_fixed(self):
         api=a.CloudflareA("fake",session=Mock())
-        initial=a.CFIPv4State((d.CFRecord("1"*32,OLD[0],900,False),), True, BASE)
-        after=a.CFIPv4State(tuple(d.CFRecord(str(i)*32,ip,900,False) for i,ip in enumerate(IPS,2)), True, BASE)
+        initial=a.CFIPv4State((d.CFRecord("1"*32,OLD[0],60,False),), True, BASE)
+        after=a.CFIPv4State(tuple(d.CFRecord(str(i)*32,ip,60,False) for i,ip in enumerate(IPS,2)), True, BASE)
         with patch.object(api,"snapshot",side_effect=[initial,after]),patch.object(api,"request") as req:
             self.assertTrue(api.replace(initial,IPS,guard=lambda:True))
         p=req.call_args.kwargs["payload"]
@@ -43,14 +43,14 @@ class Tests(unittest.TestCase):
         session = Mock()
         session.request.return_value = Mock(status_code=204)
         api = a.DeSECA("fake", session)
-        before = c.Snapshot(BASE, 900)
+        before = c.Snapshot(BASE, 60)
         for desired in (IPS, ()):
-            after = c.Snapshot(desired, 900) if desired else None
+            after = c.Snapshot(desired, 60) if desired else None
             with patch.object(api, "snapshot", side_effect=[before, after]):
                 self.assertTrue(api.replace(before, desired, lambda: True))
             item = {"subname": "", "type": "A", "records": list(desired)}
             if desired:
-                item["ttl"] = 900
+                item["ttl"] = 60
             self.assertEqual(session.request.call_args.kwargs["json"], [item])
         with self.assertRaises(c.ControllerError):
             api.request("PATCH", c.API_BULK, [{"subname": "www", "type": "A", "records": []}])
@@ -82,10 +82,10 @@ class Tests(unittest.TestCase):
     def run_case(self,state=None,reader=lambda:OPEN,observer=observed,baseline=BASE,managed=OLD,ds_addresses=BASE,
                  restore_ownership=None):
         cf,ds,inv=Mock(),Mock(),Mock();cf.replace.return_value=True;ds.replace.return_value=True
-        backups=tuple(d.CFRecord(str(i)*32,ip,900,False) for i,ip in enumerate(managed,2))
+        backups=tuple(d.CFRecord(str(i)*32,ip,60,False) for i,ip in enumerate(managed,2))
         current=a.CFIPv4State(backups, True, baseline)
         cf.apex_snapshot.return_value=cf.snapshot.return_value=current
-        ds.snapshot.return_value=c.Snapshot(ds_addresses, 900) if ds_addresses else None
+        ds.snapshot.return_value=c.Snapshot(ds_addresses, 60) if ds_addresses else None
         r,s=a.run(state or a.empty(),True,environ=ENV,reader=reader,cf_api=cf,ds_api=ds,invalidate=inv,observer=observer,now=NOW,
                   restore_ownership=restore_ownership)
         return r,s,cf,ds,inv
@@ -107,7 +107,7 @@ class Tests(unittest.TestCase):
 
     def test_stop_cloudflare_batch_uses_apex_only(self):
         api = a.CloudflareA("fake", session=Mock())
-        before = a.CFIPv4State((d.CFRecord("1" * 32, IPS[0], 900, False),), True, BASE)
+        before = a.CFIPv4State((d.CFRecord("1" * 32, IPS[0], 60, False),), True, BASE)
         after = a.CFIPv4State((), True, BASE)
         with patch.object(api, "apex_snapshot", side_effect=[before, after]), \
              patch.object(api, "snapshot", side_effect=AssertionError("STOP must not read the source")), \

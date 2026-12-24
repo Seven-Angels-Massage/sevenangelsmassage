@@ -446,7 +446,9 @@ def validate_publish(records: tuple[str, ...], networks: tuple) -> tuple[str, ..
 def target_ttl(minimum) -> int:
     if type(minimum) is not int or not 1 <= minimum <= 86400:
         raise ControllerError("Invalid or missing deSEC minimum_ttl")
-    return max(300, minimum)
+    if minimum > 60:
+        raise ControllerError("deSEC minimum exceeds the apex TTL of 60")
+    return 60
 
 
 def assert_patch_scope(payload):
@@ -576,6 +578,8 @@ def reconcile(api: DeSEC | None, initial: Snapshot | None, decision: Decision,
         raise ControllerError("Apply requires a configured deSEC client and validated TTL")
     # The API does not expose a documented compare-and-swap for RRsets. This
     # catches observed races, but exclusive ownership is still mandatory.
+    if records and (type(ttl) is not int or ttl != 60):
+        raise ControllerError("Apex publication requires TTL 60")
     current = api.snapshot()
     if current != initial:
         result["result"] = "held: RRset changed during sampling; another writer may be active"

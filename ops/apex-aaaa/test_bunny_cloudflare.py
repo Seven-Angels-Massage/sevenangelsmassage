@@ -15,7 +15,7 @@ OTHER = "75.2.60.5"
 
 def row(address, rrtype, identifier, comment):
     return {"name": DOMAIN, "type": rrtype, "content": address, "id": identifier * 32,
-            "ttl": 900, "proxied": False, "comment": comment}
+            "ttl": 60, "proxied": False, "comment": comment}
 
 
 class BunnyCloudflareTests(unittest.TestCase):

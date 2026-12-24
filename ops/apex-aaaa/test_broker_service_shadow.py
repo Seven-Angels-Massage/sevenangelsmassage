@@ -176,7 +176,7 @@ class IntegratedService(TestCase):
         return assemble(actor=actor,rpc=rpc or self.rpc,providers=self.sink.readers,
             read_states=self.states,read_controls=self.sink.controls,probes=self.probes,
             controlled_discover=lambda n,c:self.probes.run("cf-start",{},control=c),
-            managed_history=lambda _:(),source_ready=lambda:True,minimum_ttl=lambda:900,
+            managed_history=lambda _:(),source_ready=lambda:True,minimum_ttl=lambda:60,
             verify_bunny_mirror=lambda *a,**kw:True,now=lambda:self.fixed_now,start_token="synthetic",
             send_chat=lambda msg:self.sent.append(msg) is None,
             heartbeat=lambda:self.beats.append("beat") is None)
@@ -194,7 +194,7 @@ class IntegratedService(TestCase):
                 for k,v in self.sink.controls().items()}
     def make_planner(self,durable,*,replay=False):
         return ManagedPlanner(providers=self.sink.readers,read_states=self.states,load_checkpoints=lambda:None,
-          source_ready=lambda:True,minimum_ttl=lambda:900,verify_bunny_mirror=lambda *a,**kw:True,
+          source_ready=lambda:True,minimum_ttl=lambda:60,verify_bunny_mirror=lambda *a,**kw:True,
           now=lambda:self.fixed_now,durable=durable,start_token="synthetic",probes=self.replay_probes if replay else self.probes)
     def independent_plan(self,control):
         # Separate actual planner reconstruction; reads same trusted synthetic

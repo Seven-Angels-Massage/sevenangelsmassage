@@ -36,7 +36,7 @@ class PlannerTests(TestCase):
         self.read_pair = Mock(wraps=self.fixture.provider.bulk.snapshot_pair)
         self.fixture.provider.bulk.snapshot_pair = self.read_pair
         self.planner = ManagedPlanner(providers=self.fixture.provider,read_states=lambda:deepcopy(self.test.states),
-            load_checkpoints=lambda:deepcopy(self.saved),source_ready=lambda:True,minimum_ttl=lambda:900,
+            load_checkpoints=lambda:deepcopy(self.saved),source_ready=lambda:True,minimum_ttl=lambda:60,
             verify_bunny_mirror=self.mirror,now=lambda:datetime(2026,12,13,1,tzinfo=timezone.utc),
             a_observer=lambda *_:("sync",self.desired["A"],"DUAL_SYNC",1))
 

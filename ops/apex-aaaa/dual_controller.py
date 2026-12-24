@@ -29,7 +29,7 @@ import reconcile_state as memory
 from candidate_https import https_ok
 import ipv6_witness
 
-TTL = 900
+TTL = 60
 # Run 47932522886 verified these four ordinary apex records at deSEC before
 # Bunny rotated them out. Recover this specific lost checkpoint during rollout.
 RETIRED_BUNNY_AAAA_RECOVERY = frozenset({

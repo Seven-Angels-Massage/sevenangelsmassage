@@ -24,7 +24,7 @@ class Emergency(unittest.TestCase):
         self.inv = {'4': {'A': ['104.21.65.87'], 'AAAA': ['2606:4700:3034::6815:4157']},
                     '25': {'A': ['84.17.46.51'], 'AAAA': ['2400:52e0:1a00::1307:1']},
                     '32': {'A': ['216.24.57.1'], 'AAAA': ['2604:2dc0:100:307b::1']}}
-        self.pair = {k: dict(ttl=900, touched='v1', records=[row[k][0] for row in self.inv.values()])
+        self.pair = {k: dict(ttl=60, touched='v1', records=[row[k][0] for row in self.inv.values()])
                      for k in e.KINDS}
         self.pair['A']['records'] += [*e.PROTECTED_ADDRESSES, '1.1.1.1']
         self.vector = {k: dict(mode='STOP', revision='1') for k in e.GROUPS}
@@ -45,6 +45,10 @@ class Emergency(unittest.TestCase):
         for item in payload:
             self.assertEqual(item['subname'], '')
             self.assertIn(item['type'], e.KINDS)
+            if item['records']:
+                self.assertEqual(item['ttl'], 60)
+            else:
+                self.assertNotIn('ttl', item)
             self.pair[item['type']] = (dict(ttl=item['ttl'], touched='v2', records=item['records'])
                                       if item['records'] else None)
         return True
@@ -148,13 +152,21 @@ class Emergency(unittest.TestCase):
             e.execute(*self.request(), **dict(self.options,send=lambda *args:True))
         self.assertIsNone(self.db.execute('SELECT result FROM decisions').fetchone()[0])
 
+    def test_stale_ttl_holds_before_emergency_dispatch(self):
+        for kind in e.KINDS:
+            before = deepcopy(self.pair)
+            before[kind]["ttl"] = 900
+            with self.assertRaises(e.Held):
+                e.snapshot(before)
+        self.assertFalse(self.calls)
+
     def test_all_720_switch_orders(self):
         for order in itertools.permutations(itertools.product(e.GROUPS,('START','STOP'))):
             pair = deepcopy(self.pair)
             for group, mode in order:
                 target=e.plan(pair,self.inv,group,mode)
                 for k in e.KINDS:
-                    pair[k]=dict(ttl=900,touched='trial',records=target[k]) if target[k] else None
+                    pair[k]=dict(ttl=60,touched='trial',records=target[k]) if target[k] else None
                 self.assertTrue({*e.PROTECTED_ADDRESSES,'1.1.1.1'} <= set(target['A']))
                 for k in e.KINDS:
                     self.assertEqual(self.inv[group][k][0] in target[k],mode=='START')

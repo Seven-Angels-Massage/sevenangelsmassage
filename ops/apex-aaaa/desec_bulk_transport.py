@@ -67,7 +67,7 @@ class BulkTransport:
                 or not isinstance(records,list) or set(item) != ({'subname','type','records','ttl'} if records else {'subname','type','records'})):
                 raise AtomicUpdateError('Bulk scope rejected')
             seen.add(kind)
-            if records and item['ttl'] != 900:
+            if records and item['ttl'] != 60:
                 raise AtomicUpdateError('Unexpected TTL')
             try:
                 parsed = [ip_address(v) for v in records if isinstance(v,str)]
@@ -77,6 +77,27 @@ class BulkTransport:
                 raise AtomicUpdateError('Malformed address')
             if kind=='A' and not PROTECTED_ADDRESSES.issubset(records):
                 raise AtomicUpdateError('Protected address missing')
+        return self._send(payload)
+
+    def reconcile_ttl(self, observed):
+        """Existing apex RRsets only. Never send a value, create or withdrawal."""
+        if (set(observed) != {"A", "AAAA"} or
+                any(not x or not x.records or x.ttl not in (900, 60) for x in observed.values())
+                or not PROTECTED_ADDRESSES.issubset(observed["A"].records)):
+            raise AtomicUpdateError("Missing apex TTL source")
+        if self.snapshot_pair() != observed:
+            raise AtomicUpdateError("Apex changed before TTL update")
+        payload = [dict(subname="", type=k, ttl=60) for k in ("A", "AAAA")
+                   if observed[k].ttl != 60]
+        if payload:
+            self._send(payload)
+        after = self.snapshot_pair()
+        if any(not after[k] or after[k].records != observed[k].records or
+               after[k].ttl != 60 for k in observed):
+            raise BulkAPIError("Apex TTL readback unconfirmed", True)
+
+    def _send(self, payload):
+        method, url = "PATCH", BULK_URL
         from apex_priority import guard_mutation
         guard_mutation()
         try:

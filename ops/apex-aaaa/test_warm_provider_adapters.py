@@ -108,7 +108,7 @@ class Wire:
     def ds_request(self, method, url, **kw):
         if method == "GET":
             return response(200, [{"domain":dns.DOMAIN,"subname":"","type":k,
-                                   "ttl":900,"touched":BASE,"records":v}
+                                   "ttl":60,"touched":BASE,"records":v}
                                   for k,v in self.ds.items() if v])
         self.calls.append("desec")
         if self.barrier: self.barrier.wait(5)

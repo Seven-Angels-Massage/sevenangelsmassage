@@ -49,7 +49,7 @@ def saved_queue(count=1):
         "domain": n.DOMAIN, "rrtype": "AAAA", "subname": "", "mode": "apply",
         "decision": {"action": "sync", "records": ["2606:4700:3034::6815:4157"]},
         "maintenance": {"state": "open"}, "api_verified": True,
-        "changed": False, "target_ttl": 900, "duration_ms": 125,
+        "changed": False, "target_ttl": 60, "duration_ms": 125,
         "result": "already matches",
     }
     state = n.classify(result, "success")

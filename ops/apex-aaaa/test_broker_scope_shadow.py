@@ -8,7 +8,7 @@ import ordinary_apex as ordinary
 from warm_provider_adapters import digest
 
 def record(ip, kind="A", **kw):
-    return {"name":"sevenangelsmassage.com", "type":kind, "content":ip, "ttl":900,
+    return {"name":"sevenangelsmassage.com", "type":kind, "content":ip, "ttl":60,
             "proxied":False, **kw}
 
 NET=record(ordinary.NETLIFY_ADDRESS)
@@ -23,7 +23,7 @@ def cf_source():
     return digest(ordinary.inventory_rows(live()))
 
 def pair():
-    return {"A":{"ttl":900,"records":[ordinary.NETLIFY_ADDRESS,"8.8.8.8",SECOND["content"]]},"AAAA":None}
+    return {"A":{"ttl":60,"records":[ordinary.NETLIFY_ADDRESS,"8.8.8.8",SECOND["content"]]},"AAAA":None}
 
 class Scope(unittest.TestCase):
     def test_cloudflare_fixed_batch_and_fresh_id(self):
@@ -52,17 +52,17 @@ class Scope(unittest.TestCase):
         self.assertIsNone(broker.cloudflare(live(),t,digest(t),source=cf_source()))
         with self.assertRaises(Exception): broker.cloudflare(live(),target(),"0"*64,source=cf_source())
     def test_desec_fixed_pair_and_empty_aaaa(self):
-        b=pair();b["AAAA"]={"ttl":900,"records":["2606:4700::1111"]}
+        b=pair();b["AAAA"]={"ttl":60,"records":["2606:4700::1111"]}
         t=pair()
         self.assertEqual(broker.desec(b,t,digest(t),initial=b),("PATCH",broker.BULK_URL,
                          [{"subname":"","type":"AAAA","records":[]}]))
         self.assertIsNone(broker.desec(t,t,digest(t),initial=t))
     def test_desec_rejects_wrong_family_scope_ttl_missing_protection_and_digest(self):
-        for mutation in (lambda t:t.update(TXT={"ttl":900,"records":["test"]}),
+        for mutation in (lambda t:t.update(TXT={"ttl":60,"records":["test"]}),
                          lambda t:t["A"].update(records=["8.8.8.8"]),
-                         lambda t:t["A"].update(ttl=60),
+                         lambda t:t["A"].update(ttl=900),
                          lambda t:t["A"].update(subname="www"),
-                         lambda t:t.update(AAAA={"ttl":900,"records":["8.8.8.8"]})):
+                         lambda t:t.update(AAAA={"ttl":60,"records":["8.8.8.8"]})):
             t=pair();mutation(t)
             with self.assertRaises(Exception): broker.desec(pair(),t,digest(t),initial=pair())
         with self.assertRaises(Exception): broker.desec(pair(),pair(),"0"*64,initial=pair())
@@ -83,7 +83,7 @@ class Scope(unittest.TestCase):
 
     def test_stale_desec_and_recovery_preconditions(self):
         b,t=pair(),pair()
-        b["AAAA"]={"ttl":900,"records":["2606:4700::1111"]}
+        b["AAAA"]={"ttl":60,"records":["2606:4700::1111"]}
         with self.assertRaises(Exception):
             broker.desec(b,t,digest(t),initial=t)
         old,new=ordinary_state.initial([OLD]),ordinary_state.initial([NEW])

@@ -13,7 +13,7 @@ class Observer(TestCase):
             if url==dns.API_DOMAIN:
                 return response(200,dict(name=dns.DOMAIN,published=BASE,touched=BASE))
             k="A" if url==DeSECA.rrset_url else "AAAA"
-            return response(200,dict(subname="",type=k,ttl=900,touched=BASE,records=wire.ds[k]))
+            return response(200,dict(subname="",type=k,ttl=60,touched=BASE,records=wire.ds[k]))
         session=Mock(request=Mock(side_effect=get))
         self.assertTrue(verify(dict(CLOUDFLARE_APEX_OBSERVER_TOKEN='cf',DESEC_APEX_OBSERVER_TOKEN='ds'),session).startswith('PASS'))
         self.assertEqual(session.request.call_count,4)

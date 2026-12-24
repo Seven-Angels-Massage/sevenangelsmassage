@@ -2,6 +2,8 @@
 
 > [SAM Apex Control Map v1.0 RC2](RC2-WITNESSES.md) governs new development. Only the active controller starts checks. The VM backs up native IPv4 and supplies primary IPv6. Private Cloud Run checks IPv6 in parallel. All six manual switches send one Cloudflare batch and one deSEC bulk change concurrently. During ordinary normal sync, Cloudflare feeds storage and deSEC in parallel. Earlier ordering, witness and bypass descriptions below are historical. Release remains on hold.
 
+> As of 24 December 2026 the target for #4, #25 and #32 is 60 seconds on both providers, including retained DNS-only apex rows. Proxied records stay on Auto. See [RC2 DNS TTL](RC2-WITNESSES.md#dns-ttl).
+
 ## Cloudflare discovery in draft PR #45
 
 Both managed families query `cloudflare.sevenangelsmassage.com` at Hazel and Nick.
@@ -21,7 +23,7 @@ Python reconciles the complete deSEC apex A and AAAA sets from Cloudflare ordina
 
 | Record group | Cloudflare apex record comments | Control |
 | --- | --- | --- |
-| Ordinary A and AAAA | Blank or custom, outside the reserved comments below | Edit the Cloudflare apex rows directly. Use DNS-only and TTL 900. |
+| Ordinary A and AAAA | Blank or custom, outside the reserved comments below | Edit the Cloudflare apex rows directly. Use DNS-only and TTL 60. |
 | Cloudflare-managed A and AAAA | `SAM managed apex IPv4 backup` and `SAM managed apex IPv6 backup` | [Issue #4](https://github.com/Seven-Angels-Massage/sevenangelsmassage/issues/4) |
 | Bunny-managed A and AAAA | `IPv4 apex redirect via Bunny` and `IPv6 apex redirect via Bunny` | [Issue #25](https://github.com/Seven-Angels-Massage/sevenangelsmassage/issues/25) |
 
@@ -30,9 +32,9 @@ See [IPv4 reconciliation](IPV4-BACKUP.md) and the [dual-provider IPv6 runbook](D
 ## Bunny managed apex A and AAAA
 
 1. Open or reopen [Issue #25](https://github.com/Seven-Angels-Massage/sevenangelsmassage/issues/25) to request START. Python queries Bunny's authorities for `sam-apex-redirect.b-cdn.net` from Manila in parallel. START requires at least two usable authoritative replies per family. If the answers do not share an exact address, START selects one address only after endpoints from two distinct authorities pass fresh pinned HTTPS checks. A missing family or a contradictory empty authoritative reply holds the request. Before publication, candidates must pass TLS and the apex HTTPS 301 redirect to `www.sevenangelsmassage.com` with HSTS. The periodic watcher still requires four matching observations five seconds apart for source changes.
-2. Python publishes new Bunny addresses in Cloudflare with the reserved comments, DNS-only and TTL 900. The apex controllers reconcile the full record sets to deSEC. For a replacement, old addresses stay published until both Cloudflare and both deSEC authoritative nameservers serve the full set with both old and new addresses.
+2. Python publishes new Bunny addresses in Cloudflare with the reserved comments, DNS-only and TTL 60. The apex controllers reconcile the full record sets to deSEC. For a replacement, old addresses stay published until both Cloudflare and both deSEC authoritative nameservers serve the full set with both old and new addresses.
 3. Close Issue #25 to request STOP. The Bunny job removes only rows bearing the Bunny comments and pauses Bunny source discovery. The same issue-triggered run carries the change to deSEC through the existing apex controllers, then verifies signed publication. If maintenance also requires withdrawing the Cloudflare backups, use Issue #4 separately.
-4. In [GitHub Actions](https://github.com/Seven-Angels-Massage/sevenangelsmassage/actions/workflows/apex-aaaa.yml), check **Apply apex switch and verify both APIs** for an issue event or **Reconcile Bunny on the external scheduler tick** for a scheduled run. The scheduled step can report a failure while the overall workflow still succeeds. Query A and AAAA on Hazel, Nick, `ns1.desec.io`, and `ns2.desec.org` to verify publication. Allow the prior 900-second TTL for cached answers where applicable.
+4. In [GitHub Actions](https://github.com/Seven-Angels-Massage/sevenangelsmassage/actions/workflows/apex-aaaa.yml), check **Apply apex switch and verify both APIs** for an issue event or **Reconcile Bunny on the external scheduler tick** for a scheduled run. The scheduled step can report a failure while the overall workflow still succeeds. Query A and AAAA on Hazel, Nick, `ns1.desec.io`, and `ns2.desec.org` to verify publication. Allow the prior cache lifetime for cached answers where applicable.
 5. Python stores the confirmed source, published inventory, last reported publication and pending alerts in `bunny-apex-watch-state-v1`. Verified additions and removals are sent to Google Chat after authoritative publication checks. The Worker's ordinary A and AAAA notification checkpoints use version 2 and exclude both managed groups.
 
 
@@ -149,7 +151,7 @@ On an ambiguous explicit switch API response, make at most three readback attemp
 
 For the bulk credential review, use authorized admin-side GET records for the exact token ID and its RRset policies. Validate a redacted JSON envelope with `expected_id`, `metadata`, and `policies` via `python ops/apex-aaaa/bulk_scope_audit.py` on stdin. The checker requires disabled management, domain creation, domain deletion and automatic policy permissions, plus one default denial and distinct exact apex A and AAAA grants. Separately confirm the reported token ID belongs to the saved write credential. This offline check does not authenticate to deSEC or prove a live bulk write succeeded.
 
-Issue #32 reads the current ordinary inventory whenever STOP runs. Future DNS-only IPv4 and IPv6 additions with TTL 900 are included automatically. If an ordinary address is added while STOP is active, the next scheduled run adds it to the encrypted recovery artifact before withdrawing it. The artifact is retained for 90 days and uses the existing Cloudflare apex API token for encryption. Complete or manually recover an active STOP before rotating that token or deleting its recovery artifact. If an address was reassigned to a different group during maintenance, inspect the ownership conflict before restoring it.
+Issue #32 reads the current ordinary inventory whenever STOP runs. Future DNS-only IPv4 and IPv6 additions with TTL 60 are included automatically. If an ordinary address is added while STOP is active, the next scheduled run adds it to the encrypted recovery artifact before withdrawing it. The artifact is retained for 90 days and uses the existing Cloudflare apex API token for encryption. Complete or manually recover an active STOP before rotating that token or deleting its recovery artifact. If an address was reassigned to a different group during maintenance, inspect the ownership conflict before restoring it.
 
 Use all applicable STOP controls for a Netlify-only window. Switch `www` to Netlify separately, verify the signed A and AAAA answers on all four authoritative nameservers, and wait for the previous TTL to expire. Renew the certificate in Netlify and verify HTTPS on both hostnames. Restore the prior `www` route and reopen just the issues that were open before maintenance. Cloudflare-managed START checks the dedicated discovery record independently of the current `www` route.
 
@@ -383,10 +385,9 @@ the exact apex AAAA change, and verifies the API's resulting record state.
 API verification is not a claim that every authoritative node or resolver has
 already received the change.
 
-The TTL is chosen using deSEC's domain minimum; Cloudflare's observed positive
-TTL cannot override deSEC's minimum. A 900-second minimum means a previously
-cached AAAA can remain usable for roughly 15 minutes after withdrawal, even if
-the GitHub job succeeds immediately. Negative caching can also delay restored
+Apex DNS-only A and AAAA use 60 seconds at Cloudflare and deSEC.
+A deSEC minimum above 60 blocks publication. A prior positive answer can
+remain cached for its original TTL. Negative caching can also delay restored
 IPv6 answers.
 
 ## Google Chat notifications on status changes
@@ -431,7 +432,7 @@ Verification: deSEC API confirmed
 IPv6 records: 2
 2606:4700:3034::6815:4157
 2606:4700:3035::ac43:bdb3
-TTL: 900 seconds
+TTL: 60 seconds
 Run: https://github.com/Seven-Angels-Massage/sevenangelsmassage/actions/runs/...
 ```
 

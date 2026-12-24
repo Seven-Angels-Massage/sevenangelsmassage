@@ -500,6 +500,61 @@ def durable_prerequisites(bulk_token):
         raise dns.ControllerError("Durable ordinary switching requires distributed priority and atomic mode")
 
 
+def normalize_apex_ttl(cf, rows, store, saved, state, read_control, token):
+    """Within the routine writer lock, migrate live addresses without resubmitting them."""
+    payload, revision = saved
+    legacy = revision == "77d4dc80e6a329c554249e1855e3530ba6fcd7bc"
+    def inspect(raw):
+        selected = [r for r in raw if r.get("type") in VALIDATE]
+        if any(type(r.get("ttl")) is not int or r["ttl"] not in (900, TTL)
+               or r.get("proxied") is not False for r in selected):
+            raise dns.ControllerError("Unsupported apex TTL source")
+        inventory = ordinary.inventory_rows([dict(r, ttl=TTL) for r in selected])
+        return inventory, {r["id"]:r["ttl"] for r in selected}
+    if not legacy and not any(r.get("type") in VALIDATE and r.get("ttl") == 900 for r in rows):
+        return rows, saved
+    inventory, ttls = inspect(rows)
+    if (state.state != "open" or payload["phase"] != "active" or payload["retired"]
+            or ordinary_state.learn([], inventory, exact=True) != payload["records"]):
+        raise dns.ControllerError("Apex TTL change requires verified active inventory")
+    def guard():
+        guard_mutation()
+        ordinary_state.check_control(state, read_control)
+        if store.read() != saved:
+            raise dns.ControllerError("Inventory revision changed")
+    with requests.Session() as dedicated:
+        ds = BulkTransport(token, dedicated, requests.RequestException)
+        pair = ds.snapshot_pair()
+        for k in VALIDATE:
+            live = {ip for ip, (_, r) in inventory.items() if r["type"] == k}
+            if not live or not pair[k] or set(pair[k].records) != live or pair[k].ttl not in (900, TTL):
+                raise dns.ControllerError("Apex TTL provider inventories differ")
+        guard()
+        if inspect(cf.list_name(dns.DOMAIN)) != (inventory, ttls):
+            raise dns.ControllerError("Cloudflare changed before TTL migration")
+        patches = [{"id":id_, "ttl":TTL} for id_, value in ttls.items() if value != TTL]
+        if patches:
+            cf.request("POST", payload={"patches":patches})
+        def verified_rows():
+            latest = cf.list_name(dns.DOMAIN)
+            if inspect(latest) != (inventory, dict.fromkeys(ttls, TTL)):
+                raise dns.ControllerError("Cloudflare TTL readback unconfirmed")
+            return latest
+        guard()
+        verified_rows()
+        try:
+            ds.reconcile_ttl(pair)
+        except AtomicUpdateError as exc:
+            raise dns.ControllerError("deSEC apex TTL migration unconfirmed") from exc
+        guard()
+        rows = verified_rows()
+        if legacy:
+            # CAS only in the existing active state branch. No recovery repository access.
+            revision = store.save(payload, revision)
+        print("Verified DNS-only apex TTL at both providers:", TTL, "addresses:", len(ttls))
+        return rows, (payload, revision)
+
+
 def ordinary_tick(*, emit_output=True):
     """Learn manual values and return the initial rows only if CF was not mutated."""
     guard_workflow()
@@ -517,8 +572,8 @@ def ordinary_tick(*, emit_output=True):
         store = ordinary_state.store(session)
         reading = pool.submit(store.read)
         rows = cf.list_name(dns.DOMAIN)
+        rows, saved = normalize_apex_ttl(cf, rows, store, reading.result(), state, read_control, bulk_token)
         before = ordinary.inventory_rows(rows)
-        saved = reading.result()
         prepared = ordinary_state.prepare(store, saved, before, state, read_control)
         withdraw = state.state == "closed" and bool(ordinary.ordinary(before))
         if withdraw or prepared.retired:

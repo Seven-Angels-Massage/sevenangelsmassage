@@ -12,7 +12,7 @@ import re
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 from desec_atomic import BULK_URL, PROTECTED_A, PROTECTED_ADDRESSES, KINDS
 from controller import DOMAIN, ipv6_records
-from dual_controller import apex_ipv4_records
+from dual_controller import TTL, apex_ipv4_records
 
 PROFILE = 'sam-apex-northflank-manual-rc2'
 SCOPE = ((DOMAIN, '', 'A'), (DOMAIN, '', 'AAAA'))
@@ -44,7 +44,7 @@ def snapshot(pair):
         if item is None:
             result[kind] = []
             continue
-        require(set(item) == {'ttl', 'records', 'touched'} and item['ttl'] == 900
+        require(set(item) == {'ttl', 'records', 'touched'} and type(item['ttl']) is int and item['ttl'] == TTL
                 and isinstance(item['touched'], str) and item['touched'])
         records = validate(item['records'])
         require(records and len(records) == len(item['records']))
@@ -156,7 +156,7 @@ def execute(ticket, signatures, *, trusted_keys, revision, identity, audit,
     require(digest(read()) == t['baseline'])
     guard()
     payload = [{'subname': '', 'type': k, 'records': target[k].copy(),
-                **({'ttl': 900} if target[k] else {})} for k in KINDS if target[k] != initial[k]]
+                **({'ttl': TTL} if target[k] else {})} for k in KINDS if target[k] != initial[k]]
     if grant is not None:
         witnesses.check(grant)
         require(0 <= witnesses.clock() - started < witnesses.timeout)

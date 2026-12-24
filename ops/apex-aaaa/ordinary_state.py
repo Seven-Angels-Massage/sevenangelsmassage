@@ -76,6 +76,14 @@ def decode(data):
             payload["records"].remove({"name": "sevenangelsmassage.com", "type": "A",
                 "content": "99.83.231.61", "ttl": 900, "proxied": False,
                 "comment": "IPv4 apex redirect via Netlify"})
+        # Only the exact enrolled inventory from before the TTL migration
+        # is eligible for conversion. No STOP, retired or modified snapshot.
+        if blob_sha(data) == "77d4dc80e6a329c554249e1855e3530ba6fcd7bc":
+            rows = payload["records"]
+            if (payload["phase"] != "active" or payload["retired"] or len(rows) != 11
+                    or any(row.get("ttl") != 900 for row in rows)):
+                raise ControllerError("Invalid legacy TTL inventory")
+            payload["records"] = [dict(row, ttl=ordinary.TTL) for row in rows]
         return validate_state(payload)
     except (ValueError, TypeError, KeyError, UnicodeError):
         raise ControllerError("Invalid durable ordinary inventory JSON") from None
