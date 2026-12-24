@@ -183,7 +183,7 @@ class ParallelWitness:
                 type(grant.emergency) is bool and (not grant.emergency or self.actor == "northflank")
                 and self.current(grant.issue) == grant)
 
-    def qualify(self, grant, *, expected=None, retained=()):
+    def qualify(self, grant, *, expected=None, retained=(), followup=None):
         require(self.lock.acquire(blocking=False))
         try:
             self.check(grant)
@@ -195,6 +195,8 @@ class ParallelWitness:
                 self.check(grant)
                 require(not cancelled.is_set() and started <= self.clock() < deadline)
 
+            if followup is not None:
+                require(grant.issue==25 and not grant.emergency and expected is not None)
             if grant.issue == 4:
                 require(self.source_ready() is True)
                 guard()
@@ -202,6 +204,13 @@ class ParallelWitness:
             else:
                 pair = normalize(bunny_pair())
                 guard()
+                if followup is not None:
+                    combined=normalize(followup)
+                    # The original ECS set must already be live, and must
+                    # still match. A new ECS result supersedes background work.
+                    for k,ips in pair.items():
+                        require(set(ips)==set(combined[k]).intersection(retained))
+                    pair=combined
                 edge.require_membership(pair)
             if expected is not None:
                 final = normalize(expected)

@@ -172,18 +172,26 @@ class Runtime:
                             for n in set(self.automatic.progress) - {g.issue for g, _ in work}:
                                 del self.automatic.progress[n]
                             ready = [self.automatic.ready(g.issue, (g, control, pair, proposal.before,
-                                      proposal.initial, proposal.plan, proposal.direct_sources)) for g, pair in work]
+                                      proposal.initial, proposal.plan, proposal.direct_sources, proposal.followup)) for g, pair in work]
                             if not all(ready):
                                 return result("held-stability")
                             self.automatic.reset()
                             started = self.witnesses.clock()
                             for grant, pair in work:
-                                observed = self.witnesses.qualify(grant, expected=pair, retained=proposal.before)
+                                supplement = {}
+                                if proposal.followup:
+                                    rc2.require(grant.issue==25 and not grant.emergency)
+                                    supplement["followup"]=proposal.direct_sources[25]
+                                observed = self.witnesses.qualify(grant, expected=pair, retained=proposal.before,
+                                                                  **supplement)
                                 if proposal.direct_sources is not None:
                                     rc2.require(observed == proposal.direct_sources[grant.issue])
                             self._recheck([g for g, _ in work], control, proposal.epoch)
-                            opts["check_grant"] = lambda: self._fresh(
-                                [g for g, _ in work], control, proposal.epoch, started)
+                            def latest_grant():
+                                self._fresh([g for g, _ in work], control, proposal.epoch, started)
+                                if proposal.valid_until is not None:
+                                    rc2.require(self.witnesses.clock() < proposal.valid_until)
+                            opts["check_grant"] = latest_grant
                     if proposal is not None:
                         before, initial, plan = proposal
                         if isinstance(proposal,warm_routine.Prepared) and proposal.durable is not None:

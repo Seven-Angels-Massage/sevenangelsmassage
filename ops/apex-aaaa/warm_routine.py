@@ -117,6 +117,8 @@ class Prepared:
     control: dict | None = None
     held_families: tuple[str, ...] = ()
     direct_sources: dict | None = None
+    followup: bool = False
+    valid_until: float | None = None
 
     def __iter__(self):
         yield self.before

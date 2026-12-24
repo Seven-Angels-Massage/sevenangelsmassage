@@ -1,11 +1,12 @@
-"""Read-only direct-source additions for the isolated RC2 runtime.
+"""Read-only RC2 proposals for the isolated runtime.
 
-This planner cannot publish or retire a row. A previously published address
-stays in overlap. Retirement requires a separate, verified retirement proof.
-The runtime owns the stability window and repeats discovery and eligibility
-before handing an exact proposal to the independently validating broker.
+Install independent trusted readers on the controller and on the broker.
+Direct discovery never calls Globalping. Optional retirement requires verified
+publication of the complete prior inventory and positive origin history.
+A separate follow-up planner consumes already recorded measurements only.
 """
 from copy import deepcopy
+from dataclasses import dataclass
 import apex_switch
 import controller as dns
 import ordinary_apex as ordinary
@@ -14,8 +15,60 @@ from warm_provider_adapters import live_view
 from warm_routine import Prepared
 
 
+@dataclass(frozen=True)
+class Overlap:
+    """Output of a private verifier. Never accept from a command or dashboard.
+
+    The verifier authenticates both provider readbacks and matching signed
+    publication (including original TTL) against the supplied full inventory.
+    It derives direct ownership from durable history, excluding supplements.
+    """
+    grant: rc2.Grant
+    inventory: dict
+    desired: dict
+    direct_ids: frozenset
+    ttl: int
+    expires: float
+
+
 class DirectPlanner:
-    def __init__(self, *, providers, durable, witnesses):
+    followup = False
+
+    def candidates(self, grant, direct, live, deadlines):
+        return direct
+
+    def retirements(self, grants, sources, live, before, deadlines):
+        if self.overlap is None:
+            return set()
+        retired=set()
+        full={k:tuple(sorted(ip for ip,row in live.items() if row["type"]==k))
+              for k in apex_switch.VALIDATE}
+        for g in grants:
+            pair=sources[g.issue]
+            labels=apex_switch.MANAGED[g.issue]
+            held={ip for ip,row in live.items() if row.get("comment")==labels[row["type"]]}
+            wanted={ip for family in pair.values() for ip in family}
+            stale=held-wanted
+            if not stale:
+                continue
+            rc2.require(wanted and wanted <= held)
+            # Cached evidence only. Never issue idle deSEC or Globalping polls.
+            proof=self.overlap(g,deepcopy(full),deepcopy(pair))
+            if proof is None:
+                continue
+            rc2.require(type(proof) is Overlap and proof.grant==g and
+                        proof.inventory==full and proof.desired==pair and
+                        type(proof.ttl) is int and proof.ttl==apex_switch.TTL and
+                        type(proof.expires) in (int,float) and
+                        0 < proof.expires-self.witnesses.clock() <= 60 and
+                        type(proof.direct_ids) is frozenset)
+            deadlines.append(proof.expires)
+            # Unknown provenance or a supplementary IP is never pruned by ECS.
+            retired.update(ip for ip in stale if before[ip][0] in proof.direct_ids)
+        return retired
+
+    def __init__(self, *, providers, durable, witnesses, overlap=None):
+        self.overlap = overlap
         self.providers, self.durable, self.witnesses = providers, durable, witnesses
 
     def __call__(self, control, *, inventory_sample=None):
@@ -31,7 +84,7 @@ class DirectPlanner:
         checkpoints = {k:deepcopy(payload[k]) for k in ("A","AAAA","bunny")}
         grants = []
         sources = {}
-        for number in (4,25):
+        for number in ((25,) if self.followup else (4,25)):
             if control[str(number)]["mode"] != "START":
                 continue
             g = self.witnesses.current(number)
@@ -50,6 +103,9 @@ class DirectPlanner:
         before = self.providers.source() if inventory_sample is None else inventory_sample
         live = live_view(before)
         target = dict(live)
+        deadlines=[]
+        for g in grants:
+            sources[g.issue]=self.candidates(g,sources[g.issue],live,deadlines)
         for number, pair in sources.items():
             for ip,row in apex_switch.managed_rows(number,pair).items():
                 rc2.require(ip not in ordinary.PROTECTED_ADDRESSES)
@@ -63,7 +119,13 @@ class DirectPlanner:
                     target[ip]=row
         additions = sorted(target.keys()-live.keys())
         initial = plan = None
-        if additions:
+        retired = set() if additions else self.retirements(grants,sources,live,before,deadlines)
+        for ip in retired:
+            rc2.require(ip not in ordinary.PROTECTED_ADDRESSES)
+            row=target.pop(ip)
+            if row["comment"]==apex_switch.MANAGED[25][row["type"]]:
+                checkpoints["bunny"]["published"].pop(ip,None)
+        if additions or retired:
             initial = self.providers.bulk.snapshot_pair()
             pairs = {}
             for k,validate in apex_switch.VALIDATE.items():
@@ -71,13 +133,16 @@ class DirectPlanner:
                 # Refuse ownership collisions or a partially settled baseline.
                 rc2.require(not saved.intersection(additions) and
                     {ip for ip,row in live.items() if row["type"]==k} <= saved)
+                rc2.require(initial[k] is None or initial[k].ttl==apex_switch.TTL)
+                if retired or self.followup:
+                    rc2.require(saved=={ip for ip,row in live.items() if row["type"]==k})
                 incoming={ip for ip in additions if target[ip]["type"]==k}
-                pairs[k]=validate(sorted(saved|incoming))
+                pairs[k]=validate(sorted((saved-retired)|incoming))
                 state=checkpoints[k]
-                if 4 in sources:
+                if 4 in sources or (self.followup and control["4"]["mode"]=="START"):
                     cf=sorted(ip for ip,row in target.items() if row["type"]==k and
                               row.get("comment")==apex_switch.MANAGED[4][k])
-                    state.update(source=list(sources[4][k]),control="open",desec_managed=cf,
+                    state.update(source=list(sources[4][k]) if 4 in sources else state["source"],control="open",desec_managed=cf,
                                  providers={"cloudflare":cf,"desec":list(pairs[k])},
                                  baseline=sorted(set(pairs[k])-set(cf)),
                                  known_desec=sorted(set(state["known_desec"])|set(pairs[k])))
@@ -87,9 +152,61 @@ class DirectPlanner:
                 row=target[ip]
                 if row["comment"]==apex_switch.MANAGED[25][row["type"]]:
                     checkpoints["bunny"]["published"][ip]={"failures":0,"incident":False}
-            plan=apex_switch.Plan({"posts":[target[ip] for ip in additions]},target,pairs)
+            batch=({"posts":[target[ip] for ip in additions]} if additions else
+                   {"deletes":[{"id":before[ip][0]} for ip in sorted(retired)]})
+            plan=apex_switch.Plan(batch,target,pairs)
         for g in grants:
             self.witnesses.check(g)
         rc2.require(self.durable.read_controls()==control)
         proof=self.durable.prepared(loaded,checkpoints,[])
-        return Prepared(before,initial,plan,checkpoints,proof,epoch,deepcopy(control),direct_sources=deepcopy(sources))
+        if deadlines:
+            rc2.require(self.witnesses.clock()<min(deadlines))
+        return Prepared(before,initial,plan,checkpoints,proof,epoch,deepcopy(control),direct_sources=deepcopy(sources),
+                        followup=self.followup, valid_until=min(deadlines, default=None))
+
+@dataclass(frozen=True)
+class Supplement:
+    """Authenticated background observation bound to published ECS and free quota."""
+    grant: rc2.Grant
+    published: dict
+    extra: dict
+    expires: float
+    reservation: str
+
+
+class FollowupPlanner(DirectPlanner):
+    """Dedicated, separately scheduled Bunny addition after ECS publication.
+
+    read_verified must authenticate the fresh, budgeted background result
+    and publication of this ECS set. It has no measurement or write authority.
+    An unavailable reader affects only this pass. Never install as the primary.
+    """
+    followup=True
+
+    def __init__(self, *, providers, durable, witnesses, read_verified):
+        super().__init__(providers=providers,durable=durable,witnesses=witnesses)
+        self.read_verified=read_verified
+
+    def candidates(self, grant, direct, live, deadlines):
+        for k,ips in direct.items():
+            rc2.require(all(ip in live and live[ip].get("comment")==apex_switch.MANAGED[25][k]
+                            for ip in ips))
+        note=self.read_verified(grant,deepcopy(direct))
+        rc2.require(type(note) is Supplement and note.grant==grant and note.published==direct
+                    and type(note.expires) in (float,int)
+                    and 0 < note.expires-self.witnesses.clock() <= 60
+                    and type(note.reservation) is str and note.reservation.strip())
+        deadlines.append(note.expires)
+        extra=note.extra
+        rc2.require(type(extra) is dict and set(extra)==set(direct))
+        combined={}
+        for k,ips in direct.items():
+            rc2.require(type(extra[k]) in (list,tuple))
+            # Limit, validate and deduplicate even when the extra set is one family.
+            rc2.require(len(extra[k]) <= 256)
+            for ip in set(extra[k]):
+                apex_switch.VALIDATE[k]([ip])
+                rc2.require(ip not in live or live[ip]["type"]==k)
+            additions=set(extra[k])-live.keys()
+            combined[k]=sorted(set(ips)|additions)
+        return rc2.normalize(combined)
