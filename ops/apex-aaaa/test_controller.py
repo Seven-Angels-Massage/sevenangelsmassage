@@ -604,7 +604,7 @@ class APITests(unittest.TestCase):
                 self.assertEqual(len(session.calls), 1)
 
     def test_domain_minimum_ttl_is_respected_and_bounded(self):
-        for minimum, expected in ((60, 300), (300, 300), (900, 900), (3600, 3600), (86400, 86400)):
+        for minimum, expected in ((60, 60), (300, 300), (900, 900), (3600, 3600), (86400, 86400)):
             api, _ = self.client(Response(200, {"name": c.DOMAIN, "minimum_ttl": minimum}))
             self.assertEqual(api.minimum_ttl(), expected)
         for invalid in (None, "900", True, 0, 86401):

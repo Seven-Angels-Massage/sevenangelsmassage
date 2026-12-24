@@ -12,7 +12,7 @@ import chat_notify as n
 
 ARTIFACT_NAME = "apex-aaaa-reconcile-state-v1"
 OWNERSHIP_ARTIFACT_NAME = "apex-aaaa-reconcile-ownership-v1"
-TTL = 900
+TTL = 60
 SOURCE_NAME = n.MANAGED_SOURCE
 FALLBACK_MAX_AGE = timedelta(minutes=15)
 REFRESH_AFTER = timedelta(minutes=5)
@@ -47,6 +47,9 @@ def normalize_endpoints(values):
 
 def validate(saved):
     template = empty()
+    # Carry over ownership evidence only. The old TTL cannot verify publication.
+    if isinstance(saved, dict) and type(saved.get("ttl")) is int and saved["ttl"] == 900:
+        saved = dict(saved, ttl=TTL)
     # Older checkpoints without an owner also require fresh observations.
     ordinary_fields = {"baseline", "desec_managed", "known_desec"}
     if isinstance(saved, dict) and "source_owner" not in saved:

@@ -32,7 +32,7 @@ def prepare_atomic(*, request, bulk_url, readers, initial, targets, ttl,
     if (any(set(mapping) != set(KINDS) for mapping in (initial, targets))
             or (read_pair is None and set(readers) != set(KINDS))):
         raise AtomicUpdateError('Both apex families required')
-    if type(ttl) is not int or ttl != 900:
+    if type(ttl) is not int or ttl != 60:
         raise AtomicUpdateError('Invalid TTL')
     normalized = {}
     for kind in KINDS:

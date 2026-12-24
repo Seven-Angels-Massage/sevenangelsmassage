@@ -62,7 +62,7 @@ class PublicationTests(unittest.TestCase):
                                          switch.VALIDATE[kind], switch.TTL)
 
     def test_dnskey_chain_and_exact_signed_addresses_at_real_endpoint_entry(self):
-        address = dns.rrset.from_text(ZONE, 900, "IN", "A", ADDRESS)
+        address = dns.rrset.from_text(ZONE, 60, "IN", "A", ADDRESS)
         responses = {"DNSKEY": self.reply("DNSKEY", self.signed(self.keys, ksk=True)),
                      "A": self.reply("A", self.signed(address)), "AAAA": self.denial()}
         with patch.object(control, "exchange", side_effect=lambda _, kind, **kw: responses[kind]) as query:
@@ -74,7 +74,7 @@ class PublicationTests(unittest.TestCase):
 
 
     def test_nsid_identifies_stale_signed_answer_without_changing_verdict(self):
-        stale = dns.rrset.from_text(ZONE, 900, "IN", "A", "8.8.8.8")
+        stale = dns.rrset.from_text(ZONE, 60, "IN", "A", "8.8.8.8")
         a = self.reply("A", self.signed(stale))
         a.use_edns(options=[dns.edns.NSIDOption(b"backend-1")])
         aaaa = self.denial()
@@ -116,7 +116,7 @@ class PublicationTests(unittest.TestCase):
             self.assertIsNone(publication.response_nsid(reply))
 
     def test_endpoint_fetches_all_three_records_while_parent_authentication_is_pending(self):
-        address = dns.rrset.from_text(ZONE, 900, "IN", "A", ADDRESS)
+        address = dns.rrset.from_text(ZONE, 60, "IN", "A", ADDRESS)
         responses = {"DNSKEY": self.reply("DNSKEY", self.signed(self.keys, ksk=True)),
                      "A": self.reply("A", self.signed(address)), "AAAA": self.denial()}
         arrived = Barrier(4)
@@ -137,7 +137,7 @@ class PublicationTests(unittest.TestCase):
         self.assertTrue(all(row["verified"] for row in result))
 
     def test_actual_authoritative_pass_overlaps_endpoint_reads_with_parent_ds(self):
-        address = dns.rrset.from_text(ZONE, 900, "IN", "A", ADDRESS)
+        address = dns.rrset.from_text(ZONE, 60, "IN", "A", ADDRESS)
         responses = {"DNSKEY": self.reply("DNSKEY", self.signed(self.keys, ksk=True)),
                      "A": self.reply("A", self.signed(address)), "AAAA": self.denial()}
         queried = Event()
@@ -163,7 +163,7 @@ class PublicationTests(unittest.TestCase):
         self.assertEqual(exchange_mock.call_count, 3 * len(names))
 
     def test_concurrent_untrusted_parent_and_key_never_verify_raw_answers(self):
-        address = dns.rrset.from_text(ZONE, 900, "IN", "A", ADDRESS)
+        address = dns.rrset.from_text(ZONE, 60, "IN", "A", ADDRESS)
         responses = {"DNSKEY": self.reply("DNSKEY", self.signed(self.keys, ksk=True)),
                      "A": self.reply("A", self.signed(address)), "AAAA": self.denial()}
         for failure in ("parent", "key"):
@@ -205,8 +205,8 @@ class PublicationTests(unittest.TestCase):
                         self.reply("DNSKEY", self.signed(self.keys, ksk=signed_by_ksk)), anchors)
 
     def test_forged_rrset_and_expired_signature_fail(self):
-        original = dns.rrset.from_text(ZONE, 900, "IN", "A", ADDRESS)
-        modified = dns.rrset.from_text(ZONE, 900, "IN", "A", "8.8.8.8")
+        original = dns.rrset.from_text(ZONE, 60, "IN", "A", ADDRESS)
+        modified = dns.rrset.from_text(ZONE, 60, "IN", "A", "8.8.8.8")
         for answer in ([modified, self.signed(original)[1]], self.signed(original, expired=True)):
             with self.assertRaisesRegex(control.ControllerError, "No valid DNSSEC signature"):
                 self.verify(self.reply("A", answer), "A")

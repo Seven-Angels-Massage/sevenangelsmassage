@@ -6,15 +6,15 @@ from switch_atomic_adapter import apply_verified_switch, AtomicUpdateError
 
 class SwitchAdapterTests(unittest.TestCase):
     def setUp(self):
-        self.before = {'A': NS(records=('75.2.60.5', '99.83.231.61',),ttl=900), 'AAAA': None}
-        self.after = {'A': NS(records=('75.2.60.5', '99.83.231.61','192.0.2.1'),ttl=900), 'AAAA': NS(records=('2001:db8::1',),ttl=900)}
+        self.before = {'A': NS(records=('75.2.60.5', '99.83.231.61',),ttl=60), 'AAAA': None}
+        self.after = {'A': NS(records=('75.2.60.5', '99.83.231.61','192.0.2.1'),ttl=60), 'AAAA': NS(records=('2001:db8::1',),ttl=60)}
         self.clients = {k: NS(snapshot=Mock(side_effect=[self.before[k],self.after[k]])) for k in self.before}
         self.plan = NS(cloudflare_target={'192.0.2.1': {'type':'A'}},desec_targets={k:v.records for k,v in self.after.items()})
         self.inventory = Mock(return_value={'192.0.2.1':('id',{'type':'A'})})
         self.control = Mock(return_value='open')
         self.session = Mock(); self.session.request.return_value.status_code=200
     def apply(self):
-        return apply_verified_switch(clients=self.clients,snapshots=self.before,plan=self.plan,inventory=self.inventory,read_control=self.control,expected='open',token='mock',session=self.session,transport_error=OSError,ttl=900)
+        return apply_verified_switch(clients=self.clients,snapshots=self.before,plan=self.plan,inventory=self.inventory,read_control=self.control,expected='open',token='mock',session=self.session,transport_error=OSError,ttl=60)
     def test_bulk(self):
         self.assertTrue(self.apply()); self.session.request.assert_called_once()
         self.assertEqual({x['type'] for x in self.session.request.call_args.kwargs['json']},{'A','AAAA'})
@@ -45,7 +45,7 @@ class SwitchAdapterTests(unittest.TestCase):
         with self.assertRaises(AtomicUpdateError):
             apply_verified_switch(clients=self.clients, snapshots=self.before, plan=self.plan,
                 inventory=self.inventory, read_control=self.control, expected=expected, token="mock",
-                session=self.session, transport_error=OSError, ttl=900)
+                session=self.session, transport_error=OSError, ttl=60)
         self.session.request.assert_not_called()
         self.assertEqual(self.control.call_count, 2)
     def test_source_changed(self):

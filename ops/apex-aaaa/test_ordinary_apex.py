@@ -16,7 +16,7 @@ OPEN = controller.MaintenanceState("open")
 
 def entry(n, kind, address, comment=""):
     return {"id": f"{n:032x}", "type": kind, "name": controller.DOMAIN, "content": address,
-            "ttl": 900, "proxied": False, "comment": comment}
+            "ttl": 60, "proxied": False, "comment": comment}
 
 
 NETLIFY = entry(1, "A", "75.2.60.5", "Netlify")
@@ -129,8 +129,8 @@ class ImmediateMirrorTests(TestCase):
                         desec_managed=[managed], known_desec=sorted([netlify, managed, removed]))
         cf, ds, observer = Mock(), Mock(), Mock(side_effect=AssertionError("unexpected source lookup"))
         cf.apex_snapshot.return_value = apex_ipv4.CFIPv4State((
-            dual_controller.CFRecord(CLOUDFLARE["id"], managed, 900, False),), True, (netlify,))
-        ds.snapshot.return_value = controller.Snapshot(tuple(original["providers"]["desec"]), 900)
+            dual_controller.CFRecord(CLOUDFLARE["id"], managed, 60, False),), True, (netlify,))
+        ds.snapshot.return_value = controller.Snapshot(tuple(original["providers"]["desec"]), 60)
         ds.replace.return_value = True
         _, after = apex_ipv4.run(original, True, reader=lambda: CLOSED, cf_api=cf, ds_api=ds,
                                  invalidate=Mock(), observer=observer, mirror_only=True, environ={
@@ -151,9 +151,9 @@ class ImmediateMirrorTests(TestCase):
                      baseline=[ordinary_v6], desec_managed=[managed], known_desec=old)
         cf, ds = Mock(), Mock()
         cf.apex_snapshot.return_value = dual_controller.CFState(
-            (dual_controller.CFRecord("6" * 32, managed, 900, False),), True)
-        ds.minimum_ttl.return_value = 900
-        ds.snapshot.return_value = controller.Snapshot(tuple(old), 900)
+            (dual_controller.CFRecord("6" * 32, managed, 60, False),), True)
+        ds.minimum_ttl.return_value = 60
+        ds.snapshot.return_value = controller.Snapshot(tuple(old), 60)
         verified = {"api_verified": True, "changed": True}
         with patch.object(dual_controller, "observe_managed_source") as observer, \
                 patch.object(dual_controller, "safe_ds_reconcile", return_value=verified) as reconcile:

@@ -30,7 +30,7 @@ ENDPOINTS = {h: tuple(sorted(c.BOOTSTRAP[h])) for h in c.CF_NS}
 
 
 def cfstate(values=V6, ready=True, baseline=()):
-    return d.CFState(tuple(d.CFRecord(f"{i:032x}", v, 900, False)
+    return d.CFState(tuple(d.CFRecord(f"{i:032x}", v, 60, False)
                            for i, v in enumerate(values, 1)), ready, baseline)
 
 
@@ -55,8 +55,8 @@ class PolicyTests(unittest.TestCase):
         self.cf.apex_snapshot.return_value = cfstate()
         self.cf.replace.return_value = False
         self.ds = Mock()
-        self.ds.minimum_ttl.return_value = 900
-        self.ds.snapshot.return_value = c.Snapshot(V6, 900)
+        self.ds.minimum_ttl.return_value = 60
+        self.ds.snapshot.return_value = c.Snapshot(V6, 60)
         self.reader = Mock(return_value=OPEN)
         self.invalidate = Mock()
 
@@ -83,12 +83,12 @@ class PolicyTests(unittest.TestCase):
     def setup_update(self):
         self.cf.snapshot.return_value = cfstate(OLD)
         self.cf.replace.return_value = True
-        before, after = c.Snapshot(OLD, 900), c.Snapshot(V6, 900)
+        before, after = c.Snapshot(OLD, 60), c.Snapshot(V6, 60)
         self.ds.snapshot.side_effect = [before, before, after]
 
     def setup_withdraw(self):
         self.cf.replace.return_value = True
-        before = c.Snapshot(V6, 900)
+        before = c.Snapshot(V6, 60)
         self.ds.snapshot.side_effect = [before, before, None]
 
     def test_unchanged_uses_one_source_observation_and_one_apex_read(self):
@@ -155,7 +155,7 @@ class PolicyTests(unittest.TestCase):
         self.assertEqual((rounds, waits), (4, 3))
         self.invalidate.assert_called_once()
         self.cf.replace.assert_called_once_with(cfstate(OLD), V6, guard=ANY)
-        self.ds.replace.assert_called_once_with(V6, 900)
+        self.ds.replace.assert_called_once_with(V6, 60)
         self.assertTrue(result["api_verified"])
         self.assertEqual(result["checkpoint"]["source"], list(V6))
         self.assertEqual(result["checkpoint"]["providers"], {"cloudflare": list(V6), "desec": list(V6)})
@@ -166,7 +166,7 @@ class PolicyTests(unittest.TestCase):
         self.setup_update()
         self.cf.snapshot.side_effect = d.CFError("CF_API_HTTP_503")
         result, _, _ = self.run_case(saved=checkpoint(source=OLD, cf=OLD, ds=OLD))
-        self.ds.replace.assert_called_once_with(V6, 900)
+        self.ds.replace.assert_called_once_with(V6, 60)
         self.assertEqual(result["decision"]["action"], "sync")
         self.assertEqual(result["checkpoint"]["providers"], {"cloudflare": None, "desec": list(V6)})
         state = n.classify(result, "success")
@@ -213,7 +213,7 @@ class PolicyTests(unittest.TestCase):
         result, rounds, waits = self.run_case(sample(EMPTY), saved=checkpoint())
         self.assertEqual((rounds, waits), (4, 3))
         self.cf.replace.assert_called_once_with(cfstate(), (), guard=ANY)
-        self.ds.replace.assert_called_once_with((), 900)
+        self.ds.replace.assert_called_once_with((), 60)
         self.assertEqual(result["checkpoint"]["source"], [])
         self.assertEqual(result["checkpoint"]["providers"], {"cloudflare": [], "desec": []})
         self.assertEqual(n.classify(result, "success")["status"], "AUTO_WITHDRAWN")
@@ -230,7 +230,7 @@ class PolicyTests(unittest.TestCase):
         result, rounds, waits = self.run_case(sample(DOWN, "down", ("healthy", "down")), saved=checkpoint())
         self.assertEqual((rounds, waits), (4, 3))
         self.cf.snapshot.assert_not_called()
-        self.ds.replace.assert_called_once_with((), 900)
+        self.ds.replace.assert_called_once_with((), 60)
         self.assertEqual(result["notification_reason"], "DUAL_DNS_DOWN")
         self.assertEqual(result["checkpoint"]["providers"], {"cloudflare": list(V6), "desec": []})
         self.assertEqual(n.classify(result, "success")["status"], "AUTO_WITHDRAWN")
@@ -255,7 +255,7 @@ class PolicyTests(unittest.TestCase):
         self.assertFalse(result["trusted_bootstrap"])
         self.assertEqual(result["notification_reason"], "DUAL_DNS_DOWN")
         self.cf.snapshot.assert_not_called()
-        self.ds.replace.assert_called_once_with((), 900)
+        self.ds.replace.assert_called_once_with((), 60)
 
     def test_stale_or_absent_fallback_cannot_authorize_outage(self):
         for saved in (None, checkpoint(age=16)):
@@ -296,7 +296,7 @@ class PolicyTests(unittest.TestCase):
         result, rounds, _ = self.run_case(saved=checkpoint(), maintenance_only=True)
         self.assertEqual(rounds, 0)
         self.cf.replace.assert_called_once_with(cfstate(), (), guard=ANY, stop=True)
-        self.ds.replace.assert_called_once_with((), 900)
+        self.ds.replace.assert_called_once_with((), 60)
         self.assertEqual(n.classify(result, "success")["status"], "STOPPED")
         self.cf.reset_mock()
         self.ds.reset_mock()
@@ -309,18 +309,18 @@ class PolicyTests(unittest.TestCase):
     def test_ordinary_add_and_delete_leave_managed_state_and_chat_unchanged(self):
         combined = tuple(sorted((*V6, ORDINARY)))
         self.cf.apex_snapshot.return_value = cfstate(baseline=(ORDINARY,))
-        self.ds.snapshot.side_effect = [c.Snapshot(V6, 900)] * 2 + [c.Snapshot(combined, 900)]
+        self.ds.snapshot.side_effect = [c.Snapshot(V6, 60)] * 2 + [c.Snapshot(combined, 60)]
         added, _, _ = self.run_case(saved=checkpoint())
-        self.ds.replace.assert_called_once_with(combined, 900)
+        self.ds.replace.assert_called_once_with(combined, 60)
         self.cf.replace.assert_not_called()
         self.assertFalse(added["providers"]["desec"]["changed"])
         self.assertEqual(added["decision"]["records"], list(V6))
         self.assertEqual(added["checkpoint"]["desec_managed"], list(V6))
         self.cf.apex_snapshot.return_value = cfstate()
         self.ds.replace.reset_mock()
-        self.ds.snapshot.side_effect = [c.Snapshot(combined, 900)] * 2 + [c.Snapshot(V6, 900)]
+        self.ds.snapshot.side_effect = [c.Snapshot(combined, 60)] * 2 + [c.Snapshot(V6, 60)]
         removed, _, _ = self.run_case(saved=added["checkpoint"])
-        self.ds.replace.assert_called_once_with(V6, 900)
+        self.ds.replace.assert_called_once_with(V6, 60)
         self.assertEqual(removed["checkpoint"]["baseline"], [])
         self.assertFalse(removed["providers"]["desec"]["changed"])
 
@@ -328,27 +328,27 @@ class PolicyTests(unittest.TestCase):
         self.reader.return_value = CLOSED
         self.cf.apex_snapshot.return_value = self.cf.snapshot.return_value = cfstate(baseline=(ORDINARY,))
         self.cf.replace.return_value = True
-        combined = c.Snapshot(tuple(sorted((*V6, ORDINARY))), 900)
-        self.ds.snapshot.side_effect = [combined, combined, c.Snapshot((ORDINARY,), 900)]
+        combined = c.Snapshot(tuple(sorted((*V6, ORDINARY))), 60)
+        self.ds.snapshot.side_effect = [combined, combined, c.Snapshot((ORDINARY,), 60)]
         result, rounds, _ = self.run_case(saved=checkpoint(), maintenance_only=True)
         self.assertEqual(rounds, 0)
         self.cf.replace.assert_called_once_with(cfstate(baseline=(ORDINARY,)), (), guard=ANY, stop=True)
-        self.ds.replace.assert_called_once_with((ORDINARY,), 900)
+        self.ds.replace.assert_called_once_with((ORDINARY,), 60)
         self.assertEqual(n.classify(result, "success")["status"], "STOPPED")
         self.assertEqual(result["checkpoint"]["desec_managed"], [])
 
     def test_ordinary_change_can_mirror_during_managed_hold(self):
         self.cf.apex_snapshot.return_value = cfstate(baseline=(ORDINARY,))
         combined = tuple(sorted((*V6, ORDINARY)))
-        self.ds.snapshot.side_effect = [c.Snapshot(V6, 900)] * 2 + [c.Snapshot(combined, 900)]
+        self.ds.snapshot.side_effect = [c.Snapshot(V6, 60)] * 2 + [c.Snapshot(combined, 60)]
         result, _, _ = self.run_case(sample(c.Probe("unknown")), saved=checkpoint())
         self.assertEqual(result["decision"]["action"], "hold")
-        self.ds.replace.assert_called_once_with(combined, 900)
+        self.ds.replace.assert_called_once_with(combined, 60)
         self.cf.replace.assert_not_called()
 
     def test_unknown_desec_aaa_record_is_held(self):
         self.cf.apex_snapshot.return_value = cfstate(baseline=(ORDINARY,))
-        self.ds.snapshot.return_value = c.Snapshot(("2600::123",), 900)
+        self.ds.snapshot.return_value = c.Snapshot(("2600::123",), 60)
         result, _, _ = self.run_case(saved=checkpoint())
         self.assertEqual(result["providers"]["desec"]["code"], "DESEC_AAAA_UNMANAGED_ADDRESSES")
         self.ds.replace.assert_not_called()
@@ -356,13 +356,13 @@ class PolicyTests(unittest.TestCase):
     def test_independent_ownership_proof_recovers_lost_checkpoint(self):
         retired = "2400:52e0:1500::500:1"
         self.cf.apex_snapshot.return_value = cfstate(baseline=(ORDINARY,))
-        before = c.Snapshot(tuple(sorted((*V6, retired))), 900)
+        before = c.Snapshot(tuple(sorted((*V6, retired))), 60)
         desired = tuple(sorted((*V6, ORDINARY)))
-        self.ds.snapshot.side_effect = [before, before, c.Snapshot(desired, 900)]
+        self.ds.snapshot.side_effect = [before, before, c.Snapshot(desired, 60)]
         restored = Mock(return_value=(retired,))
         result, _, _ = self.run_case(saved=checkpoint(), restore_ownership=restored)
         self.assertEqual(result["recovered_desec_ownership"], [retired])
-        self.ds.replace.assert_called_once_with(desired, 900)
+        self.ds.replace.assert_called_once_with(desired, 60)
         restored.assert_called_once_with()
         self.assertTrue(result["providers"]["desec"]["verified"])
 
@@ -370,11 +370,11 @@ class PolicyTests(unittest.TestCase):
         retired = tuple(sorted(d.RETIRED_BUNNY_AAAA_RECOVERY))
         self.cf.apex_snapshot.return_value = cfstate(baseline=(ORDINARY,))
         desired = tuple(sorted((*V6, ORDINARY)))
-        before = c.Snapshot(tuple(sorted((*V6, *retired))), 900)
-        self.ds.snapshot.side_effect = [before, before, c.Snapshot(desired, 900)]
+        before = c.Snapshot(tuple(sorted((*V6, *retired))), 60)
+        self.ds.snapshot.side_effect = [before, before, c.Snapshot(desired, 60)]
         result, _, _ = self.run_case(saved=checkpoint(), now=d.RECOVERY_START + timedelta(minutes=5))
         self.assertEqual(result["recovered_desec_ownership"], list(retired))
-        self.ds.replace.assert_called_once_with(desired, 900)
+        self.ds.replace.assert_called_once_with(desired, 60)
 
         self.ds.replace.reset_mock()
         self.ds.snapshot.side_effect = None
@@ -384,7 +384,7 @@ class PolicyTests(unittest.TestCase):
         self.ds.replace.assert_not_called()
 
         stranger = "2400:52e0:1500::999:1"
-        self.ds.snapshot.return_value = c.Snapshot(tuple(sorted((*before.records, stranger))), 900)
+        self.ds.snapshot.return_value = c.Snapshot(tuple(sorted((*before.records, stranger))), 60)
         result, _, _ = self.run_case(saved=checkpoint(), now=d.RECOVERY_START + timedelta(minutes=5))
         self.assertEqual(result["unrecognized_desec_addresses"], [stranger])
         self.ds.replace.assert_not_called()
@@ -392,7 +392,7 @@ class PolicyTests(unittest.TestCase):
     def test_ownership_lookup_failure_preserves_unknown_desec_addresses(self):
         stranger = "2400:52e0:1500::999:1"
         self.cf.apex_snapshot.return_value = cfstate(baseline=(ORDINARY,))
-        self.ds.snapshot.return_value = c.Snapshot((stranger,), 900)
+        self.ds.snapshot.return_value = c.Snapshot((stranger,), 60)
         unavailable = Mock(side_effect=n.NotificationError("Artifact unavailable"))
         result, _, _ = self.run_case(saved=checkpoint(), restore_ownership=unavailable)
         self.assertEqual(result["unrecognized_desec_addresses"], [stranger])
@@ -422,10 +422,10 @@ class PolicyTests(unittest.TestCase):
     def test_reopening_restores_both_from_fresh_source(self):
         self.cf.snapshot.return_value = cfstate(())
         self.cf.replace.return_value = True
-        self.ds.snapshot.side_effect = [None, None, c.Snapshot(V6, 900)]
+        self.ds.snapshot.side_effect = [None, None, c.Snapshot(V6, 60)]
         result, _, _ = self.run_case(saved=checkpoint(cf=(), ds=(), control="closed"))
         self.cf.replace.assert_called_once_with(cfstate(()), V6, guard=ANY)
-        self.ds.replace.assert_called_once_with(V6, 900)
+        self.ds.replace.assert_called_once_with(V6, 60)
         self.assertEqual(n.classify(result, "success")["status"], "ACTIVE")
 
     def test_config_guard_remains_and_disabled_mode_does_not_write(self):
@@ -454,7 +454,7 @@ class DirectQueryTests(unittest.TestCase):
         reply = dns.message.make_response(query)
         if authoritative:
             reply.flags |= dns.flags.AA
-        rr = dns.rrset.from_text(query.question[0].name, 900, "IN", "SOA",
+        rr = dns.rrset.from_text(query.question[0].name, 60, "IN", "SOA",
                                   "a.example. b.example. 1 60 60 3600 60")
         reply.answer.append(rr)
         return reply
@@ -527,7 +527,7 @@ class RetryTests(unittest.TestCase):
 
     def test_desec_ambiguous_write_rechecks_before_three_retries(self):
         api = Mock()
-        initial = c.Snapshot(OLD, 900)
+        initial = c.Snapshot(OLD, 60)
         api.snapshot.return_value = initial
         decision = c.Decision("sync", V6, "DUAL_SYNC")
         uncertain = c.ApiError("deSEC API returned HTTP 502; stopping", uncertain=True)
@@ -578,7 +578,7 @@ class CloudflareApiTests(unittest.TestCase):
         self.assertEqual(payload["deletes"], [{"id": before.records[0].id}])
         self.assertEqual(payload["patches"], [])
         self.assertEqual(payload["posts"], [
-            {"type": "AAAA", "name": c.DOMAIN, "content": value, "ttl": 900, "proxied": False,
+            {"type": "AAAA", "name": c.DOMAIN, "content": value, "ttl": 60, "proxied": False,
              "comment": d.MANAGED_AAAA_COMMENT}
             for value in V6])
 

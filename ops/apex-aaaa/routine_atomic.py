@@ -39,7 +39,7 @@ def emergency_removal(initial, target, owned, checkpoint, *, cached):
     current = set(initial.records) if initial else set()
     target = set(target)
     return (target <= current and current - target <= set(owned)
-            and (initial is None or initial.ttl == 900)
+            and (initial is None or initial.ttl == 60)
             and (not cached or (checkpoint is not None and current == set(checkpoint))))
 
 
@@ -157,13 +157,13 @@ class RoutineBulk:
                     changed[kind] = True
                 else:
                     remaining.remove(row.address)
-                    if row.ttl != 900 or row.proxied:
+                    if row.ttl != 60 or row.proxied:
                         batch["patches"].append({"id": row.id, "type": kind, "name": dns.DOMAIN,
-                                                 "content": row.address, "ttl": 900, "proxied": False})
+                                                 "content": row.address, "ttl": 60, "proxied": False})
                         changed[kind] = True
             for address in sorted(remaining):
                 batch["posts"].append({"type": kind, "name": dns.DOMAIN, "content": address,
-                                       "ttl": 900, "proxied": False, "comment": plan.comment})
+                                       "ttl": 60, "proxied": False, "comment": plan.comment})
                 changed[kind] = True
         if not any(changed.values()):
             return changed
@@ -271,14 +271,14 @@ class RoutineBulk:
                 # Both snapshots were captured by the joined initial-read barrier.
                 # A previously unchanged family must still match its checkpoint.
                 # Do not overwrite newly discovered ownership/TTL drift.
-                if not dns.matches(initial[kind], plan.target, 900):
+                if not dns.matches(initial[kind], plan.target, 60):
                     plan.invalidate()
                     raise dns.ControllerError("Atomic routine checkpoint drift")
         for kind in KINDS:
             plan = plans[kind]
             if plan.removal_guard is not None and not plan.removal_guard(initial[kind]):
                 raise dns.ControllerError("Unsafe emergency withdrawal")
-        changed = {kind: not dns.matches(initial[kind], targets[kind], 900) for kind in KINDS}
+        changed = {kind: not dns.matches(initial[kind], targets[kind], 60) for kind in KINDS}
         options = {"wait": self.wait} if self.wait is not None else {}
         def request(method, url, payload):
             self.may_have_written = True
@@ -290,7 +290,7 @@ class RoutineBulk:
 
         try:
             apply_atomic(request=request, bulk_url=BULK_URL, readers=readers,
-                         initial=initial, targets=targets, ttl=900, api_error=BulkAPIError,
+                         initial=initial, targets=targets, ttl=60, api_error=BulkAPIError,
                          guard=guard, read_error=(dns.ControllerError,), read_pair=self.read_pair,
                          retry_current=self.read_pair is not None, settlement_guard=guard_mutation, **options)
         except Exception:

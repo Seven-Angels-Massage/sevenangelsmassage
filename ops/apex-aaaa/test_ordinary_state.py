@@ -572,3 +572,80 @@ class LifecycleTests(unittest.TestCase):
             self.assertEqual(len(self.store.writes), 2)
             self.assertEqual(output.call_count, 3)
             self.assertFalse(self.cf.writes)
+
+
+class TTLPolicyTests(unittest.TestCase):
+    def setUp(self):
+        self.cf, _, journal = fixtures.SwitchTests().configured()
+        self.store = InMemoryStore([dict(r) for r in journal["records"]])
+        self.opened = dns.MaintenanceState("open")
+        for r in self.cf.rows.values():
+            r["ttl"] = 900
+        self.snapshots = {k: dns.Snapshot(tuple(sorted(r["content"] for r in self.cf.rows.values()
+                                                     if r["type"] == k)), 900) for k in switch.VALIDATE}
+        self.sent = []
+        self.cf.request = Mock(side_effect=self.batch)
+
+    def batch(self, method, *, payload):
+        self.assertEqual(method, "POST")
+        self.assertEqual(set(payload), {"patches"})
+        for item in payload["patches"]:
+            self.assertEqual(set(item), {"id", "ttl"})
+            self.assertEqual(item["ttl"], switch.TTL)
+            self.cf.rows[item["id"]]["ttl"] = item["ttl"]
+
+    def send(self, body):
+        self.assertEqual(body, [dict(subname="", type=k, ttl=switch.TTL) for k in switch.VALIDATE])
+        self.sent.append(body)
+        self.snapshots = {k: snapshot(*v.records) for k, v in self.snapshots.items()}
+
+    def apply(self):
+        with (patch.object(switch, "guard_mutation"),
+              patch.object(switch.BulkTransport, "snapshot_pair", side_effect=lambda: self.snapshots),
+              patch.object(switch.BulkTransport, "_send", side_effect=self.send)):
+            return switch.normalize_apex_ttl(self.cf, self.cf.list_name(dns.DOMAIN), self.store,
+                self.store.read(), self.opened, lambda: self.opened, "fixture")
+
+    def test_dynamic_and_idle(self):
+        self.apply()
+        self.apply()
+        self.assertEqual(len(self.sent), 1)
+        self.cf.request.assert_called_once()
+        self.assertTrue(all(r["ttl"] == switch.TTL for r in self.cf.rows.values()))
+
+    def test_stop(self):
+        self.opened = dns.MaintenanceState("closed")
+        self.assertRaises(dns.ControllerError, self.apply)
+        self.cf.request.assert_not_called()
+
+    def test_proxy(self):
+        next(iter(self.cf.rows.values()))["proxied"] = True
+        self.assertRaises(dns.ControllerError, self.apply)
+        self.cf.request.assert_not_called()
+
+    def test_address_drift(self):
+        self.snapshots["AAAA"] = None
+        self.assertRaises(dns.ControllerError, self.apply)
+        self.cf.request.assert_not_called()
+
+    def test_unconfirmed_cf(self):
+        self.cf.request.side_effect = None
+        self.assertRaises(dns.ControllerError, self.apply)
+        self.assertFalse(self.sent)
+
+    def test_changing_source(self):
+        current = self.cf.list_name(dns.DOMAIN)
+        self.cf.list_name = Mock(side_effect=[current, current[1:]])
+        self.assertRaises(dns.ControllerError, self.apply)
+        self.cf.request.assert_not_called()
+
+    def test_unconfirmed_desec(self):
+        self.send = Mock()
+        self.assertRaises(dns.ControllerError, self.apply)
+        self.send.assert_called_once()
+        self.assertFalse(self.store.writes)
+
+    def test_legacy_checkpoint(self):
+        old = dict(switch.ipv6.empty(), ttl=900)
+        self.assertEqual(switch.ipv6.validate(old)["ttl"], switch.TTL)
+        self.assertRaises(switch.chat.NotificationError, switch.ipv6.validate, dict(old, version=-1))
