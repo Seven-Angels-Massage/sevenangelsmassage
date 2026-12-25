@@ -83,3 +83,13 @@ test('standalone witness launcher contains the reviewed DNS codec',()=>{
 });
 
 require("./replay.test.cjs");
+
+test("RC2 payload and persistent replay adapter match separate offline release pins",()=>{
+  const fs=require("node:fs"), crypto=require("node:crypto"), path=require("node:path");
+  for(const [file,digest] of [
+    ["rc2.cjs","f13fa0248dce2006a4136b534cb0a26fba41025d2ba5c25a70cc091394ac937d"],
+    ["replay.cjs","a9232309902ebcf360a3e6cbc05723f1823e38919e849b99a73b93c98c5ffe82"]
+  ]){
+    assert.equal(crypto.createHash("sha256").update(fs.readFileSync(path.join(__dirname,file))).digest("hex"),digest);
+  }
+});

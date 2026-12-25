@@ -51,13 +51,12 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          if [[ "$(git log -1 --format=%s)" == 'Qualify isolated RC2 discovery, Philippine evidence and broker lifecycle' &&
-                "$(git rev-parse HEAD^)" == '572bf10f9117d65c3c96fc4a83f0352ecb91d3d6' ]]; then
+          if [[ "$(git log -1 --format=%s)" == 'Bind RC2 reservations and retirement proof, isolate PH network coverage' &&
+                "$(git rev-parse HEAD^)" == '110ea342f29231ff2c65f27027e73445fb7f4a13' ]]; then
             python -m pip install --disable-pip-version-check --no-input -r ops/apex-aaaa/requirements.txt
-            python -u ops/apex-aaaa/qualify_bunny_country.py | tee "$RUNNER_TEMP/ph-comparison"
-            python -u ops/apex-aaaa/qualify_rc2_route.py
-            if ! grep -q '"result": "comparison-only"' "$RUNNER_TEMP/ph-comparison"; then
-              echo "::warning::Philippine evidence held. Inspect BUNNY_PH_COMPARISON."
+            python -u ops/apex-aaaa/qualify_ph_networks.py | tee "$RUNNER_TEMP/ph-coverage"
+            if ! grep -q '"coverage": "diagnostic-only"' "$RUNNER_TEMP/ph-coverage"; then
+              echo "::warning::Country network coverage held. Inspect PH_NETWORK_CHECK."
             fi
           else
             echo "No new Philippine measurement authorized on this revision."

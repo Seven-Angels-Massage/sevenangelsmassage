@@ -229,6 +229,9 @@ class SupplementalWithdrawal:
     supplemental_ids: frozenset
     failed_ids: frozenset
     complete: bool
+    # Prior independently verified survey and exact current healthy siblings.
+    previous_failed: frozenset
+    passing: frozenset
 
 
 class WithdrawalPlanner(DirectPlanner):
@@ -260,11 +263,21 @@ class WithdrawalPlanner(DirectPlanner):
                     0 < note.expires - self.witnesses.clock() <= 60 and
                     type(note.reservation) is str and note.reservation.strip() and
                     type(note.failed_ids) is type(note.supplemental_ids) is frozenset and
-                    note.failed_ids and note.failed_ids <= note.supplemental_ids)
+                    note.failed_ids and note.failed_ids <= note.supplemental_ids and
+                    type(note.previous_failed) is type(note.passing) is frozenset and
+                    note.failed_ids <= note.previous_failed)
         protected = set(direct["A"]) | set(direct["AAAA"]) | set(ordinary.PROTECTED_ADDRESSES)
         eligible = {before[ip][0]:ip for ip,row in live.items() if ip not in protected
                     and row.get("comment") == apex_switch.MANAGED[25][row["type"]]}
         rc2.require(note.supplemental_ids <= eligible.keys() and
                     len({value[0] for value in before.values()}) == len(before))
+        retiring = {eligible[x] for x in note.failed_ids}
+        # A positive complete survey must cover every surviving owned peer
+        # of each affected family. Unknown, overlapping and stale IDs hold.
+        families = {live[ip]["type"] for ip in retiring}
+        peers = {before[ip][0] for ip,row in live.items()
+                 if ip not in retiring and row["type"] in families and
+                 row.get("comment") == apex_switch.MANAGED[25][row["type"]]}
+        rc2.require(peers and note.passing == peers)
         deadlines.append(note.expires)
-        return {eligible[x] for x in note.failed_ids}
+        return retiring

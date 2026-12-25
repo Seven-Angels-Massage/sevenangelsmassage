@@ -278,6 +278,8 @@ class PrivateTickets(TestCase):
         with ThreadPoolExecutor(8) as pool:
             self.assertEqual(sum(pool.map(lambda _:self.open().consume(g,n),range(8))),1)
         self.assertFalse(self.open().issue(g,n,3000))
+        self.assertFalse(self.open().issue(g,"b"*48,3000))
+        self.assertFalse(self.open().issue(replace(g,grant_id="fresh"),n,3000))
         self.path.unlink()
         self.assertFalse(ledger.consume(g,n))
         self.assertFalse(self.path.exists())
@@ -295,6 +297,9 @@ class PrivateTickets(TestCase):
             r.setUp()
             r.actor=owner
             r.consume=self.open().consume
+            existing = r.current
+            r.current = lambda issue: replace(existing(issue),grant_id=f"{owner}-{issue}-{revoked}")
+            r.opts["current"] = r.current
             reader=readers.compose(actor=owner,**r.opts)
             state=dict(epoch=r.epoch,owner=owner,observed=r.control,active=None)
             for issue in (4,25):

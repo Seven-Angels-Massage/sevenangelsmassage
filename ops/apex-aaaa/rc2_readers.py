@@ -184,7 +184,8 @@ class BrokerTickets:
     tickets. An absent DB/schema cannot implicitly start a new history.
     """
     schema = """CREATE TABLE rc2_tickets (
-        request TEXT PRIMARY KEY NOT NULL, authority TEXT NOT NULL,
+        request TEXT PRIMARY KEY NOT NULL, reservation TEXT UNIQUE NOT NULL,
+        authority TEXT NOT NULL,
         issued INTEGER NOT NULL, expires INTEGER NOT NULL,
         status TEXT NOT NULL CHECK (status IN ('pending','spent','revoked'))
     )"""
@@ -215,9 +216,9 @@ class BrokerTickets:
             require(type(now) is int and now > 0)
             if action == "issue":
                 require(type(expires) is int and 0 < expires - now <= 30000)
-                cursor = db.execute("INSERT INTO rc2_tickets VALUES(?,?,?,?,'pending') "
-                                    "ON CONFLICT(request) DO NOTHING",
-                                    (request,authority,now,expires))
+                cursor = db.execute("INSERT INTO rc2_tickets VALUES(?,?,?,?,?,'pending') "
+                                    "ON CONFLICT DO NOTHING",
+                                    (request,grant.grant_id,authority,now,expires))
             else:
                 require(action in ("revoked","spent"))
                 cursor = db.execute("UPDATE rc2_tickets SET status=? "

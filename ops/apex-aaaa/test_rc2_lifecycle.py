@@ -170,12 +170,14 @@ class Lifecycle(TestCase):
         edits = {}
         def evidence(g,full,pair):
             proof = SupplementalWithdrawal(g,full,pair,60,f.runtime.witnesses.clock()+30,
-                                           "fixture",ids,ids,True)
+                                           "fixture",ids,ids,True,ids,
+                                           frozenset([before[r.pairs[25]["A"][0]][0]]))
             return replace(proof,**edits)
         host = f.runtime.managed_plan
         plan = WithdrawalPlanner(providers=host.providers,durable=host.durable,
                                  witnesses=host.witnesses,read_verified=evidence)
         for edits in [dict(complete=False),dict(expires=0),dict(ttl=900),
+                      dict(previous_failed=frozenset()),dict(passing=frozenset()),dict(passing=ids),
                       dict(failed_ids=frozenset()),dict(reservation=""),
                       dict(inventory={}),dict(direct={}),dict(supplemental_ids=frozenset())]:
             with self.assertRaises(dns.ControllerError):

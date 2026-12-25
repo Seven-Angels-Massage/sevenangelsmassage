@@ -54,3 +54,28 @@ class CountryCheck(unittest.TestCase):
             response.geturl.return_value=q.gate.API+"limits"
             with self.assertRaises(ValueError):
                 q.gate.request("limits")
+
+    def test_independent_network_diagnostic_does_not_infer_diversity(self):
+        import qualify_ph_networks as diag
+        f = fixture.GateTests()
+        f.setUp()
+        def measure(ip, protocol, asn, deadline):
+            if asn=="PH":
+                asn=9299
+            if ":" in ip and narrow and asn!=9299:
+                return []
+            return f.measure(ip,protocol,asn,deadline)
+        with patch.object(q.gate,"collect",return_value=(f.matrix,f.feeds,f.asns,250)), \
+             patch.object(q.gate,"limits",return_value=250) as left, \
+             patch.object(q.gate,"measure",side_effect=measure) as calls:
+            narrow=True
+            result = diag.diagnose()
+            self.assertEqual(result["AAAA"]["paired_networks"],1)
+            self.assertEqual(result["coverage"],"held")
+            self.assertLessEqual(calls.call_count,result["reserved"])
+            narrow=False
+            self.assertEqual(diag.diagnose()["coverage"],"diagnostic-only")
+            calls.reset_mock()
+            left.return_value=97
+            self.assertEqual(diag.diagnose()["reserved"],0)
+            calls.assert_not_called()

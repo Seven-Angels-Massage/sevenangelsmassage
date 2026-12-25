@@ -137,3 +137,21 @@ Missing observations never delete records. Never schedule this instead of
 the ECS path. Each automatic change still needs six matching observations
 across at least 300 seconds and a fresh final witness check. No live provider
 integration, activation, production enrollment or recovery transition here.
+
+BrokerTickets requires both a globally unique reservation (grant_id) and a
+unique request nonce. Reusing either must fail, including after revocation.
+Supplemental withdrawal requires two consecutive failures by record ID,
+a fresh complete survey of all surviving same-family peers, and the
+independently verified overlap. The two survey observations must be distinct.
+
+qualify_ph_networks.py runs independently of the composite comparison.
+It checks the current feed-backed ECS pool in the Philippines and targets a
+representative of each family across available Philippine networks. Never
+merge different time windows or treat diagnostic coverage as permission.
+The one-off test is capped at 88 attempts after 130 reserved in run 252,
+leaving the 32-measurement reserve under the 250 ceiling.
+
+The existing maintenance_review standalone package pin covers the historical
+probe launcher only. The separate RC2 application and conditional replay
+modules require their own integrity review. Their hashes alone do not prove
+that an installed service uses those modules or has the correct role bindings.
