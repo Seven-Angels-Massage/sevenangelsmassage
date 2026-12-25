@@ -84,7 +84,11 @@ jobs:
           actor=sys.argv[2]; env=dict(os.environ)
           if actor=='northflank':env[w.RUNTIME]=w.NF_RUNTIME
           token=w.diagnostic_token(actor,url,8,environ=env)
+          limit=time.monotonic()+70
           status=call("status",{})
+          while not status['ready'] and not status['used'] and time.monotonic()<limit:
+           time.sleep(2)
+           status=call("status",{})
           print("PROFILE",actor,status,flush=True)
           need(status['ready'])
           p=subprocess.Popen(['node','check.cjs'],stdin=subprocess.PIPE,stdout=subprocess.PIPE,env={'PATH':os.environ['PATH']})
@@ -93,7 +97,7 @@ jobs:
            print('NATIVE_AUTHORITY_ROUNDS',4,flush=True)
            q=call("open",dict(pair=pair,pk=pk))
            g=q['grant'];nonce=q['request'];dep=q['dep'];start=q['start']
-           need(g['owner']==actor and g['issue']==4 and g['emergency'] is False and g['revision']=='qualification-only' and dep==name+'-qa' and q['expires']-q['issued']==30000 and 5000<start-now()<11000 and len({q['vm'],q['pub'],pk})==3)
+           need(g['owner']==actor and g['issue']==4 and g['emergency'] is False and g['revision']=='qualification-only' and dep==name+'-qa2' and q['expires']-q['issued']==30000 and 5000<start-now()<11000 and len({q['vm'],q['pub'],pk})==3)
            def batch(r):
             f='A' if r.endswith('4') else 'AAAA'
             return dict(grant=g,request=nonce,route=r,family=f,addresses=pair[f])
