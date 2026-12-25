@@ -174,3 +174,66 @@ class PrivateRound:
         require(self._consume(g, self._request) is True)
         fresh()
         return normalize(self._pair)
+
+
+class BrokerTickets:
+    """Private single-host SQLite adapter. Provision schema separately.
+
+    Bind to a pre-existing local broker database, never per controller. Use
+    one connection per call. Only the authenticated reservation owner issues
+    tickets. An absent DB/schema cannot implicitly start a new history.
+    """
+    schema = """CREATE TABLE rc2_tickets (
+        request TEXT PRIMARY KEY NOT NULL, authority TEXT NOT NULL,
+        issued INTEGER NOT NULL, expires INTEGER NOT NULL,
+        status TEXT NOT NULL CHECK (status IN ('pending','spent','revoked'))
+    )"""
+
+    def __init__(self, path, *, now):
+        self.uri = path.resolve(strict=True).as_uri() + "?mode=rw"
+        self.now = now
+
+    @staticmethod
+    def authority(grant):
+        from parallel_witness import Grant
+        require(type(grant) is Grant and grant.owner in ("actions", "northflank")
+                and grant.emergency is False and grant.issue in (4,25)
+                and type(grant.epoch) is int and grant.epoch > 0
+                and all(type(v) is str and v for v in (grant.revision,grant.grant_id)))
+        return json.dumps(asdict(grant), sort_keys=True, allow_nan=False)
+
+    def _transaction(self, grant, request, action, expires=None):
+        from contextlib import closing
+        import re
+        import sqlite3
+        require(type(request) is str and re.fullmatch("[a-f0-9]{48}",request))
+        authority = self.authority(grant)
+        with closing(sqlite3.connect(self.uri, uri=True, timeout=.25)) as db, db:
+            db.execute("PRAGMA synchronous=FULL")
+            db.execute("BEGIN IMMEDIATE")
+            now = self.now()
+            require(type(now) is int and now > 0)
+            if action == "issue":
+                require(type(expires) is int and 0 < expires - now <= 30000)
+                cursor = db.execute("INSERT INTO rc2_tickets VALUES(?,?,?,?,'pending') "
+                                    "ON CONFLICT(request) DO NOTHING",
+                                    (request,authority,now,expires))
+            else:
+                require(action in ("revoked","spent"))
+                cursor = db.execute("UPDATE rc2_tickets SET status=? "
+                                    "WHERE request=? AND authority=? AND status='pending' "
+                                    "AND issued<=? AND expires>?", (action,request,authority,now,now))
+            return cursor.rowcount == 1
+
+    def issue(self, grant, request, expires):
+        return self._transaction(grant,request,"issue",expires)
+
+    def revoke(self, grant, request):
+        return self._transaction(grant,request,"revoked")
+
+    def consume(self, grant, request):
+        import sqlite3
+        try:
+            return self._transaction(grant,request,"spent")
+        except (OSError, sqlite3.Error):
+            return False

@@ -109,3 +109,31 @@ The diagnostic token helper accepts the existing restricted GitHub diagnostic wo
 The private service can inject cloud-run-witness/replay.cjs as the RC2 consume callback. Provision one dedicated private bucket and one stable namespace across instances and revisions. Bind only create permission to the runtime and require a trusted token provider. Before probes the adapter conditionally creates two markers for the unique reservation ID and request nonce. Either collision, timeout or uncertain result holds the round. Never retry or refund partial claims. Retain markers beyond the entire challenge lifetime, clock uncertainty and the reservation validity period. A missing bucket or unavailable storage must stop execution. Never replace a bucket while old challenges can be accepted. Use a distinct one-use reservation ID for each check and have the independent authority validate it against the exact job. A process-local file cannot fulfill this contract. No bucket creation, listener, automatic cleanup, deployment or DNS writer is enabled by this draft.
 
 Run python -m unittest test_rc2_exchange test_northflank_witness and node --test cloud-run-witness/probe.test.cjs. A simulated shared store proves the request contract only. Separate live checks must establish controller identity, real VM transport, distinct Cloud Run instances, grant loss, WWW priority and independent broker verification.
+
+## 26 December 2026 • Isolated qualification only
+
+For #4, supply PreparedVM with cloudflare_endpoints bound to a fresh, locally
+trusted Hazel/Nick discovery snapshot. Never accept an endpoint from a caller.
+The optional vm_discovery reader compares both families and zone SOA in each
+of four rounds before allowing the paired checks. Signature metadata alone
+does not validate a DNSSEC chain. Keep the existing discovery and control checks.
+Poll Headroom(priority_clear, local_pressure) before accepting a reservation,
+then pass that same instance as www_ready. Bind priority_clear to fresh,
+local, independently verified WWW health and ownership. A quiet interval does
+not guarantee continued availability. Do not schedule on the shared VM yet.
+
+BrokerTickets is a single-host SQLite adapter for PrivateRound.consume.
+Provision the schema once in a protected, persistent database. Issue the nonce
+only under the independently authenticated grant before dispatch. Revoke
+pending tickets on cancellation and recheck live authority through settlement.
+Never use independent databases across broker replicas. Require an atomic
+shared authority before production. No database, grants or signing keys are
+provisioned by this draft.
+
+Run WithdrawalPlanner only on a separate background pass. Both planners need
+independently authenticated evidence tying IDs to supplemental history, fresh
+failed health checks, a complete signed overlap and a valid reservation.
+Missing observations never delete records. Never schedule this instead of
+the ECS path. Each automatic change still needs six matching observations
+across at least 300 seconds and a fresh final witness check. No live provider
+integration, activation, production enrollment or recovery transition here.

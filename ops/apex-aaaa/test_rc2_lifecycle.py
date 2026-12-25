@@ -157,6 +157,44 @@ class Lifecycle(TestCase):
         self.assertIn("84.17.46.52",f.sink.source())
 
 
+    def test_supplemental_withdrawal_requires_positive_health_proof(self):
+        from rc2_planner import SupplementalWithdrawal, WithdrawalPlanner
+        f = self.build("northflank")
+        r = self.rounds
+        old = r.pairs[25]["A"][0]
+        r.pairs[25]["A"] = ("84.17.46.52",)
+        self.promote(f,0)
+        before = f.sink.source()
+        self.assertIsNone(f.runtime.managed_plan(r.control).plan)
+        ids = frozenset([before[old][0]])
+        edits = {}
+        def evidence(g,full,pair):
+            proof = SupplementalWithdrawal(g,full,pair,60,f.runtime.witnesses.clock()+30,
+                                           "fixture",ids,ids,True)
+            return replace(proof,**edits)
+        host = f.runtime.managed_plan
+        plan = WithdrawalPlanner(providers=host.providers,durable=host.durable,
+                                 witnesses=host.witnesses,read_verified=evidence)
+        for edits in [dict(complete=False),dict(expires=0),dict(ttl=900),
+                      dict(failed_ids=frozenset()),dict(reservation=""),
+                      dict(inventory={}),dict(direct={}),dict(supplemental_ids=frozenset())]:
+            with self.assertRaises(dns.ControllerError):
+                plan(r.control)
+        for ip in (r.pairs[25]["A"][0], r.pairs[4]["A"][0]):
+            wrong = frozenset([before[ip][0]])
+            edits = dict(supplemental_ids=wrong,failed_ids=wrong)
+            with self.assertRaises(dns.ControllerError):
+                plan(r.control)
+        self.assertEqual(f.sink.source(),before)
+        edits = {}
+        f.runtime.managed_plan = plan
+        f.broker.independent_plan = WithdrawalPlanner(**self.private, read_verified=evidence)
+        self.promote(f,360)
+        self.assertEqual(set(f.sink.source()),set(before)-{old})
+        self.assertNotIn(old,f.sink.snapshot()["A"].records)
+        self.assertEqual(f.sink.snapshot()["A"].ttl,60)
+
+
 class Independent(TestCase):
     def test_emergency_start_losing_exclusion_during_probes_cannot_send(self):
         f=bypass.Emergency()

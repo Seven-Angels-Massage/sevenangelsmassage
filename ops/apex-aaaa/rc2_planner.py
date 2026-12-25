@@ -210,3 +210,61 @@ class FollowupPlanner(DirectPlanner):
             additions=set(extra[k])-live.keys()
             combined[k]=sorted(set(ips)|additions)
         return rc2.normalize(combined)
+
+
+@dataclass(frozen=True)
+class SupplementalWithdrawal:
+    """Private verifier output for a fresh, positive retirement decision.
+
+    Authenticate full signed overlap, TTL, source history, the completed
+    health survey and free reservation independently at both planners.
+    Missing or incomplete Globalping evidence cannot authorize removal.
+    """
+    grant: rc2.Grant
+    inventory: dict
+    direct: dict
+    ttl: int
+    expires: float
+    reservation: str
+    supplemental_ids: frozenset
+    failed_ids: frozenset
+    complete: bool
+
+
+class WithdrawalPlanner(DirectPlanner):
+    """Opt-in background only. Requalify the ECS pair at the final observation."""
+    followup = True
+
+    def __init__(self, *, providers, durable, witnesses, read_verified):
+        super().__init__(providers=providers, durable=durable, witnesses=witnesses)
+        self.read_verified = read_verified
+
+    def candidates(self, grant, direct, live, deadlines):
+        for family, addresses in direct.items():
+            for ip in addresses:
+                rc2.require(ip in live and live[ip]["type"] == family and
+                            live[ip].get("comment") == apex_switch.MANAGED[25][family])
+        return direct
+
+    def retirements(self, grants, sources, live, before, deadlines):
+        grant, = grants
+        rc2.require(grant.issue == 25 and not grant.emergency)
+        direct = sources[25]
+        full = {k:tuple(sorted(ip for ip,row in live.items() if row["type"] == k))
+                for k in apex_switch.VALIDATE}
+        note = self.read_verified(grant, deepcopy(full), deepcopy(direct))
+        rc2.require(type(note) is SupplementalWithdrawal and note.grant == grant and
+                    note.inventory == full and note.direct == direct and note.complete is True and
+                    type(note.ttl) is int and note.ttl == apex_switch.TTL and
+                    type(note.expires) in (float,int) and
+                    0 < note.expires - self.witnesses.clock() <= 60 and
+                    type(note.reservation) is str and note.reservation.strip() and
+                    type(note.failed_ids) is type(note.supplemental_ids) is frozenset and
+                    note.failed_ids and note.failed_ids <= note.supplemental_ids)
+        protected = set(direct["A"]) | set(direct["AAAA"]) | set(ordinary.PROTECTED_ADDRESSES)
+        eligible = {before[ip][0]:ip for ip,row in live.items() if ip not in protected
+                    and row.get("comment") == apex_switch.MANAGED[25][row["type"]]}
+        rc2.require(note.supplemental_ids <= eligible.keys() and
+                    len({value[0] for value in before.values()}) == len(before))
+        deadlines.append(note.expires)
+        return {eligible[x] for x in note.failed_ids}

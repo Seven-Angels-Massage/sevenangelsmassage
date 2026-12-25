@@ -96,7 +96,8 @@ async def _paired(batches, tls, guard, deadline):
 class PreparedVM:
     """Prepare TLS once without network traffic. Discard after one attempt, even a hold."""
 
-    def __init__(self):
+    def __init__(self, *, cloudflare_endpoints=None):
+        self._endpoints = cloudflare_endpoints
         require(os.geteuid() != 0)
         self._spent = Lock()
         self._trust = TRUST.stat()
@@ -139,6 +140,12 @@ class PreparedVM:
         with reserve(v4, v6, deadline) as granted:
             require(granted is True and TRUST.stat() == self._trust)
             guard()
+            # Claim before network I/O. Recheck the local WWW and authorization
+            # signals throughout discovery and before starting either family.
+            if g.issue == 4 and self._endpoints is not None:
+                from vm_discovery import confirm
+                confirm(v4, v6, guard, deadline, self._endpoints)
+                guard()
             results = asyncio.run(_paired((v4, v6), self._tls, guard, deadline))
             require(TRUST.stat() == self._trust)
             signed = {}

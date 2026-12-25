@@ -46,6 +46,37 @@ class ImageService(IntegratedService):
     # the heartbeat. Still require exactly one heartbeat before the next
     # 60-second scheduled cycle; measurement remains explicit.
     initial_heartbeat_timeout=55
+    def test_managed_routine_checkpoint_and_outbox(self):
+        # Record exception locations only inside the synthetic packaged test.
+        # Runtime deliberately turns expected admission failures into a hold.
+        # No exception messages, command inputs, addresses or payloads.
+        from warm_runtime import Runtime
+        original = self.runtime.tick
+        def measured(*args, **kwargs):
+            sites = []
+            def trace(frame, event, arg):
+                if frame.f_code is not Runtime.tick.__code__:
+                    return None
+                frame.f_trace_lines = False
+                if event == "exception":
+                    cls, _, tb = arg
+                    path = []
+                    while tb and len(path) < 12:
+                        path.append((Path(tb.tb_frame.f_code.co_filename).name,tb.tb_lineno))
+                        tb = tb.tb_next
+                    sites.append((cls.__name__,path))
+                return trace
+            previous = sys.gettrace()
+            try:
+                sys.settrace(trace)
+                result = original(*args, **kwargs)
+            finally:
+                sys.settrace(previous)
+            print("BROKER_CHECKPOINT",result.status,round(result.elapsed,3),sites[-2:],flush=True)
+            return result
+        self.runtime.tick = measured
+        super().test_managed_routine_checkpoint_and_outbox()
+
     def make_coordinator(self,path):
         return SocketCoordinator(path,self.keys)
 

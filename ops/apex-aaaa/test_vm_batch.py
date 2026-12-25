@@ -178,3 +178,85 @@ class Transport(TestCase):
                               vm._head(vm.ip_address(AAAA[1]), context, lambda:None))
             self.assertEqual(writer.write.call_count, 1)
             self.assertEqual(writer.close.call_count, 3)
+
+
+class LocalDiscovery(TestCase):
+    def test_verify_authority_and_interrupt(self):
+        import vm_discovery as d
+        f = Paired()
+        self.addCleanup(f.doCleanups)
+        f.setUp()
+        prepared = lambda: vm.PreparedVM(cloudflare_endpoints=lambda: (d.policy.BOOTSTRAP, True))
+        def lookup(ip, kind, guard, deadline):
+            guard()
+            return {d.rr.A: A, d.rr.AAAA: AAAA}.get(kind)
+        with patch.object(d.cf, "HEALTHY_START_INTERVAL", 0), patch.object(d, "lookup", side_effect=lookup) as read:
+            f.prepared = prepared()
+            f.measure()
+            self.assertEqual(read.call_count, 24)
+            f.calls.clear()
+            f.sign.reset_mock()
+            for reason in ("changed", "pressure", "revoked"):
+                f.prepared = prepared()
+                f.ready = f.active = True
+                def interrupt(*args):
+                    f.ready = reason != "pressure"
+                    f.active = reason != "revoked"
+                    return () if reason == "changed" else lookup(*args)
+                read.side_effect = interrupt
+                self.assertRaises(w.dns.ControllerError, f.measure)
+                self.assertFalse(f.calls)
+                f.sign.assert_not_called()
+            self.assertEqual(f.done, 4)
+
+    def test_signed_metadata_and_answer_scope(self):
+        import vm_discovery as d
+        import dns.rrset
+        import dns.message
+        import dns.flags
+        def reply(q, ip, timeout):
+            r = dns.message.make_response(q)
+            r.flags |= dns.flags.AA
+            name = d.cf.SOURCE_OWNER
+            r.answer.append(dns.rrset.from_text(name, 300, "IN", "A", *A))
+            if case != "unsigned":
+                expiry = 1 if case == "expired" else 2000000000
+                r.answer.append(dns.rrset.from_text(name, 300, "IN", "RRSIG",
+                     f"A 13 3 300 {expiry} 0 1 {d.policy.OWNER} YQ=="))
+            if case == "non-authoritative":
+                r.flags &= ~dns.flags.AA
+            return r
+        with patch.object(d.dns.query, "tcp", side_effect=reply), patch.object(d, "time", return_value=1800000000):
+            args = ("127.0.0.1", d.rr.A, lambda:None, monotonic()+2)
+            case = "ok"
+            self.assertEqual(d.lookup(*args), A)
+            for case in ("expired", "unsigned", "non-authoritative"):
+                self.assertRaises(w.dns.ControllerError, d.lookup, *args)
+
+    def test_read_only_route_diagnosis_distinguishes_absence_from_failure(self):
+        import qualify_rc2_route as q
+        with patch.object(q.rc2,"cloudflare_pair",return_value=dict(A=A,AAAA=AAAA)), \
+             patch.object(q.ipv6_witness,"no_local_ipv6_route",side_effect=[True,False]), \
+             patch.object(q.candidate_https,"_probe",side_effect=[True,False]) as probe:
+            self.assertEqual(q.diagnose(),dict(native6=["native-route-absent","https-held"],
+                                               admission=False,writes=0))
+            self.assertEqual(probe.call_count,2)
+
+    def test_pressure_gaps_and_www_priority(self):
+        from vm_discovery import Headroom
+        for signal in ((45,0,0,240000),(0,15,0,240000),(0,0,35,240000),
+                       (0,0,0,189999), (0,float("nan"),0,240000), None):
+            clear = True
+            sample = (15,2,3,240000)
+            gate = Headroom(lambda:clear, lambda:sample, clock=lambda:t)
+            for t in (0,2,5,7):
+                self.assertFalse(gate())
+            t = 9
+            self.assertTrue(gate())
+            clear = signal is not None
+            if clear:
+                sample = signal
+            self.assertFalse(gate())
+            clear = True
+            sample = (15,2,3,240000)
+            self.assertFalse(gate())

@@ -51,10 +51,16 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          if [[ "$(git log -1 --format=%s)" == 'Separate Philippine discovery evidence and bound public probe inventory' &&
-                "$(git rev-parse HEAD^)" == '2d8d2da912fd53d048f302688f487db0b2ecea6a' ]]; then
+          if [[ "$(git log -1 --format=%s)" == 'Qualify isolated RC2 discovery, Philippine evidence and broker lifecycle' &&
+                "$(git rev-parse HEAD^)" == '572bf10f9117d65c3c96fc4a83f0352ecb91d3d6' ]]; then
             python -m pip install --disable-pip-version-check --no-input -r ops/apex-aaaa/requirements.txt
-            python -u ops/apex-aaaa/qualify_bunny_country.py
+            python -u ops/apex-aaaa/qualify_bunny_country.py | tee "$RUNNER_TEMP/ph-comparison"
+            python -u ops/apex-aaaa/qualify_rc2_route.py
+            if ! grep -q '"result": "comparison-only"' "$RUNNER_TEMP/ph-comparison"; then
+              echo "::warning::Philippine evidence held. Inspect BUNNY_PH_COMPARISON."
+            fi
+          else
+            echo "No new Philippine measurement authorized on this revision."
           fi
 
   checks:

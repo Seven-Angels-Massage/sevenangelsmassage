@@ -253,3 +253,61 @@ class Rounds(TestCase):
                     else:
                         with self.assertRaises(dns.ControllerError):
                             self.verify(state,4)
+
+
+class PrivateTickets(TestCase):
+    def setUp(self):
+        from tempfile import TemporaryDirectory
+        from pathlib import Path
+        from contextlib import closing
+        self.path = Path(self.enterContext(TemporaryDirectory())) / "private.db"
+        with closing(sqlite3.connect(self.path)) as db:
+            db.execute(readers.BrokerTickets.schema)
+        self.now = 1000
+        self.open = lambda: readers.BrokerTickets(self.path, now=lambda:self.now)
+        self.g = w.Grant("actions",1,"revision",4,"signed")
+        self.nonce = "a"*48
+
+    def test_one_cross_connection_winner_and_no_implicit_reset(self):
+        from concurrent.futures import ThreadPoolExecutor
+        ledger = self.open()
+        g, n = self.g, self.nonce
+        self.assertTrue(ledger.issue(g,n,2000))
+        self.assertFalse(ledger.consume(replace(g,owner="northflank"),n))
+        self.assertFalse(ledger.consume(replace(g,epoch=2),n))
+        with ThreadPoolExecutor(8) as pool:
+            self.assertEqual(sum(pool.map(lambda _:self.open().consume(g,n),range(8))),1)
+        self.assertFalse(self.open().issue(g,n,3000))
+        self.path.unlink()
+        self.assertFalse(ledger.consume(g,n))
+        self.assertFalse(self.path.exists())
+
+    def test_expiry_and_reversal(self):
+        ledger=self.open()
+        self.assertTrue(ledger.issue(self.g,self.nonce,2000))
+        for self.now in (999,2000,2001):
+            self.assertFalse(ledger.consume(self.g,self.nonce))
+
+    def test_verified_receipts_require_live_ticket_on_both_owners(self):
+        for owner in ("actions","northflank"):
+            r=Rounds()
+            self.addCleanup(r.doCleanups)
+            r.setUp()
+            r.actor=owner
+            r.consume=self.open().consume
+            reader=readers.compose(actor=owner,**r.opts)
+            state=dict(epoch=r.epoch,owner=owner,observed=r.control,active=None)
+            for issue in (4,25):
+                for revoked in (True,False):
+                    g=r.current(issue)
+                    reader.qualify(g)
+                    nonce=r.pending[issue]["local"].batch.request
+                    self.assertTrue(self.open().issue(g,nonce,2000))
+                    if revoked:
+                        self.assertTrue(self.open().revoke(g,nonce))
+                        with self.assertRaises(dns.ControllerError):
+                            r.verify(state,issue)
+                    else:
+                        self.assertEqual(r.verify(state,issue),r.pairs[issue])
+                    self.assertFalse(self.open().consume(g,nonce))
+            r.doCleanups()
