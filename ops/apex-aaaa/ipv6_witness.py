@@ -140,12 +140,28 @@ def _oidc_url(value):
 
 def fetch(*, environ=None, clock=monotonic, wall_clock=time):
     """One short-lived OIDC -> STS -> service-audience ID token -> fresh GET."""
+    return _federate(environ, clock, wall_clock, SERVICE, BUDGET, False)
+
+
+def diagnostic_token(actor, audience, seconds, *, environ=None):
+    """Keyless, short-lived private test invocations only. Never select main."""
+    env = os.environ if environ is None else environ
+    expected = {"actions": (PROVIDER, INVOKER), "northflank": (NF_PROVIDER, NF_INVOKER)}
+    if (actor not in expected or selected_profile(env) != expected[actor]
+            or not isinstance(audience, str) or not re.fullmatch(
+                r"https://sam-apex-rc2-[a-f0-9]{12}-796339105798[.]us-central1[.]run[.]app", audience)
+            or not 0 < seconds <= 30):
+        raise ValueError("Isolated witness profile held")
+    return _federate(env, monotonic, time, audience, min(seconds, BUDGET), True)
+
+
+def _federate(environ, clock, wall_clock, audience, budget, token_only):
     env = os.environ if environ is None else environ
     profile = selected_profile(env)
     if profile is None:
         raise ValueError("Witness identity context not allowed")
     provider, invoker = profile
-    deadline = clock() + BUDGET
+    deadline = clock() + budget
     opener = urllib.request.build_opener(NoRedirect())
 
     def call(url, *, token=None, body=None):
@@ -188,8 +204,10 @@ def fetch(*, environ=None, clock=monotonic, wall_clock=time):
     del oidc
     identity = call("https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/"
                     + quote(invoker, safe="@.") + ":generateIdToken",
-                    token=access, body={"audience": SERVICE, "includeEmail": True})["token"]
+                    token=access, body={"audience": audience, "includeEmail": True})["token"]
     del access
+    if token_only:
+        return identity
     return call(SERVICE + "/probe", token=identity)
 
 

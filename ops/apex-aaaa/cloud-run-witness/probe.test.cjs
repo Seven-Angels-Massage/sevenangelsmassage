@@ -81,3 +81,5 @@ test('standalone witness launcher contains the reviewed DNS codec',()=>{
   assert.equal(typeof sandbox.module.exports.signedWitness,'function');
   assert.equal(sandbox.module.exports.provision({}),null);
 });
+
+require("./replay.test.cjs");

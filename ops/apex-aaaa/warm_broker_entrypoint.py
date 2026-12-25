@@ -141,6 +141,13 @@ def stage_private(*, origin, actor, admission_key, read_states, expected_epoch,
     return receipt
 
 
+def assemble_rc2(*, actor, witness_config, **components):
+    """Same authenticated path for a resident or Actions host, with no legacy fallback."""
+    from rc2_host import Host
+    witnesses = Host(actor=actor, **witness_config)
+    return assemble(actor=actor, witnesses=witnesses, **components)
+
+
 def main(argv=None):
     # The image has no production installer or activation path.
     print("Broker candidate not enrolled; live execution disabled.", file=sys.stderr)

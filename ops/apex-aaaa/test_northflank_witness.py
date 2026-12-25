@@ -157,3 +157,18 @@ class NorthflankWitness(TestCase):
                 self.assertEqual(all(k in env for k in (witness.ENABLE,witness.RUNTIME,witness.NF_TOKEN_FILE)),allowed)
                 self.assertFalse(any(k in env for k in witness.OIDC_ENV))
                 if allowed: self.assertEqual(witness.selected_profile(env),(witness.NF_PROVIDER,witness.NF_INVOKER))
+
+
+class ControllerIdentity(TestCase):
+    def test_federation_restricted_to_diagnostic_service_and_matching_actor(self):
+        dest="https://sam-apex-rc2-0123456789ab-796339105798.us-central1.run.app"
+        gh={**context(), witness.OIDC_ENV[0]:"https://pipelines.actions.githubusercontent.com/token",
+            witness.OIDC_ENV[1]:"fixture"}
+        nf=nf_env("/test")
+        with patch.object(witness,"_federate",return_value="fixture") as call:
+            for actor,env in (("actions",gh),("northflank",nf)):
+                self.assertEqual(witness.diagnostic_token(actor,dest,5,environ=env),"fixture")
+                self.assertRaises(ValueError,witness.diagnostic_token,actor,witness.SERVICE,5,environ=env)
+                self.assertRaises(ValueError,witness.diagnostic_token,actor,dest+".example",5,environ=env)
+                self.assertRaises(ValueError,witness.diagnostic_token,actor,dest,5,environ=nf if env is gh else gh)
+            self.assertEqual(call.call_count,2)

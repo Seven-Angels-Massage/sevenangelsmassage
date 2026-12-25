@@ -192,3 +192,29 @@ class Integration(TestCase):
             reply.iter_raw.return_value=[b"x"*16385]
             self.assertRaises(RuntimeError,client,b"{}",2)
             self.assertEqual(post.call_count,7)
+
+    def test_host_rebuilds_pair_and_submits_only_verified_evidence(self):
+        from rc2_host import Host
+        for actor in ("actions", "northflank"):
+            self.g = replace(self.g,owner=actor)
+            submit = Mock(return_value=True)
+            region = reader.Binding("ph", public(self.ph), Mock(side_effect=AssertionError))
+            host = Host(actor=actor,current=lambda n:self.g,reserve=lambda *_:nullcontext(True),
+                source_ready=lambda:True,sign=self.caller.sign,vm_deployment="vm-shadow",
+                vm_key=public(self.vm),vm_send=self.on_vm,post=self.post,run_key=public(self.run),
+                regional=region,submit=submit)
+            def local(batch,guard,end):
+                guard()
+                return w.Receipt(batch,tuple((ip,"pass") for ip in batch.addresses))
+            with patch("rc2_host.native",local),patch.object(w,"cloudflare_pair",return_value=self.pair):
+                for _ in range(2):
+                    self.prepared=vm_batch.PreparedVM()
+                    self.assertEqual(host.qualify(self.g),self.pair)
+                a,b=submit.call_args_list
+                self.assertNotEqual(a.args[1].batch.request,b.args[1].batch.request)
+                self.assertEqual(set(b.args[2]),{"vm4","vm6","cloud-run6"})
+                self.prepared=vm_batch.PreparedVM()
+                submit.return_value=False
+                self.assertRaises(w.dns.ControllerError,host.qualify,self.g)
+                self.assertRaises(w.dns.ControllerError,host.qualify,replace(self.g,epoch=6))
+                self.assertEqual(submit.call_count,3)
