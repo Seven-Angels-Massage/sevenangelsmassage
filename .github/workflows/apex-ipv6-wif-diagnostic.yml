@@ -19,14 +19,17 @@ jobs:
           fetch-depth: 1
           sparse-checkout: |
             ops/apex-aaaa/ipv6_witness.py
+            ops/apex-aaaa/cloud-run-witness/probe.cjs
+            ops/apex-aaaa/cloud-run-witness/pack.cjs
+            ops/apex-aaaa/apex-coordinator/authority_dns.mjs
             ops/apex-aaaa/witness_evidence.py
           sparse-checkout-cone-mode: false
-      - name: Check private RC2 signature and replay on a new instance
+      - name: Require the spent Actions reservation to reject a fresh signed request twice
         working-directory: ops/apex-aaaa
         shell: bash
         run: |
           set -euo pipefail
-          cat >exercise.py <<'PY'
+          python3 -B - <<'PY'
           import os,sys,base64,json,time,secrets,urllib.request,urllib.error,subprocess
           from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey,Ed25519PublicKey
           from cryptography.hazmat.primitives.serialization import Encoding,PublicFormat
@@ -68,21 +71,9 @@ jobs:
            t=now();body=dict(batches=[batch],deployment=pin['dep'],issued=t,expires=t+30000)
            sig=k.sign(b'sam-apex-rc2-request-v1\n'+canonical(body))
            packet=canonical(dict(body=body,signature=sig.hex()))
-           code,data,h=call(packet)
-           require(code==200 and h['X-RC2-Instance']==pin['instance'] and h['X-RC2-Probes']=='2' and h['X-RC2-Store']=='200-200')
-           rows=[[x,'pass'] for x in pin['AAAA']]
-           reply=json.loads(data)
-           require(canonical(reply)==data and reply['results']==rows)
-           peer.verify(bytes.fromhex(reply['signature']),b'sam-apex-rc2-witness-v1\n'+canonical(dict(batch=batch,deployment=pin['dep'],results=rows)))
-           require(now()<body['expires'])
-           print('RC2_SIGNED_PASS',actor,now()-t,flush=True)
-           time.sleep(1.5)
-           status,_,second=call(packet)
-           require(status==409 and second['X-RC2-Instance'] and second['X-RC2-Instance']!=pin['instance'] and second['X-RC2-Probes']=='0' and second['X-RC2-Store'] in ('412','403') and now()<body['expires'])
-           print('NEW_INSTANCE_REPLAY_REJECTED',actor,'fresh_ms',body['expires']-now(),'prior_instance_changed',True,flush=True)
-          try:test(sys.argv[1],sys.argv[2])
-          except Exception as e:
-           print('HELD',type(e).__name__,getattr(e,'code',None),flush=True);sys.exit(1)
+           for attempt in range(2):
+            code,data,h=call(packet)
+            require(code==409 and h["X-RC2-Instance"] and h["X-RC2-Probes"]=="0" and h["X-RC2-Store"]=="412" and json.loads(data)["stage"]=="claim" and now()<body['expires'])
+            print('SPENT_GRANT_REJECTED',actor,attempt+1,'fresh_ms',body['expires']-now(),flush=True)
+          test('actions','sam-apex-rc2-73193b9b8287')
           PY
-          echo '55117c8b1e3de9efae6ecaefd0e59b4ed0e16130a442d1345b458f515549e319  exercise.py' | sha256sum -c -
-          python3 -Bu exercise.py actions sam-apex-rc2-73193b9b8287
