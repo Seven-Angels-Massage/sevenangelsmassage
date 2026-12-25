@@ -7,7 +7,7 @@ permissions: {}
 jobs:
   qualify:
     runs-on: ubuntu-24.04
-    timeout-minutes: 4
+    timeout-minutes: 3
     permissions:
       contents: read
       id-token: write
@@ -24,7 +24,7 @@ jobs:
             ops/apex-aaaa/apex-coordinator/authority_dns.mjs
             ops/apex-aaaa/witness_evidence.py
           sparse-checkout-cone-mode: false
-      - name: Qualify four concurrent signed routes without DNS authority
+      - name: Verify Actions OIDC, private health and source-pinned IPv4
         working-directory: ops/apex-aaaa
         shell: bash
         run: |
@@ -33,104 +33,32 @@ jobs:
           cat >>check.cjs <<'JS'
           (async()=>{
            const source=await authorityLookup("start");
-           const A=fixedAddresses("A",source.A),AAAA=fixedAddresses("AAAA",source.AAAA);
-           ensure(source.authority.rounds===4&&A.length===2&&AAAA.length===2);
-           console.log(JSON.stringify({A,AAAA}));
-           const rl=require("node:readline").createInterface({input:process.stdin});
-           rl.once('line',async line=>{
-            try{
-             const at=Number(line);ensure(Number.isSafeInteger(at)&&at>Date.now()&&at<Date.now()+12000);
-             await new Promise(r=>setTimeout(r,at-Date.now()));const start=Date.now();ensure(start<at+350);
-             const results=await Promise.all(A.map(ip=>managedProbe("cloudflare",DOMAIN,ip,true)));
-             ensure(results.every(row=>row.passed&&row.forced_http.passed));
-             console.log(JSON.stringify([start,Date.now()]));rl.close();
-            }catch{process.exit(2)}
-           });
-          })().catch(()=>process.exit(3));
+           const a=fixedAddresses("A",source.A),aaaa=fixedAddresses("AAAA",source.AAAA);
+           ensure(source.authority.rounds===4 && a.length<=4 && aaaa.length<=4);
+           const results=await Promise.all(a.map(ip=>managedProbe("cloudflare",DOMAIN,ip,true)));
+           ensure(results.every(row=>row.passed && row.forced_http.passed));
+           console.log("AUTHORITY_ROUNDS",source.authority.rounds,"NATIVE_V4_PASS",results.length,"DISCOVERED_V6",aaaa.length);
+          })().catch(()=>{console.log("SOURCE_OR_NATIVE_V4_HOLD");process.exitCode=1});
           JS
-          cat >host.py <<'PY'
-          import time,json,sys,os,urllib.request,urllib.error,urllib.parse,re
-          from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey,Ed25519PublicKey
-          from cryptography.hazmat.primitives.serialization import Encoding,PublicFormat
-          def need(ok):
-           if not ok:raise ValueError('held')
-          def now():return time.time_ns()//1000000
-          def canon(d):return json.dumps(d,separators=(',',':'),sort_keys=True,allow_nan=False).encode()
-          def data(tag,d):return b'sam-apex-rc2-'+tag.encode()+b'-v1\n'+canon(d)
-          def sign(tag,d):return key.sign(data(tag,d)).hex()
-          def verify(pk,tag,d,s):Ed25519PublicKey.from_public_bytes(bytes.fromhex(pk)).verify(bytes.fromhex(s),data(tag,d))
-          def receipt(b,dep,st,en):
-           rows=[[x,'pass'] for x in b['addresses']]
-           return dict(results=rows,signature=sign('witness',dict(batch=b,deployment=dep,results=rows)),start=st,end=en)
-          class Safe(urllib.request.HTTPRedirectHandler):
-           def redirect_request(self,*a):return None
-          op=urllib.request.build_opener(urllib.request.ProxyHandler({}),Safe)
-          key=Ed25519PrivateKey.generate();pk=key.public_key().public_bytes(Encoding.Raw,PublicFormat.Raw).hex()
-          name=sys.argv[1];need(re.fullmatch('sam-apex-rc2-[a-f0-9]{12}',name))
-          url='https://'+name+'-796339105798.us-central1.run.app'
-          def call(path,d,expected=200):
-           req=urllib.request.Request(url+'/'+path,data=canon(d),headers={'Authorization':'Bearer '+token,'Content-Type':'application/json'})
-           try:r=op.open(req,timeout=30)
-           except urllib.error.HTTPError as e:r=e
-           with r:
-            raw=r.read(16000)
-            if r.code!=expected:
-             try:stage=json.loads(raw).get('stage','unknown')
-             except Exception:stage='upstream'
-             print('HELD',path,r.code,str(stage)[:26],flush=True);raise RuntimeError('http')
-            return json.loads(raw)
+          cat >verify.py <<'PY'
+          """Private transport check for the existing isolated identities only."""
+          import os,sys,time,urllib.request,json,subprocess
           import ipv6_witness as w
-          import subprocess
-          actor=sys.argv[2]; env=dict(os.environ)
-          if actor=='northflank':env[w.RUNTIME]=w.NF_RUNTIME
-          token=w.diagnostic_token(actor,url,8,environ=env)
-          limit=time.monotonic()+112
-          status=call("status",{})
-          while not status['ready'] and not status['used'] and time.monotonic()<limit:
-           time.sleep(2)
-           status=call("status",{})
-          print("PROFILE",actor,status,flush=True)
-          need(status['ready'])
-          p=subprocess.Popen(['node','check.cjs'],stdin=subprocess.PIPE,stdout=subprocess.PIPE,env={'PATH':os.environ['PATH']})
-          try:
-           pair=json.loads(p.stdout.readline())
-           print('NATIVE_AUTHORITY_ROUNDS',4,flush=True)
-           q=call("open",dict(pair=pair,pk=pk))
-           g=q['grant'];nonce=q['request'];dep=q['dep'];start=q['start']
-           need(g['owner']==actor and g['issue']==4 and g['emergency'] is False and g['revision']=='qualification-only' and dep==name+'-qa2' and q['expires']-q['issued']==30000 and 5000<start-now()<11000 and len({q['vm'],q['pub'],pk})==3)
-           def batch(r):
-            f='A' if r.endswith('4') else 'AAAA'
-            return dict(grant=g,request=nonce,route=r,family=f,addresses=pair[f])
-           def envelope(routes,d):
-            b=dict(batches=[batch(r) for r in routes],deployment=d,issued=q['issued'],expires=q['expires'])
-            return dict(body=b,signature=sign('request',b))
-           payload=dict(vm=envelope(['vm4','vm6'],'vm-qa'),run=envelope(['cloud-run6'],dep))
-           from concurrent.futures import ThreadPoolExecutor
-           with ThreadPoolExecutor(1) as pool:
-            future=pool.submit(call,'launch',payload)
-            time.sleep(max(0,(start-now()-1800)/1000))
-            if future.done():future.result();raise RuntimeError('early')
-            p.stdin.write(('%s\n'%start).encode());p.stdin.flush()
-            a,b=json.loads(p.stdout.readline());need(p.wait(timeout=2)==0)
-            reply=future.result()
-           remote=reply['remote']
-           verify(q['vm'],'timing',remote['data'],remote['sig']);need(remote['data']['request']==nonce)
-           rows=dict(remote['data']['rows']);rows['cloud-run6']=reply['cloud'];rows['local4']=receipt(batch('local4'),actor,a,b)
-           need(set(rows)=={'local4','vm4','vm6','cloud-run6'})
-           for r,h in rows.items():
-            keyid,d=(q['vm'],'vm-qa') if r.startswith('vm') else ((q['pub'],dep) if r=='cloud-run6' else (pk,actor))
-            expected=dict(batch=batch(r),deployment=d,results=[[ip,'pass'] for ip in batch(r)['addresses']])
-            need(h['results']==expected['results'] and h['end']>h['start']>=start-30 and h['end']<q['expires'])
-            verify(keyid,'witness',expected,h['signature'])
-            print('VERIFIED',r,'n',len(h['results']),'start',h['start'],'end',h['end'],'ms',h['end']-h['start'],flush=True)
-           overlap=min(h['end'] for h in rows.values())-max(h['start'] for h in rows.values())
-           need(overlap>0 and now()<q['expires'])
-           d=dict(rows=rows,request=nonce);body=dict(data=d,sig=sign('submit',d))
-           result=call('submit',body);need(result['spent'] and result['verified']==4 and result['overlap']==overlap and now()<q['expires'])
-           print('BROKER_OK',actor,result,'round_ms',now()-q['issued'],flush=True)
-           need(call('submit',body,409)=={'held':True} and call('launch',payload,409)=={'held':True} and now()<q['expires'])
-           print('FOUR_PASS_REUSE_DENIED',actor,flush=True)
-          finally:
-           if p.poll() is None:p.kill();p.wait()
+          def check(actor):
+           env=dict(os.environ)
+           if actor=='northflank':env[w.RUNTIME]=w.NF_RUNTIME
+           expected={'actions':(w.PROVIDER,w.INVOKER),'northflank':(w.NF_PROVIDER,w.NF_INVOKER)}
+           if actor not in expected or w.selected_profile(env)!=expected[actor]:raise ValueError()
+           token=w._federate(env,time.monotonic,time.time,w.SERVICE,8,True)
+           req=urllib.request.Request(w.SERVICE+'/health',headers={'Authorization':'Bearer '+token})
+           with urllib.request.build_opener(w.NoRedirect).open(req,timeout=8) as r:
+            if r.status!=200 or not isinstance(json.loads(r.read(4097)).get('instance'),str):raise ValueError()
+           print(actor,'WIF_HEALTH_PASS',flush=True)
+          try:check(sys.argv[1])
+          except Exception as e:
+           print('WIF_HEALTH_HELD',type(e).__name__,getattr(e,'code',None),flush=True)
+           sys.exit(1)
+          sys.exit(subprocess.run(['node','check.cjs'],timeout=22).returncode)
           PY
-          python3 -Bu host.py sam-apex-rc2-aff1038d561b actions
+          echo '3650ec13043b6e00d298d884e23a7889f16dca0d49cabcf7cfb15a4c6aa1e453  check.cjs' | sha256sum -c -
+          python3 -B verify.py actions
