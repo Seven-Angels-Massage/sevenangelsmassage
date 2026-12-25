@@ -15,66 +15,50 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
+          ref: 572bf10f9117d65c3c96fc4a83f0352ecb91d3d6
+          fetch-depth: 1
           sparse-checkout: |
             ops/apex-aaaa/ipv6_witness.py
+            ops/apex-aaaa/cloud-run-witness/probe.cjs
+            ops/apex-aaaa/cloud-run-witness/pack.cjs
+            ops/apex-aaaa/apex-coordinator/authority_dns.mjs
             ops/apex-aaaa/witness_evidence.py
           sparse-checkout-cone-mode: false
-      - name: Qualify final controller witness transport and admission helper
+      - name: Verify Actions OIDC, private health and source-pinned IPv4
+        working-directory: ops/apex-aaaa
         shell: bash
         run: |
-          PYTHONPATH=ops/apex-aaaa python3 -B - <<'PY'
-          import json
-          import socket
-          import time
-          import urllib.error
+          set -euo pipefail
+          node cloud-run-witness/pack.cjs | sed '/^function signedWitness/,$d' >check.cjs
+          cat >>check.cjs <<'JS'
+          (async()=>{
+           const source=await authorityLookup("start");
+           const a=fixedAddresses("A",source.A),aaaa=fixedAddresses("AAAA",source.AAAA);
+           ensure(source.authority.rounds===4 && a.length<=4 && aaaa.length<=4);
+           const results=await Promise.all(a.map(ip=>managedProbe("cloudflare",DOMAIN,ip,true)));
+           ensure(results.every(row=>row.passed && row.forced_http.passed));
+           console.log("AUTHORITY_ROUNDS",source.authority.rounds,"NATIVE_V4_PASS",results.length,"DISCOVERED_V6",aaaa.length);
+          })().catch(()=>{console.log("SOURCE_OR_NATIVE_V4_HOLD");process.exitCode=1});
+          JS
+          cat >verify.py <<'PY'
+          """Private transport check for the existing isolated identities only."""
+          import os,sys,time,urllib.request,json,subprocess
           import ipv6_witness as w
-          from witness_evidence import corroborates
-          import os
-          assert w.identity_profile(os.environ) == (w.PROVIDER, w.INVOKER), "diagnostic context did not select isolated trust"
-          print("DIAGNOSTIC_IDENTITY_PROFILE_PASS", flush=True)
-
-          def request():
-              began = time.monotonic()
-              try:
-                  response = w.fetch()
-              except Exception as exc:
-                  # Never expose a URL, JWT, response body or authorization header.
-                  print(json.dumps({"request_error":type(exc).__name__,
-                                    "http":getattr(exc, "code", None)}), flush=True)
-                  raise
-              print(json.dumps({"auth_plus_probe_seconds":round(time.monotonic()-began,6),
-                                "instance":response.get("instance"),
-                                "server_ms":response.get("server_ms"),
-                                "curl_count":len(response.get("results", [])),
-                                "all_passed":response.get("passed")}), flush=True)
-              return response
-
-          witness = w.ParallelWitness(request=request)
-          assert witness._ready.wait(w.BUDGET), "witness deadline exceeded"
-          response = witness._response
-          assert response and response.get("passed") is True, "witness request failed"
-          cf = next(s["values"] for s in response["discovery"] if s["label"]=="cloudflare")
-          bunny = next(s["values"] for s in response["discovery"] if s["label"]=="bunny")
-          assert witness.matches("cloudflare", cf) and witness.matches("bunny", bunny)
-          assert not witness.matches("cloudflare", cf + ["2001:4860:4860::8888"])
-          assert witness.validate_cloudflare(cf, lambda _: False,
-                                              no_route=lambda _: False) == "AAAA_HTTPS_HOLD"
-          route = {ip:w.no_local_ipv6_route(ip) for ip in cf}
-          if all(route.values()):
-              assert witness.validate_cloudflare(cf, lambda _: False) is None
-              actual = "native curl accepted only on confirmed absent local route"
-          else:
-              actual = "local route present; no absent-route claim"
-          print(json.dumps({"kernel_no_route":route,"route_gate":actual,
-                            "witness_cloudflare":cf,"witness_bunny":bunny}), flush=True)
-          try:
-              local = sorted({row[4][0] for row in
-                              socket.getaddrinfo("www.sevenangelsmassage.com", 443,
-                                                 socket.AF_INET6, socket.SOCK_STREAM)})
-              print(json.dumps({"runner_recursive_cloudflare":local,
-                                "sets_match":corroborates("cloudflare",local,response),
-                                "note":"recursive observation only, not trusted DNS quorum"}),flush=True)
-          except OSError:
-              print("Runner recursive observation unavailable; not controller admission.",flush=True)
-          print("CONTROLLER_WITNESS_TRANSPORT_PASS",flush=True)
+          def check(actor):
+           env=dict(os.environ)
+           if actor=='northflank':env[w.RUNTIME]=w.NF_RUNTIME
+           expected={'actions':(w.PROVIDER,w.INVOKER),'northflank':(w.NF_PROVIDER,w.NF_INVOKER)}
+           if actor not in expected or w.selected_profile(env)!=expected[actor]:raise ValueError()
+           token=w._federate(env,time.monotonic,time.time,w.SERVICE,8,True)
+           req=urllib.request.Request(w.SERVICE+'/health',headers={'Authorization':'Bearer '+token})
+           with urllib.request.build_opener(w.NoRedirect).open(req,timeout=8) as r:
+            if r.status!=200 or not isinstance(json.loads(r.read(4097)).get('instance'),str):raise ValueError()
+           print(actor,'WIF_HEALTH_PASS',flush=True)
+          try:check(sys.argv[1])
+          except Exception as e:
+           print('WIF_HEALTH_HELD',type(e).__name__,getattr(e,'code',None),flush=True)
+           sys.exit(1)
+          sys.exit(subprocess.run(['node','check.cjs'],timeout=22).returncode)
           PY
+          echo '3650ec13043b6e00d298d884e23a7889f16dca0d49cabcf7cfb15a4c6aa1e453  check.cjs' | sha256sum -c -
+          python3 -B verify.py actions
