@@ -51,20 +51,47 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          if [[ "$(git log -1 --format=%s)" == 'Bind RC2 reservations and retirement proof, isolate PH network coverage' &&
-                "$(git rev-parse HEAD^)" == '110ea342f29231ff2c65f27027e73445fb7f4a13' ]]; then
+          if [[ "$(git log -1 --format=%s)" == 'Verify signed retirement and independent emergency persistence in RC2 isolation' &&
+                "$(git rev-parse HEAD^)" == '65bdff3c7d7b43e569f1e14eb1a82dca0cb4338b' ]]; then
             python -m pip install --disable-pip-version-check --no-input -r ops/apex-aaaa/requirements.txt
-            python -u ops/apex-aaaa/qualify_ph_networks.py | tee "$RUNNER_TEMP/ph-coverage"
-            if ! grep -q '"coverage": "diagnostic-only"' "$RUNNER_TEMP/ph-coverage"; then
-              echo "::warning::Country network coverage held. Inspect PH_NETWORK_CHECK."
+            python -u ops/apex-aaaa/qualify_ph_ipv6.py | tee "$RUNNER_TEMP/ph-coverage"
+            if ! grep -q '"coverage": "comparison-only"' "$RUNNER_TEMP/ph-coverage"; then
+              echo "::warning::Country network coverage held. Inspect PH_V6_PREFLIGHT."
             fi
           else
             echo "No new Philippine measurement authorized on this revision."
           fi
 
+  ledger-rehearsal:
+    name: Test isolated PostgreSQL emergency ledger
+    if: github.event_name == 'pull_request' && github.event.pull_request.number == 45
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+          sparse-checkout: ops/apex-aaaa
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: "3.12"
+      - name: Test transactions on an ephemeral local socket with no TCP listener
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m pip install --disable-pip-version-check --no-input -r ops/apex-aaaa/requirements.txt 'psycopg[binary]==3.2.9'
+          export PATH="$(pg_config --bindir):$PATH"
+          root="$(mktemp -d "$RUNNER_TEMP/rc2-pg.XXXXXXXX")"
+          initdb -D "$root/db" --auth-local=peer --auth-host=reject --no-locale -E UTF8
+          pg_ctl -D "$root/db" -o "-h '' -k $root" -l "$root/server.log" -w start
+          trap 'pg_ctl -D "$root/db" -m fast -w stop' EXIT
+          python ops/apex-aaaa/qualify_postgres.py "$root"
+
   checks:
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 8
     steps:
       - name: Check out controller only
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6

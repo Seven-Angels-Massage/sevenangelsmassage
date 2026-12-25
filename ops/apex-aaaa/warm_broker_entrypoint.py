@@ -47,12 +47,20 @@ class Components:
 def assemble(*, actor, rpc, providers, read_states, read_controls, probes,
              controlled_discover, managed_history, source_ready, minimum_ttl,
              verify_bunny_mirror, now, start_token, send_chat, heartbeat,
-             witnesses=None, rc2_planner=None):
+             witnesses=None, rc2_planner=None, publication_history=None, retirement_only=False):
     """Use authenticated broker RPC and read-only inventory for every component."""
     if actor not in ("actions", "northflank"):
         raise ValueError("Invalid broker actor")
     readers = read_only(providers)
     durable = Durable(rpc, providers=readers, read_controls=read_controls)
+    if retirement_only and publication_history is None:
+        raise ValueError("Background retirement needs signed publication history")
+    if publication_history is not None:
+        if witnesses is None or rc2_planner is not None:
+            raise ValueError("Ambiguous RC2 publication reader")
+        from rc2_history import planner as make_planner
+        rc2_planner = make_planner(providers=readers, durable=durable, witnesses=witnesses,
+                                  history=publication_history, background=retirement_only)
     if witnesses is None and rc2_planner is not None:
         raise ValueError("RC2 requires both witness and routine capabilities")
     if witnesses is not None:

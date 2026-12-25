@@ -101,7 +101,7 @@ class Rounds(TestCase):
                 with self.assertRaises(dns.ControllerError):
                     self.verify(state,n)
 
-    def build(self,actor):
+    def build(self,actor,**history_options):
         f = service.IntegratedService()
         f.actor, f.replay_only = actor, True
         def make(path):
@@ -122,7 +122,7 @@ class Rounds(TestCase):
             read_controls=f.sink.controls, probes=f.probes, controlled_discover=None,
             managed_history=lambda n:(),source_ready=lambda:True,minimum_ttl=lambda:60,
             verify_bunny_mirror=None, now=lambda:f.fixed_now, start_token="synthetic",
-            send_chat=None, heartbeat=None, witnesses=reader)
+            send_chat=None, heartbeat=None, witnesses=reader, **history_options)
         f.runtime = comp.runtime
         return f
 

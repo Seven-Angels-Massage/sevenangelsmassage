@@ -155,3 +155,26 @@ The existing maintenance_review standalone package pin covers the historical
 probe launcher only. The separate RC2 application and conditional replay
 modules require their own integrity review. Their hashes alone do not prove
 that an installed service uses those modules or has the correct role bindings.
+
+### December 26 • Isolated release checks
+
+Both controller and broker can independently verify signed publisher snapshots with
+`rc2_history.Published`. Inject a trusted latest-only reader and pinned verification
+key. Check both provider sets, TTL 60, exact record IDs, grant, origin and validity.
+Use the normal planner for direct overlap and a separate routine-only pass for
+supplemental removal. The latter requires two consecutive complete, separately
+budgeted surveys and the existing five-minute stability and witness checks.
+No idle provider or Globalping requests are made by the reader. Missing history
+cannot remove records. A test signature never supplies production authority.
+
+The Northflank emergency ledger adapter uses a separately supplied private
+PostgreSQL connection. The rehearsal uses a disposable runner-local Unix socket,
+mock DNS and temporary signatures. Never initialize a missing live database or
+retry an unresolved claim. A remote persistence, writer exclusion and restore
+test is still required before enrollment. The ledger stores decision metadata
+only. Independent recovery inventories and controls must also survive restarts.
+
+A delayed VM worker abandons an admitted observation after a sampling gap over
+2.5 seconds. Keep the existing pressure limits, four-second quiet interval and
+separate WWW priority signal. Probe coverage preflight is comparison-only.
+Its reservations count against the same 250 ceiling and 32 protected probes.

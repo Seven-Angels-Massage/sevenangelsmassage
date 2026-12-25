@@ -6,6 +6,7 @@ pool separately from START. A successful result is not a writer permit.
 from concurrent.futures import ThreadPoolExecutor
 from time import monotonic, sleep
 import dns.exception
+from urllib.error import HTTPError
 from urllib.request import Request, build_opener
 import json
 import re
@@ -50,7 +51,7 @@ def available():
             and type(loc.get("asn")) is int}
 
 
-def measure(ip, protocol, asn, deadline):
+def measure(ip, protocol, asn, deadline, *, diagnostic=None):
     """One POST per protocol/location set. No retries, no fallback region."""
     locations = [{"country":"PH", "asn":asn}] if asn else [{"magic":"Asia"}, {"magic":"Europe"}]
     if asn == "PH":
@@ -75,8 +76,13 @@ def measure(ip, protocol, asn, deadline):
                     or result.get("target") != ip or result.get("type") != "http"):
                 return []
             return result["results"]
-    except (OSError, ValueError, KeyError, TypeError):
-        pass
+    except HTTPError as exc:
+        if diagnostic is not None:
+            diagnostic("http-" + str(exc.code))
+        exc.close()
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        if diagnostic is not None:
+            diagnostic(type(exc).__name__)
     return []
 
 

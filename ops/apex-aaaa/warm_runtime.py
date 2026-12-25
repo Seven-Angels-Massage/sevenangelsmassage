@@ -114,7 +114,7 @@ class Runtime:
             pending = [number for number in states if control[str(number)] != status["applied"][str(number)]]
             if pending and self.witnesses is not None:
                 self.automatic.reset()
-            if routine_only and pending:
+            if pending and (routine_only or getattr(self.managed_plan, "followup", False) is True):
                 return result("switch-pending")
             if requested is not None:
                 # A signed Actions request may only complete its own event.

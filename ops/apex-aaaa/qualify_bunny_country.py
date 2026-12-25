@@ -11,11 +11,13 @@ from bunny_ecs_shadow import NARROW_HINTS, FAMILIES, BACKUP
 from bunny_regional_shadow import HINT_ASNS
 from bunny_edge_shadow import pinned_result
 
-def compare():
+def compare(*, precharged=0):
     start = monotonic()
     report = {"result":"hold", "writes":0, "discovery":{}}
     lock = Lock()
-    charges = 0
+    if type(precharged) is not int or not 0 <= precharged <= 32:
+        raise ValueError("invalid preflight budget")
+    charges = precharged
     def done(reason):
         report.update(reason=reason, reserved=charges, elapsed=round(monotonic()-start,3))
         return report
@@ -32,7 +34,7 @@ def compare():
                 required=len(NARROW_HINTS)*2)
         pool = gate.country_pool(matrix,feeds)
         report["ecs_unique"] = {k:len(ips) for k,ips in pool.items()}
-        if left < gate.RESERVE + 6:
+        if left - charges < gate.RESERVE + 6:
             return done("quota")
         def query(k,ns):
             nonlocal charges

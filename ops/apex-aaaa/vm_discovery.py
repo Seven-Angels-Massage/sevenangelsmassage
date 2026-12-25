@@ -93,7 +93,9 @@ class Headroom:
                     and all(type(x) in (float,int) and 0 <= x <= 100 for x in (cpu,mem,io))
                     and type(available) is int and available > 0)
             if self.admitted:
-                require(cpu < 45 and mem < 15 and io < 35 and available >= 190000)
+                require(now-self.previous <= 2.5 and cpu < 45 and mem < 15
+                        and io < 35 and available >= 190000)
+                self.previous = now
                 return True
             quiet = cpu < 25 and mem < 6 and io < 14 and available >= 220000
             if not quiet:

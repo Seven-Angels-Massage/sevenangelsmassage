@@ -53,7 +53,14 @@ class DirectPlanner:
                 continue
             rc2.require(wanted and wanted <= held)
             # Cached evidence only. Never issue idle deSEC or Globalping polls.
-            proof=self.overlap(g,deepcopy(full),deepcopy(pair))
+            try:
+                args = (deepcopy(before),) if self.bind_rows else ()
+                proof=self.overlap(g,deepcopy(full),deepcopy(pair),*args)
+            except Exception:
+                if not self.bind_rows:
+                    raise
+                # Absent or invalid cached publication cannot authorize retirement.
+                continue
             if proof is None:
                 continue
             rc2.require(type(proof) is Overlap and proof.grant==g and
@@ -67,7 +74,8 @@ class DirectPlanner:
             retired.update(ip for ip in stale if before[ip][0] in proof.direct_ids)
         return retired
 
-    def __init__(self, *, providers, durable, witnesses, overlap=None):
+    def __init__(self, *, providers, durable, witnesses, overlap=None, bind_rows=False):
+        self.bind_rows = bind_rows
         self.overlap = overlap
         self.providers, self.durable, self.witnesses = providers, durable, witnesses
 
@@ -238,8 +246,8 @@ class WithdrawalPlanner(DirectPlanner):
     """Opt-in background only. Requalify the ECS pair at the final observation."""
     followup = True
 
-    def __init__(self, *, providers, durable, witnesses, read_verified):
-        super().__init__(providers=providers, durable=durable, witnesses=witnesses)
+    def __init__(self, *, providers, durable, witnesses, read_verified, bind_rows=False):
+        super().__init__(providers=providers, durable=durable, witnesses=witnesses, bind_rows=bind_rows)
         self.read_verified = read_verified
 
     def candidates(self, grant, direct, live, deadlines):
@@ -255,7 +263,8 @@ class WithdrawalPlanner(DirectPlanner):
         direct = sources[25]
         full = {k:tuple(sorted(ip for ip,row in live.items() if row["type"] == k))
                 for k in apex_switch.VALIDATE}
-        note = self.read_verified(grant, deepcopy(full), deepcopy(direct))
+        args = (deepcopy(before),) if self.bind_rows else ()
+        note = self.read_verified(grant, deepcopy(full), deepcopy(direct), *args)
         rc2.require(type(note) is SupplementalWithdrawal and note.grant == grant and
                     note.inventory == full and note.direct == direct and note.complete is True and
                     type(note.ttl) is int and note.ttl == apex_switch.TTL and
