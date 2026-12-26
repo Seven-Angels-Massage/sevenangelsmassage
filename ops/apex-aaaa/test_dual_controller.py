@@ -106,11 +106,11 @@ class PolicyTests(unittest.TestCase):
         event = n.build_event(state, None, result, "123", 1, NOW, 0)
         self.assertIn("Last successful API operation (no current API call)", event["message"])
 
-    def test_previous_source_checkpoint_reconfirms_www_without_writes(self):
+    def test_previous_source_checkpoint_reconfirms_dedicated_source_without_writes(self):
         old = checkpoint()
-        old["source_owner"] = "cloudflare." + c.DOMAIN
+        old["source_owner"] = "www." + c.DOMAIN
         result, rounds, waits = self.run_case(saved=old)
-        self.assertEqual(result["source_query"], "www." + c.DOMAIN)
+        self.assertEqual(result["source_query"], "cloudflare." + c.DOMAIN)
         self.assertFalse(result["fast_path"])
         self.assertEqual((rounds, waits), (4, 3))
         self.assertTrue(result["destinations_verified"])
@@ -172,9 +172,9 @@ class PolicyTests(unittest.TestCase):
         state = n.classify(result, "success")
         self.assertEqual(state["status"], "ERROR")
         event = n.build_event(state, None, result, "123", 1, NOW, 0)
-        self.assertIn("www.sevenangelsmassage.com source: CONFIRMED (2 IPv6 addresses)", event["message"])
+        self.assertIn("cloudflare.sevenangelsmassage.com source: CONFIRMED (2 IPv6 addresses)", event["message"])
         legacy = n.build_event(state, None, {**result, "source_query": n.LEGACY_MANAGED_SOURCE}, "123", 1, NOW, 0)
-        self.assertIn("cloudflare.sevenangelsmassage.com source: CONFIRMED (2 IPv6 addresses)", legacy["message"])
+        self.assertIn("www.sevenangelsmassage.com source: CONFIRMED (2 IPv6 addresses)", legacy["message"])
         self.assertIn("Cloudflare: Cloudflare API HTTP 503", event["message"])
         self.assertIn("deSEC API change: AAAA updated", event["message"])
 
@@ -292,7 +292,7 @@ class PolicyTests(unittest.TestCase):
     def test_stop_forces_first_withdrawal_and_stays_silent_until_start(self):
         self.reader.return_value = CLOSED
         self.setup_withdraw()
-        self.cf.snapshot.side_effect = AssertionError("STOP must not depend on the www source configuration")
+        self.cf.snapshot.side_effect = AssertionError("STOP must not depend on the managed source configuration")
         result, rounds, _ = self.run_case(saved=checkpoint(), maintenance_only=True)
         self.assertEqual(rounds, 0)
         self.cf.replace.assert_called_once_with(cfstate(), (), guard=ANY, stop=True)
@@ -559,15 +559,18 @@ class CloudflareApiTests(unittest.TestCase):
         self.assertEqual(err.exception.code, "CF_API_HTTP_429")
         self.assertEqual(session.request.call_count, 1)
 
-    def test_snapshot_checks_proxied_www_pages_source(self):
+    def test_snapshot_checks_proxied_dedicated_source(self):
         api = d.Cloudflare("fake", session=Mock())
         apex = []  # AAAA ownership is independent of any ordinary apex A value.
-        source = [{"name": d.SOURCE, "type": "CNAME", "content": "sevenangelsmassage.pages.dev", "proxied": True}]
+        source = [{"name": d.SOURCE, "type": "CNAME", "content": "public.r2.dev", "proxied": True}]
         with patch.object(api, "list_name", side_effect=[apex, source]) as read:
             self.assertTrue(api.snapshot().ready)
-            self.assertEqual([call.args[0] for call in read.call_args_list], [c.DOMAIN, "www." + c.DOMAIN])
-        with patch.object(api, "list_name", side_effect=[apex, [{**source[0], "proxied": False}]]):
-            self.assertFalse(api.snapshot().ready)
+            self.assertEqual([call.args[0] for call in read.call_args_list], [c.DOMAIN, "cloudflare." + c.DOMAIN])
+        for bad in ([], source * 2, [{**source[0], "proxied": False}],
+                    [{**source[0], "name": "www." + c.DOMAIN}],
+                    [{**source[0], "content": "sevenangelsmassage.pages.dev"}]):
+            with self.subTest(bad=bad), patch.object(api, "list_name", side_effect=[apex, bad]):
+                self.assertFalse(api.snapshot().ready)
 
     def test_batch_writes_only_apex_aaaa_900_dns_only(self):
         api = d.Cloudflare("fake", session=Mock())
@@ -582,12 +585,12 @@ class CloudflareApiTests(unittest.TestCase):
              "comment": d.MANAGED_AAAA_COMMENT}
             for value in V6])
 
-    def test_stop_delete_batch_does_not_read_www_and_cannot_publish(self):
+    def test_stop_delete_batch_does_not_read_source_and_cannot_publish(self):
         api = d.Cloudflare("fake", session=Mock())
         before = cfstate(baseline=(ORDINARY,))
         after = cfstate((), baseline=(ORDINARY,))
         with patch.object(api, "apex_snapshot", side_effect=[before, after]), \
-             patch.object(api, "snapshot", side_effect=AssertionError("STOP must not read www")), \
+             patch.object(api, "snapshot", side_effect=AssertionError("STOP must not read the source")), \
              patch.object(api, "request") as req:
             with self.assertRaisesRegex(d.CFError, "CF_SCOPE_GUARD"):
                 api.replace(before, V6, guard=lambda: True, stop=True)

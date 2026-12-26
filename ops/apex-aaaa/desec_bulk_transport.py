@@ -67,7 +67,7 @@ class BulkTransport:
                 or not isinstance(records,list) or set(item) != ({'subname','type','records','ttl'} if records else {'subname','type','records'})):
                 raise AtomicUpdateError('Bulk scope rejected')
             seen.add(kind)
-            if records and item['ttl'] != 60:
+            if records and (type(item['ttl']) is not int or item['ttl'] != 60):
                 raise AtomicUpdateError('Unexpected TTL')
             try:
                 parsed = [ip_address(v) for v in records if isinstance(v,str)]

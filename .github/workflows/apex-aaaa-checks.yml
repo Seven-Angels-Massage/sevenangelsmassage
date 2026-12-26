@@ -14,16 +14,6 @@ on:
       - "ops/apex-aaaa/**"
       - ".github/workflows/apex-aaaa*.yml"
   workflow_dispatch:
-    inputs:
-      prepare_token:
-        description: "Restrict saved temporary token: I confirm this ID matches DESEC_APEX_AAAA_TOKEN"
-        type: boolean
-        default: false
-      token_id:
-        description: "deSEC token ID (UUID). Prefilled for your saved token; replace if that token changes."
-        type: string
-        required: false
-        default: "84ffb6b4-8785-450c-b118-5a86a6ed8baa"
 
 permissions:
   contents: read
@@ -35,21 +25,90 @@ concurrency:
   queue: max
 
 jobs:
+  country-comparison:
+    name: Read-only Philippine evidence comparison
+    if: >-
+      github.event_name == 'pull_request' &&
+      github.event.pull_request.number == 45 &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.head.ref == 'dns/northflank-warm-preflight' &&
+      github.run_attempt == 1
+    permissions:
+      contents: read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 2
+          sparse-checkout: ops/apex-aaaa
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: "3.12"
+      - name: Run one bounded diagnostic on the reviewed revision
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "$(git log -1 --format=%s)" == 'Verify signed retirement and independent emergency persistence in RC2 isolation' &&
+                "$(git rev-parse HEAD^)" == '65bdff3c7d7b43e569f1e14eb1a82dca0cb4338b' ]]; then
+            python -m pip install --disable-pip-version-check --no-input -r ops/apex-aaaa/requirements.txt
+            python -u ops/apex-aaaa/qualify_ph_ipv6.py | tee "$RUNNER_TEMP/ph-coverage"
+            if ! grep -q '"coverage": "comparison-only"' "$RUNNER_TEMP/ph-coverage"; then
+              echo "::warning::Country network coverage held. Inspect PH_V6_PREFLIGHT."
+            fi
+          else
+            echo "No new Philippine measurement authorized on this revision."
+          fi
+
+  ledger-rehearsal:
+    name: Test isolated PostgreSQL emergency ledger
+    if: github.event_name == 'pull_request' && github.event.pull_request.number == 45
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+          sparse-checkout: ops/apex-aaaa
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: "3.12"
+      - name: Test transactions on an ephemeral local socket with no TCP listener
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m pip install --disable-pip-version-check --no-input -r ops/apex-aaaa/requirements.txt 'psycopg[binary]==3.2.9'
+          export PATH="$(pg_config --bindir):$PATH"
+          root="$(mktemp -d "$RUNNER_TEMP/rc2-pg.XXXXXXXX")"
+          initdb -D "$root/db" --auth-local=peer --auth-host=reject --no-locale -E UTF8
+          pg_ctl -D "$root/db" -o "-h '' -k $root" -l "$root/server.log" -w start
+          trap 'pg_ctl -D "$root/db" -m fast -w stop' EXIT
+          python ops/apex-aaaa/qualify_postgres.py "$root"
+
   checks:
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 8
     steps:
       - name: Check out controller only
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
-          sparse-checkout: ops/apex-aaaa
+          sparse-checkout: |
+            ops/apex-aaaa
+            .github/workflows
       - name: Set up Python
         uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: "3.12"
       - name: Install controller dependencies
-        run: python -m pip install --disable-pip-version-check --no-input -r ops/apex-aaaa/requirements.txt
+        run: python -m pip install --disable-pip-version-check --no-input -r ops/apex-aaaa/requirements.txt PyYAML==6.0.3
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
       - name: Test decisions and write scope
         run: python -m unittest discover -s ops/apex-aaaa -p 'test_*.py' -v
       - name: Test Windows credential setup without credentials
@@ -73,6 +132,238 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
         run: python -u ops/apex-aaaa/apex_ipv4.py
 
+  apex-coordinator:
+    name: Test isolated apex ownership coordinator
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            ops/apex-aaaa/apex-coordinator
+            ops/apex-aaaa/cloud-run-witness
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - run: node --test ops/apex-aaaa/apex-coordinator/*.test.mjs ops/apex-aaaa/cloud-run-witness/probe.test.cjs
+
+  warm-image:
+    name: Build and qualify isolated warm image (no publish)
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    outputs:
+      release: ${{ steps.resident_release.outputs.release }}
+      image_id: ${{ steps.resident_release.outputs.image_id }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+          sparse-checkout: ops/apex-aaaa
+      - name: Build immutable inputs
+        run: docker build --platform linux/amd64 -t sam-apex-warm-ci -f ops/apex-aaaa/Dockerfile.warm ops/apex-aaaa
+      - name: Verify image and default fail-closed behavior
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(docker image inspect --format '{{.Config.User}}' sam-apex-warm-ci)" = '10001:10001'
+          docker run --rm --network none --read-only --cap-drop ALL --entrypoint python sam-apex-warm-ci -c 'import os, sys, warm_broker_entrypoint; assert os.getuid()==10001 and sys.version_info[:3]==(3,12,16)'
+          docker run --rm --network none --read-only --entrypoint curl sam-apex-warm-ci --version
+          docker run --rm --network none --read-only --entrypoint python sam-apex-warm-ci -m pip check
+          set +e
+          docker run --rm --network none --read-only sam-apex-warm-ci
+          status=$?
+          set -e
+          test "$status" = 2
+      - name: Verify all six commands and all-STOPPED hot standby at free-tier capacity
+        run: |
+          docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
+            --cpus .1 --memory 256000000 --memory-swap 256000000 --pids-limit 64 \
+            --tmpfs /tmp:rw,noexec,nosuid,size=8m \
+            -e PYTHONPATH=/controller \
+            -v "$PWD/ops/apex-aaaa/qualify_warm_image.py:/qualification.py:ro" \
+            --entrypoint python sam-apex-warm-ci -u /qualification.py
+          docker image inspect --format 'Qualified local image ID {{.Id}}; bytes {{.Size}}' sam-apex-warm-ci
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4, previously qualified
+        with:
+          node-version: "24.24.0"
+      - name: Qualify packaged broker assembly against synthetic providers and durable SQL
+        shell: bash
+        run: |
+          set -euo pipefail
+          root="$(mktemp -d)"
+          trap 'if [ -n "${bridge:-}" ]; then kill "$bridge" 2>/dev/null || true; wait "$bridge" 2>/dev/null || true; fi; rm -rf "$root"' EXIT
+          mkdir "$root/fixture"
+          for f in qualify_broker_image.py test_broker_service_shadow.py test_broker_integration_shadow.py test_apex_switch.py broker_integration_shadow.py broker_service_shadow.py broker_scope_shadow.py; do
+            cp "ops/apex-aaaa/$f" "$root/fixture/$f"
+          done
+          python3 ops/apex-aaaa/qualify_broker_image_host.py "$root/broker" &
+          bridge=$!
+          for i in $(seq 1 100); do
+            test -S "$root/broker/broker.sock" && break
+            sleep .1
+          done
+          test -S "$root/broker/broker.sock"
+          docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
+            --cpus .1 --memory 256000000 --memory-swap 256000000 --pids-limit 64 \
+            --tmpfs /tmp:rw,noexec,nosuid,size=8m \
+            -e SAM_FIXTURE_SOCKET=/fixture-broker.sock \
+            -v "$root/fixture:/qualification:ro" \
+            -v "$root/broker/broker.sock:/fixture-broker.sock:ro" \
+            --entrypoint python sam-apex-warm-ci -u /qualification/qualify_broker_image.py
+
+      - name: Verify STOP-priority process cancellation at free-tier capacity
+        run: |
+          docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
+            --cpus .1 --memory 256000000 --memory-swap 256000000 --pids-limit 64 \
+            --tmpfs /tmp:rw,noexec,nosuid,size=8m \
+            -v "$PWD/ops/apex-aaaa/test_warm_probe.py:/qualification-probe.py:ro" \
+            --entrypoint python sam-apex-warm-ci -u /qualification-probe.py -v
+
+
+      - name: Build distinct resident synthetic image from qualified warm base
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(node --version)" = v24.24.0
+          ctx="$(mktemp -d)"
+          trap 'rm -rf "$ctx"' EXIT
+          mkdir "$ctx/apex-coordinator"
+          install -m 0555 "$(command -v node)" "$ctx/node"
+          cp "$(dirname "$(command -v node)")/../LICENSE" "$ctx/node-LICENSE"
+          for f in resident_shadow.py resident_broker.py broker_integration_shadow.py broker_scope_shadow.py broker_service_shadow.py test_broker_service_shadow.py test_broker_integration_shadow.py test_apex_switch.py; do
+            cp "ops/apex-aaaa/$f" "$ctx/"
+          done
+          for f in broker_service_sqlite_fixture broker_network_core state writer_admission broker_dispatch operator_handoff report_store notification_store routine_store; do
+            cp "ops/apex-aaaa/apex-coordinator/$f.mjs" "$ctx/apex-coordinator/"
+          done
+          docker build --platform linux/amd64 -f ops/apex-aaaa/Dockerfile.resident-shadow \
+            --label "org.opencontainers.image.revision=$(git rev-parse HEAD)" -t sam-apex-resident-ci "$ctx"
+          test "$(docker image inspect --format '{{.Config.User}}' sam-apex-resident-ci)" = '10001:10001'
+          test "$(docker image inspect --format '{{json .Config.Entrypoint}}' sam-apex-resident-ci)" = '["python","-u","/fixture/resident_shadow.py"]'
+
+      - name: Qualify actual resident shadow image including fresh process restart
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Preserve both independent exhaustive runs, then separately prove
+          # the actual lightweight default across two fresh starts.
+          for run in full-1 full-2 light-1 light-2; do
+            args=(); duration=5; expected=0
+            if [[ "$run" == full-* ]]; then args=(--full-regression); expected=6; fi
+            if [[ "$run" == light-1 ]]; then duration=65; fi
+            log="resident-$run.log"
+            docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
+              --cpus .1 --memory 256000000 --memory-swap 256000000 --pids-limit 64 \
+              --tmpfs /tmp:rw,noexec,nosuid,size=32m \
+              sam-apex-resident-ci "${args[@]}" --qualify-seconds "$duration" | tee "$log"
+            test "$(grep -c '^BROKER_RUNTIME ' "$log" || true)" = "$expected"
+            test "$(grep -c '^RESIDENT_SHADOW_STOP_VERIFIED ' "$log")" = 3
+            grep -q '^RESIDENT_SHADOW_READY .*synthetic-only all-stopped$' "$log"
+            grep -q "^RESIDENT_SHADOW_QUALIFIED $duration$" "$log"
+            grep -q 'oom_kill 0' "$log"
+            test "$(grep '^RESIDENT_BROKER_PROCESS ' "$log" | awk '{print $2}' | sort -u | wc -l)" = 1
+            if [[ "$run" == light-* ]]; then
+              awk '/^RESIDENT_SHADOW_READY / {if ($3 > 90) exit 1; found=1} END {if (!found) exit 1}' "$log"
+            fi
+            grep -q '^RESIDENT_SHADOW_CYCLE_VERIFIED 1$' "$log"
+            if grep -q '^RESIDENT_SHADOW_CYCLE_HELD$' "$log"; then exit 1; fi
+            if [[ "$duration" == 65 ]]; then
+              grep -q '^RESIDENT_SHADOW_ALIVE ' "$log"
+              grep -q '^RESIDENT_SHADOW_CYCLE_VERIFIED 2$' "$log"
+            fi
+          done
+
+      - name: Review resident boot, rollback inputs and free-tier limits without publishing
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker image inspect sam-apex-resident-ci | python3 ops/apex-aaaa/northflank_release.py "$(git rev-parse HEAD)" .
+
+      - name: Stage one explicitly authorized immutable image for release
+        id: resident_release
+        if: >-
+          github.repository == 'Seven-Angels-Massage/sevenangelsmassage' &&
+          github.event.pull_request.number == 45 &&
+          github.event.pull_request.head.repo.full_name == github.repository &&
+          github.event.pull_request.head.ref == 'dns/northflank-warm-preflight'
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Only the first run of the approved change on the reviewed draft base.
+          if [[ "$GITHUB_RUN_ATTEMPT" != 1 ||
+                "$(git log -1 --format=%s)" != 'Release the TTL 60 synthetic shadow after verified issue reads (2026-12-26)' ||
+                "$(git rev-parse HEAD^)" != 'de96d5384dc4268b29e73692e02df75939316c5b' ]]; then
+            echo "release=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          image_id="$(docker image inspect --format '{{.Id}}' sam-apex-resident-ci)"
+          mkdir -p resident-artifact
+          docker save sam-apex-resident-ci | gzip -1 > resident-artifact/image.tar.gz
+          (cd resident-artifact; sha256sum image.tar.gz > image.sha256)
+          echo "release=true" >> "$GITHUB_OUTPUT"
+          echo "image_id=$image_id" >> "$GITHUB_OUTPUT"
+
+      - name: Upload only the successfully qualified synthetic image
+        if: steps.resident_release.outputs.release == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: resident-shadow-qualified
+          path: resident-artifact/
+          retention-days: 1
+          if-no-files-found: error
+
+  publish-resident-shadow:
+    name: Publish one qualified credential-free synthetic image
+    needs: [checks, apex-coordinator, warm-image, apex-a-helper, ledger-rehearsal, country-comparison]
+    if: >-
+      github.event_name == 'pull_request' &&
+      github.repository == 'Seven-Angels-Massage/sevenangelsmassage' &&
+      github.event.pull_request.number == 45 &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.head.ref == 'dns/northflank-warm-preflight' &&
+      needs.warm-image.outputs.release == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 6
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
+        with:
+          name: resident-shadow-qualified
+          path: resident-artifact
+      - name: Verify and load the exact qualified image
+        env:
+          EXPECTED_IMAGE_ID: ${{ needs.warm-image.outputs.image_id }}
+          EXPECTED_REVISION: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          (cd resident-artifact; sha256sum -c image.sha256)
+          docker load --input resident-artifact/image.tar.gz
+          test "$(docker image inspect --format '{{.Id}}' sam-apex-resident-ci)" = "$EXPECTED_IMAGE_ID"
+          test "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' sam-apex-resident-ci)" = "$EXPECTED_REVISION"
+          test "$(docker image inspect --format '{{json .Config.Entrypoint}}' sam-apex-resident-ci)" = '["python","-u","/fixture/resident_shadow.py"]'
+      - name: Publish synthetic image only, tagged with approved source SHA
+        env:
+          GHCR_TOKEN: ${{ github.token }}
+          EXPECTED_REVISION: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          image="ghcr.io/seven-angels-massage/sam-apex-resident-shadow:sha-$EXPECTED_REVISION"
+          trap 'docker logout ghcr.io >/dev/null 2>&1 || true' EXIT
+          printf '%s' "$GHCR_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          docker tag sam-apex-resident-ci "$image"
+          docker push "$image"
+          docker image inspect --format 'QUALIFIED_RESIDENT_DIGEST {{join .RepoDigests " "}}' "$image"
+
+
   apex-a-helper:
     name: Test apex A helper in Windows PowerShell
     runs-on: windows-latest
@@ -86,47 +377,3 @@ jobs:
       - name: Verify credential setup and rejection using mocked responses
         shell: powershell
         run: ./ops/apex-aaaa/Test-DeSECSetup.ps1 -ApexA
-
-  credential:
-    name: Verify or prepare saved deSEC token
-    needs: checks
-    if: >-
-      github.repository == 'Seven-Angels-Massage/sevenangelsmassage' &&
-      github.ref == 'refs/heads/main' &&
-      (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
-    permissions:
-      contents: read
-    concurrency:
-      # Only explicit token preparation can mutate deSEC policy. Routine
-      # GET-only audits must not keep apex START/STOP in the DNS writer queue.
-      group: >-
-        ${{ (github.event_name == 'workflow_dispatch' && inputs.prepare_token) &&
-            'sevenangelsmassage-desec-apex-aaaa' ||
-            'sevenangelsmassage-apex-read-only-token-audit' }}
-      cancel-in-progress: false
-      queue: max
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    steps:
-      - name: Check out credential helper only
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-        with:
-          persist-credentials: false
-          sparse-checkout: ops/apex-aaaa
-      - name: Set up Python
-        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
-        with:
-          python-version: "3.12"
-      - name: Verify secret or explicitly prepare its token
-        shell: bash
-        env:
-          PYTHONUNBUFFERED: "1"
-          DESEC_APEX_AAAA_TOKEN: ${{ secrets.DESEC_APEX_AAAA_TOKEN }}
-          PREPARE_REQUESTED: ${{ github.event_name == 'workflow_dispatch' && inputs.prepare_token }}
-          TARGET_TOKEN_ID: ${{ inputs.token_id }}
-        run: |
-          if [[ "$PREPARE_REQUESTED" == "true" ]]; then
-            python ops/apex-aaaa/saved_token.py --prepare --token-id "$TARGET_TOKEN_ID" --confirm-token-id-matches-secret
-          else
-            python ops/apex-aaaa/saved_token.py
-          fi

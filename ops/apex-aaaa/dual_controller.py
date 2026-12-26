@@ -229,7 +229,7 @@ class Cloudflare:
 
     def source_ready(self):
         cn = [r for r in self.list_name(SOURCE) if r.get("type") in {"A", "AAAA", "CNAME"}]
-        return (len(cn) == 1 and cn[0].get("type") == "CNAME"
+        return (len(cn) == 1 and cn[0].get("name") == SOURCE and cn[0].get("type") == "CNAME"
                 and cn[0].get("content") == SOURCE_CNAME and cn[0].get("proxied") is True)
 
     def snapshot(self):
@@ -568,7 +568,7 @@ def observe_managed_source(state, now, result, *, rrtype="AAAA",
 
 def run(apply=False, environ=None, *, maintenance_only=False, mirror_only=False, maintenance_reader=None,
         cf_api=None, ds_api=None, saved=None, invalidate=None, now=None, state_error=False,
-        restore_ownership=None, bulk=None):
+        restore_ownership=None, bulk=None, probe_runner=None):
     env = os.environ if environ is None else environ
     now = now or datetime.now(timezone.utc)
     state = deepcopy(memory.validate(saved)) if saved is not None else memory.empty()
@@ -620,8 +620,9 @@ def run(apply=False, environ=None, *, maintenance_only=False, mirror_only=False,
             state["source"] = None
     else:
         import managed_discovery
-        if apply and managed_discovery.enabled():
-            proof = managed_discovery.run("AAAA", {"state": state, "now": now.isoformat()})
+        if probe_runner is not None or (apply and managed_discovery.enabled()):
+            probe = probe_runner or managed_discovery.run
+            proof = probe("AAAA", {"state": state, "now": now.isoformat()})
             state.update(proof["state"])
             result.update(proof["diagnostics"])
             action, desired, reason = proof["answer"]

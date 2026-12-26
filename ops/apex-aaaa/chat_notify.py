@@ -22,9 +22,9 @@ from zoneinfo import ZoneInfo
 
 REPOSITORY = "Seven-Angels-Massage/sevenangelsmassage"
 DOMAIN = "sevenangelsmassage.com"
-MANAGED_SOURCE = "www." + DOMAIN
-LEGACY_MANAGED_SOURCE = "cloudflare." + DOMAIN
-MANAGED_SOURCE_TARGET = "sevenangelsmassage.pages.dev"
+MANAGED_SOURCE = "cloudflare." + DOMAIN
+LEGACY_MANAGED_SOURCE = "www." + DOMAIN
+MANAGED_SOURCE_TARGET = "public.r2.dev"
 WORKFLOW_ID = 433965164
 WORKFLOW_PATH = ".github/workflows/apex-aaaa.yml"
 ARTIFACT_NAME = "apex-aaaa-chat-state-v1"
@@ -79,7 +79,7 @@ REASONS["DESEC_API_HTTP_429"] = "deSEC API rate-limited (HTTP 429); no retry in 
 
 
 DUAL_REASONS = {
-    "DUAL_SYNC": "Desired apex AAAA set obtained exclusively from Cloudflare cloudflare subdomain; see destination verification",
+    "DUAL_SYNC": "Managed addresses obtained from the Cloudflare source shown above; see destination verification",
     "DUAL_STOP": "STOP requested; managed apex AAAA withdrawal",
     "DUAL_SOURCE_NODATA": "Both authorities for {source} returned NODATA throughout the confirmation window",
     "DUAL_DNS_DOWN": "Cloudflare source AAAA and zone SOA unreachable throughout confirmation; independent authoritative root SOA control passed",
@@ -508,8 +508,8 @@ def display_metadata(result, state):
     meta = {"changed": bool(verified_change), "duration_ms": duration,
             "dry_run": isinstance(result, dict) and result.get("mode") == "observe"}
     if "providers" in state:
-        if result.get("source_query") == MANAGED_SOURCE:
-            meta["source_name"] = MANAGED_SOURCE
+        if result.get("source_query") in (MANAGED_SOURCE, LEGACY_MANAGED_SOURCE):
+            meta["source_name"] = result["source_query"]
         providers = result["providers"]
         changes = {name: item["action"] for name, item in providers.items()
                    if item["changed"] and item["verified"] and item["action"] in {"sync", "withdraw"}}
@@ -564,8 +564,9 @@ def render_message(event, *, observation=None):
         lines.append("Source: " + observation.source)
     if "providers" in state:
         # Saved messages from before the switch must still render identically.
-        source = meta.get("source_name", LEGACY_MANAGED_SOURCE)
-        target = MANAGED_SOURCE_TARGET if source == MANAGED_SOURCE else "public.r2.dev"
+        # Notifications predating explicit source labels used the R2 alias.
+        source = meta.get("source_name", MANAGED_SOURCE)
+        target = MANAGED_SOURCE_TARGET if source == MANAGED_SOURCE else "sevenangelsmassage.pages.dev"
         changes = meta["provider_changes"]
         created = len(observation.added) if observation else sum(a == "sync" for a in changes.values())
         deleted = len(observation.removed) if observation else sum(a == "withdraw" for a in changes.values())
@@ -710,7 +711,7 @@ def _validate_saved(saved):
         display_keys = {"changed", "duration_ms", "dry_run"} | ({"provider_changes"} if "providers" in event["state"] else set())
         if not isinstance(display, dict) or not (display_keys <= set(display) <= display_keys | {"resolver_checks", "resolver_transition", "provider_verification", "source_records", "source_name"}) or type(display["changed"]) is not bool or type(display["dry_run"]) is not bool or (display["duration_ms"] is not None and not integer(display["duration_ms"], 0, 3600000)):
             raise NotificationError("Invalid saved notification display")
-        if "source_name" in display and ("providers" not in event["state"] or display["source_name"] != MANAGED_SOURCE):
+        if "source_name" in display and ("providers" not in event["state"] or display["source_name"] not in (MANAGED_SOURCE, LEGACY_MANAGED_SOURCE)):
             raise NotificationError("Invalid saved source hostname")
         if "resolver_checks" in display:
             validate_resolver_metadata(display["resolver_checks"])

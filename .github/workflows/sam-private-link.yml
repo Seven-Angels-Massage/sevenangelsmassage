@@ -1,0 +1,62 @@
+name: Private apex connection
+on:
+  push:
+    branches: [dns/northflank-warm-preflight]
+    paths: ['.github/workflows/sam-private-link.yml']
+permissions: {}
+jobs:
+  check:
+    if: github.repository_id == '1123555108' && github.event.before == '736562129d7b8906fe872e896c934ab2d977ff61' && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    permissions:
+      id-token: write
+    steps:
+      - name: Verify GitHub identity and the private broker's signed refusal
+        shell: bash
+        run: |
+          node --input-type=module <<'NODE'
+          import {createHash,randomBytes,verify,createPublicKey} from 'node:crypto';
+          import assert from 'node:assert/strict';
+          const env=process.env;
+          const url='https://sam-apex-actions-gateway.sevenangelsmassage.workers.dev/v1/private-readiness';
+          const pub=createPublicKey({key:Buffer.from('302a300506032b65700321006f342fe22e92585ced139f7064ef07f0ffce9ee2dc624915ac2b6a53627fec9e','hex'),type:'spki',format:'der'});
+          const opts={redirect:'error',signal:AbortSignal.timeout(90000)};
+          const body=JSON.stringify({op:'check-disabled',sha:env.GITHUB_SHA,run:env.GITHUB_RUN_ID,nonce:randomBytes(24).toString('hex')});
+          const digest=createHash('sha256').update(body).digest('hex');
+          const target=new URL(env.ACTIONS_ID_TOKEN_REQUEST_URL);
+          assert.equal(target.protocol,'https:');
+          target.searchParams.set('audience',url+'/'+digest);
+          const result=await fetch(target,{...opts,headers:{authorization:'Bearer '+env.ACTIONS_ID_TOKEN_REQUEST_TOKEN}});
+          assert.equal(result.status,200);
+          const {value}=await result.json();
+          assert.ok(typeof value==='string'&&value.split('.').length===3);
+          const claims=JSON.parse(Buffer.from(value.split('.')[1],'base64url'));
+          const expected={iss:'https://token.actions.githubusercontent.com',aud:url+'/'+digest,
+            repository:env.GITHUB_REPOSITORY,repository_id:'1123555108',repository_owner_id:'235253333',
+            ref:env.GITHUB_REF,event_name:'push',sha:env.GITHUB_SHA,workflow_sha:env.GITHUB_SHA,
+            workflow_ref:env.GITHUB_WORKFLOW_REF,run_attempt:'1',run_id:env.GITHUB_RUN_ID,
+            runner_environment:'github-hosted'};
+          for(const [field,want] of Object.entries(expected)){
+            if(claims[field]!==want)throw Error('Unexpected claim '+field);
+          }
+          console.log('Job claims match the pinned request');
+          const send=(payload,token=value)=>fetch(url,{...opts,method:'POST',body:payload,headers:{'content-type':'application/json',authorization:'Bearer '+token}});
+          assert.equal((await send(body,'invalid')).status,404);
+          assert.equal((await send(body.replace(/"nonce":"./,s=>s.slice(0,-1)+(s.endsWith('a')?'b':'a')))).status,404);
+          console.log('Job identity issued. Unsigned and altered requests refused.');
+          for(const status of [423,409]){
+            const r=await send(body);
+            console.log('Broker HTTP',r.status);
+            if(r.status===404){
+              const step=r.headers.get('x-sam-step');
+              console.log('Verification step',/^[a-z-]{1,40}$/.test(step)?step:'no-marker');
+            }
+            assert.equal(r.status,status);
+            const signature=r.headers.get('x-sam-proof');
+            assert.ok(/^[a-f0-9]{128}$/.test(signature));
+            assert.ok(verify(null,Buffer.from('sam-private-link-v1\n'+status+'\n'+digest),pub,Buffer.from(signature,'hex')));
+            assert.equal(await r.text(),'');
+          }
+          console.log('Verified private broker signature, disabled admission and signed replay refusal.');
+          NODE

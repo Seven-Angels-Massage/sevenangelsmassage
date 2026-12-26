@@ -10,8 +10,8 @@
  
  function excludeExternallyManaged(env, records, zoneApex) {
 @@ -347,9 +349,12 @@
-   if (rows.some(row => row.proxied !== false || row.ttl !== 900 || row.content === null)) {
-     throw ordinaryApexError(type, "Cloudflare apex " + type + " must be DNS-only with TTL 900");
+   if (rows.some(row => row.proxied !== false || row.ttl !== 60 || row.content === null)) {
+     throw ordinaryApexError(type, "Cloudflare apex " + type + " must be DNS-only with TTL 60");
    }
 -  const desired = rows.filter(row => row.comment !== comment).map(row => row.content).sort();
 -  const managed = new Set(rows.filter(row => row.comment === comment).map(row => row.content));

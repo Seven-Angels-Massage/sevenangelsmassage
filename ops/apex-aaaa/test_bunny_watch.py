@@ -10,9 +10,24 @@ import bunny_watch as watcher
 
 class BunnyWatcherTests(unittest.TestCase):
 
+    def test_routine_cannot_spend_switch_headroom(self):
+        now = datetime.now(timezone.utc)
+        bucket = str(int(now.timestamp() // 60))
+        debit = Mock(return_value=True)
+        routine = watcher.ProbeBudget({bucket: 219}, now, reserve_probe=debit)
+        self.assertFalse(routine.reserve(2))
+        self.assertTrue(routine.reserve(1))
+        self.assertFalse(routine.reserve(1))
+        debit.assert_called_once_with(1)
+        start = watcher.ProbeBudget(routine.minutes, now, switching=True)
+        for n in [1]*6 + [4]*6:
+            self.assertTrue(start.reserve(n))
+        self.assertFalse(start.reserve(1))
+        self.assertEqual(start.used, 250)
+
     def test_measurement_fast_poll_reuses_etag_and_handles_304(self):
         http = Mock()
-        result = {"status": "finished", "results": [{"result": {"status": "finished"}}]}
+        result = {"status": "finished", "results": [{"probe":{"country":"PH","city":"Manila"},"result": {"status": "finished"}}]}
         http.request.side_effect = [
             (202, {}, b'{"id":"test123"}'),
             (200, {"ETag": '"first"'}, b'{"status":"in-progress"}'),
@@ -83,7 +98,7 @@ class BunnyWatcherTests(unittest.TestCase):
         ip = "2400:52e0:1500::1094:1"
         response = {
             "status": "finished", "resolvedAddress": "2400:52e0:1500:0:0:0:1094:1",
-            "statusCode": 301, "tls": {"authorized": True, "protocol": "TLSv1.3"},
+            "statusCode": 301, "tls": {"authorized":True,"protocol":"TLSv1.3", "subject":{"alt":"DNS:sevenangelsmassage.com"}, "createdAt":"2020-01-01T00:00:00Z", "expiresAt":"2099-01-01T00:00:00Z"},
             "headers": {"Location": watcher.DESTINATION,
                         "Strict-Transport-Security": "max-age=31536000; includeSubDomains; preload"},
         }
@@ -91,6 +106,36 @@ class BunnyWatcherTests(unittest.TestCase):
         self.assertEqual(watcher.redirect_result(response, "2400:52e0:1500::1096:1"), "unknown")
         response["headers"]["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
         self.assertEqual(watcher.redirect_result(response, ip), "fail")
+
+    def test_forced_ssl_mandatory_in_both_regional_checks(self):
+        ip = "2400:52e0:1500::1094:1"
+        good = {"status":"finished", "resolvedAddress":ip, "statusCode":301,
+                "tls":{"authorized":True,"protocol":"TLSv1.3", "subject":{"alt":"DNS:sevenangelsmassage.com"}, "createdAt":"2020-01-01T00:00:00Z", "expiresAt":"2099-01-01T00:00:00Z"},
+                "headers":{"Location":watcher.DESTINATION,
+                           "Strict-Transport-Security":"max-age=31536000; includeSubDomains; preload"}}
+        clear = {**good,"headers":{"Location":"https://"+watcher.APEX+"/"}}
+        for bad, expected in ((clear,"pass"), (good,"fail"), ({**clear,"statusCode":308},"fail"),
+                              ({**clear,"statusCode":200},"fail"), ({**clear,"resolvedAddress":"2400:52e0:1500::1096:1"},"unknown")):
+            def measure(_http, _kind, _ip, options, regions, **kw):
+                self.assertEqual(regions, ("Asia","Europe"))
+                self.assertEqual(options["request"]["host"], watcher.APEX)
+                return [good, good] if options["protocol"] == "HTTPS" else [clear,bad]
+            with patch.object(watcher,"measure",side_effect=measure) as run:
+                self.assertEqual(watcher.probe(Mock(),ip),expected)
+                self.assertEqual(run.call_count,2)
+
+    def test_legacy_https_only_checkpoint_not_eligible_for_additions(self):
+        state = watcher.empty()
+        del state["eligibility_version"]
+        stamp = "2026-12-13T00:00:00Z"
+        ip = "2400:52e0:1500::1094:1"
+        state["candidates"][ip] = {"https":"pass","first_seen":stamp,"last_seen":stamp,"checked_at":stamp}
+        state["published"][ip] = {"failures":0,"incident":False}
+        restored = watcher.validate(state)
+        self.assertEqual(restored["eligibility_version"],3)
+        self.assertEqual(restored["candidates"][ip]["https"],"unknown")
+        self.assertIsNone(restored["candidates"][ip]["checked_at"])
+        self.assertEqual(restored["published"],state["published"])
 
     def test_four_matching_observations_and_https_before_publication(self):
         ip = "169.150.207.217"
@@ -105,7 +150,7 @@ class BunnyWatcherTests(unittest.TestCase):
         self.assertEqual(sleep.call_count, 3)
         self.assertTrue(all(call.args == (5,) for call in sleep.call_args_list))
         self.assertEqual([call.args[3] for call in read.call_args_list if call.args[1:3] == ("A", ("Manila",))],
-                         [*watcher.BUNNY_AUTHORITIES, watcher.BUNNY_AUTHORITIES[0]])
+                         list(watcher.BUNNY_AUTHORITIES) * 2)
         self.assertEqual(state["candidates"][discovered]["https"], "pass")
         self.assertEqual(set(state["published"]), {ip})
         self.assertEqual(checks, {ip: "pass", discovered: "pass"})
@@ -147,7 +192,8 @@ class BunnyWatcherTests(unittest.TestCase):
               patch.object(watcher, "apex_records", side_effect=lambda _, rr: {ip} if rr == "A" else set()),
               patch.object(watcher, "probe") as probe):
             checks, alerts, desired = watcher.observe(state, now + timedelta(minutes=1))
-        self.assertEqual(lookup.call_count, 2)
+        self.assertEqual(lookup.call_count, 3)
+        self.assertEqual([c.args[1] for c in lookup.call_args_list if c.args[3] == watcher.BUNNY_BACKUP], ["AAAA"])
         self.assertTrue(all(call.args[2] == ("Manila",) for call in lookup.call_args_list))
         probe.assert_not_called()
         self.assertEqual((checks, alerts, desired), ({}, [], {}))
@@ -165,7 +211,7 @@ class BunnyWatcherTests(unittest.TestCase):
             with self.subTest(conflicting=conflicting):
                 state = watcher.empty()
                 state.update(surveyed_at=watcher.chat.stamp(now), confirmed={"A": [ip]})
-                observations = iter([{"89.187.162.1"}, conflicting, {"89.187.162.1"}, {"89.187.162.1"}])
+                observations = iter([{"89.187.162.1"}, conflicting, None, {"89.187.162.1"}, {"89.187.162.1"}])
                 with (patch.object(watcher, "discover", side_effect=lambda _, rr, *args, **kw: next(observations) if rr == "A" else None),
                       patch.object(watcher, "probe") as probe):
                     _, _, desired = watcher.observe(state, now, published={ip}, sleep=lambda _: None)
@@ -227,11 +273,10 @@ class BunnyWatcherTests(unittest.TestCase):
     def test_start_recovers_rotating_manila_ipv6_with_fresh_https(self):
         ipv4 = "169.150.207.217"
         ipv6_a, ipv6_b = "2400:52e0:1500::1030:1", "2400:52e0:1500::1093:1"
-        first, second, third = watcher.BUNNY_AUTHORITIES
+        first, second = watcher.BUNNY_AUTHORITIES
         answers = {
-            ("A", first): {ipv4}, ("A", second): {ipv4}, ("A", third): {"89.187.162.242"},
+            ("A", first): {ipv4}, ("A", second): {ipv4},
             ("AAAA", first): {ipv6_a}, ("AAAA", second): {ipv6_b},
-            ("AAAA", third): {"2400:52e0:1a00::1093:1"},
         }
 
         def source(_, rrtype, regions, resolver, *, evidence, poll_interval):
@@ -241,30 +286,52 @@ class BunnyWatcherTests(unittest.TestCase):
             return answers[rrtype, resolver]
 
         with (patch.object(watcher, "discover", side_effect=source) as lookup,
-              patch.object(watcher, "probe", side_effect=lambda _, ip, **kw: "fail" if ip == ipv6_a else "pass") as health):
+              patch.object(watcher, "probe", return_value="pass") as health):
             result = watcher.start_candidates(watcher.empty(), watcher.chat.utcnow())
-        self.assertEqual(result, {"A": [ipv4], "AAAA": sorted([ipv6_b, "2400:52e0:1a00::1093:1"])})
-        self.assertEqual(lookup.call_count, 6)
+        self.assertEqual(result, {"A": [ipv4], "AAAA": sorted([ipv6_a, ipv6_b])})
+        self.assertEqual(lookup.call_count, 4)
+        self.assertCountEqual([c.args[3] for c in lookup.call_args_list], ["kiki.bunny.net","coco.bunny.net"]*2)
         self.assertTrue(all(call.kwargs["poll_interval"] == watcher.START_POLL_SECONDS
                             for call in health.call_args_list))
-        self.assertEqual({call.args[1] for call in health.call_args_list}, {ipv4, ipv6_a, ipv6_b, "2400:52e0:1a00::1093:1"})
+        self.assertEqual({call.args[1] for call in health.call_args_list}, {ipv4, ipv6_a, ipv6_b})
 
     def test_start_holds_before_https_with_negative_or_too_few_replies(self):
         ipv6 = "2400:52e0:1500::1030:1"
-        first, second, third = watcher.BUNNY_AUTHORITIES
+        first, second = watcher.BUNNY_AUTHORITIES
         for reply in (set(), None):
             with self.subTest(reply=reply):
 
                 def source(_, rrtype, regions, resolver, *, evidence, poll_interval):
                     if rrtype == "A":
                         return {"169.150.207.217"}
-                    return {first: {ipv6}, second: reply, third: None}[resolver]
+                    return {first: {ipv6}, second: reply, watcher.BUNNY_BACKUP: None}[resolver]
 
                 with (patch.object(watcher, "discover", side_effect=source),
                       patch.object(watcher, "probe") as health):
                     result = watcher.start_candidates(watcher.empty(), watcher.chat.utcnow())
                 self.assertEqual(result, {})
                 health.assert_not_called()
+
+    def test_start_fallback_is_per_family_and_never_overrides_a_negative(self):
+        first, second = watcher.BUNNY_AUTHORITIES
+        backup = watcher.BUNNY_BACKUP
+        for missing, negative, expected in (([("A",first)],False,5),
+                ([("A",second),("AAAA",first)],False,6),
+                ([("AAAA",first)],True,4),([("A",first),("A",second)],False,4)):
+            def read(_, kind, regions, ns, **kw):
+                if (kind,ns) in missing:
+                    return set() if negative else None
+                return {"84.17.38.227" if kind=="A" else "2400:52e0:1500::1092:1"}
+            with patch.object(watcher,"discover",side_effect=read) as queries, patch.object(
+                    watcher,"probe",return_value="pass") as health:
+                result = watcher.start_candidates(watcher.empty(),watcher.chat.utcnow())
+                self.assertEqual(queries.call_count,expected)
+                self.assertEqual(sum(c.args[3]==backup for c in queries.call_args_list),expected-4)
+                self.assertEqual(bool(result),expected>4)
+                if expected==4:
+                    health.assert_not_called()
+        self.assertEqual(watcher.source_answer({"status":"finished","statusCode":3,
+                         "rawOutput":";; flags: qr aa;"},"AAAA"),set())
 
     def test_start_prefers_a_shared_address_over_rotating_candidates(self):
         shared = "2400:52e0:1500::1030:1"
@@ -284,7 +351,7 @@ class BunnyWatcherTests(unittest.TestCase):
             return {sources[resolver] if rrtype == "A" else ipv6}
 
         for healthy, expected in (
-                ({ipv4[1], ipv4[2], ipv6}, {"A": sorted([ipv4[1], ipv4[2]]), "AAAA": [ipv6]}),
+                ({ipv4[0], ipv4[1], ipv6}, {"A": sorted([ipv4[0], ipv4[1]]), "AAAA": [ipv6]}),
                 ({ipv4[1], ipv6}, {"AAAA": [ipv6]})):
             with self.subTest(healthy=healthy), patch.object(watcher, "discover", side_effect=source), patch.object(
                     watcher, "probe", side_effect=lambda _, ip, **kw: "pass" if ip in healthy else "fail"):
