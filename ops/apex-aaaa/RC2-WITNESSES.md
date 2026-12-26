@@ -1,6 +1,38 @@
 # SAM Apex Control Map v1.0 RC2
 
-23 December 2026, Manila · Part 11 · Draft PR #45 · Design baseline only
+Simplified Review 01 · Approved design · 26 December 2026, Manila · Draft PR #45 · P6.1 NO-GO
+
+## Current standard
+
+GitHub Actions remains incumbent. Northflank is preferred subject to measured selection.
+Each host needs a private release, native controls, credentials, scheduler and durable state.
+The dashboard and direct controls address the selected host. The normal Apex Durable
+Object serializes ownership, reservations and outcomes. PAUSED fences activity and
+leaves records intact. Only a group STOP withdraws its owned records. One ACTIVE
+host directly submits the paired requests after independent admission. No standby
+polling of endpoints, implicit takeover, or automatic routing through the old broker.
+
+The older broker, observer and Vault exercises below describe earlier qualification.
+Keep their protections until equivalent controls are independently demonstrated.
+An observer supplies evidence only. A normal outage alerts the operator. Only
+Northflank may operate manually against deSEC with independently proven exclusion.
+
+| Approved area | Isolated implementation | Still required before use |
+| --- | --- | --- |
+| Host independence | `rc2_storage.Local` validates signed host and revision specific intent, saves recovery and journals uncertainty. `rc2_direct.Normal` handles local commands and minute polls. | Independent installation and authenticated dashboard delivery, durable backup and restore, real restart without the peer |
+| Normal ownership | Existing JS transitions and guarded direct provider adapters. Only admitted intents may reach the two API clients. Local and shared receipts are checked. | Trusted MTS transport, independent plan and publication verifiers, enforceable exclusion of every stale credential and in-flight request |
+| Emergency | `rc2_emergency.dispatch` checks both normal revocations, the pinned recovery snapshot, dual authorization, independent controls, incident journal and durable ledger. Handback leaves the host fenced. | Independent credentials and managed sources, outage exercise with stale work, reconciliation and separately reviewed return |
+| Evidence and WWW priority | `rc2_vm_slot.Slot` wraps one paired batch with a nonblocking process lock, headroom and shared quota. Signed publication is cached and checked against current IDs. Automatic addition and withdrawal use separate five-minute windows. | Real shared capacity, preemption and cost evidence, private signed routes including emergency, production PH and publication evidence |
+| Release | `rc2_storage.release_check` compares six reviewed source references, the TTL floor and byte-identical canonical recovery. No normalization of protected bytes. | Authenticate source and artifact digests, reconcile actual references and resolve locked recovery through a separately approved transition |
+
+Use `python -m unittest test_rc2_direct test_rc2_vm_slot` on Linux with Node.
+The existing isolated PostgreSQL job exercises independent connections and competing
+control requests. Provisioning and enrollment are outside these modules. No adapter
+is trusted by default. A caller must independently verify the release before seeding
+a baseline. A simulated authority or clock can only qualify the contract. The image
+entrypoint stays disabled for real operation. No new trigger, credentials or DNS access.
+
+## Witness assignments · 23 December 2026
 
 This revision replaces RC1 witness placement and the earlier RC2 wording that deferred Cloud Run until a failure. It does not transfer authority, release the recovery lock, enable a writer or qualify a deployment.
 
@@ -13,7 +45,7 @@ This revision replaces RC1 witness placement and the earlier RC2 wording that de
 
 ## Control and evidence
 
-One controller owns checks and writes. Both can be started. STANDBY issues no checks or writes. PAUSED stops both. The active controller honors each group's START/STOP. Its own state, local controls and recovery must remain usable without the other controller. The normal ownership switch is in the Cloudflare Durable Object. A monitor can alert on failure. It cannot transfer authority.
+One controller owns checks and writes. Both can be started. STANDBY issues no checks or writes. PAUSED suspends both and retains the DNS inventory. The active controller honors each group's START/STOP. Its own state, local controls and recovery must remain usable without the other controller. The normal ownership switch is in the Cloudflare Durable Object. A monitor can alert on failure. It cannot transfer authority.
 
 For #4 and #25, dispatch all four routes together on the same candidate sets. Compare both outcomes per IP. Never wait for a primary failure to launch a backup. Reject a mismatched owner, grant, epoch, group, revision, request, route, family or IP. Recheck control and freshness before reservation. A STOP, PAUSE or transfer invalidates earlier work.
 
@@ -44,7 +76,7 @@ The direct deSEC emergency exception is manual and Northflank-only. It requires 
 * deSEC NS1/NS2, recursive visibility, convergence, alerts and Globalping stay in the background. A Globalping outage or exhausted allowance cannot delay ECS. Only fresh unique additions can enter a separate #25 foreground pass with all 15 checks, stability and current authority. No direct write or pruning from background evidence.
 * During a Cloudflare outage only independently authorized Northflank can use the manual direct-to-deSEC route for #4, #25 and #32. This requires independent exclusion of all normal writers, local control and recovery, and direct access to both Google witnesses without Cloudflare or GitHub. Hold unavailable sources. Reconcile and relinquish before restoring normal ownership. Earlier GitHub bypass exercises are historical.
 
-## What is implemented in this draft
+## Earlier broker implementation and evidence
 
 The shared warm runtime accepts a paired RC2 planner and witness capability. parallel_witness.py implements dispatch, local route and endpoint checks, evidence comparison and a host stability guard. Existing broker reservation and checkpoint checks stay in place. A single nonblocking Apex slot and a trusted headroom check protect WWW. Limit VM work to one IP at a time per family with both families running concurrently. Reserve shared free capacity for the whole batch before endpoint work. Unknown capacity, a busy VM or a denied reservation holds the change. Do not retry on a paid tier.
 
