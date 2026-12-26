@@ -162,6 +162,7 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 2
           persist-credentials: false
           sparse-checkout: ops/apex-aaaa
       - name: Build immutable inputs
@@ -295,9 +296,10 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          # One exact approved draft-head commit subject; subsequent commits
-          # do not automatically authorize any image push.
-          if [[ "$(git log -1 --format=%s)" != 'Qualify and release optimized synthetic resident shadow (approved 2026-12-14)' ]]; then
+          # Only the first run of the approved change on the reviewed draft base.
+          if [[ "$GITHUB_RUN_ATTEMPT" != 1 ||
+                "$(git log -1 --format=%s)" != 'Qualify and publish the TTL 60 synthetic resident shadow and align rehearsal samples (2026-12-26)' ||
+                "$(git rev-parse HEAD^)" != '76d1a74d3e35f830d253b250568fe5c6d952931a' ]]; then
             echo "release=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
@@ -319,7 +321,7 @@ jobs:
 
   publish-resident-shadow:
     name: Publish one qualified credential-free synthetic image
-    needs: [checks, apex-coordinator, warm-image, apex-a-helper]
+    needs: [checks, apex-coordinator, warm-image, apex-a-helper, ledger-rehearsal, country-comparison]
     if: >-
       github.event_name == 'pull_request' &&
       github.repository == 'Seven-Angels-Massage/sevenangelsmassage' &&

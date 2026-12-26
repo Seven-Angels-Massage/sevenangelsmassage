@@ -63,7 +63,7 @@ def reserve_cmd(c,kind='ordinary-normal',issue=None,mode=None,actor='actions'):
     stages=['recovery','desec'] if kind=='ordinary-normal' else (['recovery','cloudflare','desec'] if issue=='32' else ['cloudflare','desec'])
     return {'op':'reserve','epoch':state['epoch'],'kind':kind,'issue':issue,'mode':mode,'control':c,'previousOrdinaryCheckpoint':state['ordinaryCheckpoint']['digest'] if state['ordinaryCheckpoint'] else CP['digest'],
        'plan':{'source':H('b'),'targets':{s:HASH[s] for s in stages},'ordinaryCheckpoint':NEXT if kind=='ordinary-normal' or issue=='32' else None,
-               'journal':{'before':{'192.0.2.10':['fixture-id',{'content':'192.0.2.10'}]},'initial':{'A':{'records':['192.0.2.10'],'ttl':900},'AAAA':None},'targets':{s:{'fixture':s} for s in stages},'detail':{'test':'signed-admission'}}}}
+               'journal':{'before':{'192.0.2.10':['fixture-id',{'content':'192.0.2.10'}]},'initial':{'A':{'records':['192.0.2.10'],'ttl':60},'AAAA':None},'targets':{s:{'fixture':s} for s in stages},'detail':{'test':'signed-admission'}}}}
 
 def stage_cmd(op,e,s):return {'op':op,'epoch':e,'stage':s,'source':H('b')}
 def settle(e,s,actor='actions'):

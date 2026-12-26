@@ -56,7 +56,7 @@ def main():
         'plan':{'source':H('b'),'targets':{'recovery':H('1'),'desec':H('2')},
             'ordinaryCheckpoint':{'digest':H('c'),'records':['192.0.2.20','2001:db8::20']},
             'journal':{'before':{'192.0.2.10':['fixture-id',{'content':'192.0.2.10'}]},
-                'initial':{'A':{'records':['192.0.2.10'],'ttl':900},'AAAA':None},
+                'initial':{'A':{'records':['192.0.2.10'],'ttl':60},'AAAA':None},
                 'targets':{'recovery':{'fixture':'recovery'},'desec':{'fixture':'desec'}},
                 'detail':{'test':'signed-admission'}}}}
     epoch=writer(reserve)['epoch']
