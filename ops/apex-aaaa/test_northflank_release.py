@@ -4,7 +4,7 @@ import northflank_release as release
 REV = "c"*40
 def log(name):
     mode=name.split("-")[0]
-    lines=["RESIDENT_BROKER_BOOT_VERIFIED 1 1","RESIDENT_SHADOW_STARTUP "+mode]
+    lines=["RESIDENT_APEX_TTL_VERIFIED 60","RESIDENT_BROKER_BOOT_VERIFIED 1 1","RESIDENT_SHADOW_STARTUP "+mode]
     if mode=="full":
         lines += ["BROKER_RUNTIME "+i+" "+m+" 0.5" for i in ("32","4","25") for m in ("STOP","START")]
     lines += ["RESIDENT_SHADOW_STOP_VERIFIED "+i for i in ("32","4","25")]
@@ -24,6 +24,12 @@ class ReleaseTests(unittest.TestCase):
            "Labels":{"org.opencontainers.image.revision":REV,
              "org.opencontainers.image.source":"https://github.com/Seven-Angels-Massage/sevenangelsmassage",
              "com.sevenangelsmassage.apex.mode":"synthetic-only"}}}
+
+    def test_every_start_requires_exactly_one_current_ttl_marker(self):
+        for name, body in self.logs.items():
+            for replacement in ("", "RESIDENT_APEX_TTL_VERIFIED 900", "RESIDENT_APEX_TTL_VERIFIED 60\nRESIDENT_APEX_TTL_VERIFIED 60"):
+                with self.subTest(name=name,replacement=replacement), self.assertRaises(ValueError):
+                    release.check_run(name,body.replace("RESIDENT_APEX_TTL_VERIFIED 60",replacement))
 
     def test_only_a_non_deploying_review_with_distinct_rollback(self):
         plan=release.prepare(REV,self.image,self.logs)

@@ -85,7 +85,27 @@ def main(argv=None):
     signal.signal(signal.SIGINT, stop)
     try:
         started = time.monotonic()
+        import apex_ipv4, apex_switch, bunny_cloudflare, bunny_watch, controller
+        import dual_controller, ordinary_apex, reconcile_state
+        for mod in (apex_ipv4, apex_switch, bunny_cloudflare, bunny_watch,
+                    dual_controller, ordinary_apex, reconcile_state):
+            if type(mod.TTL) is not int or mod.TTL != 60:
+                raise RuntimeError("Apex TTL mismatch")
+        if controller.target_ttl(1) != 60 or controller.target_ttl(60) != 60:
+            raise RuntimeError("Unexpected deSEC TTL")
+        try:
+            controller.target_ttl(61)
+        except controller.ControllerError:
+            pass
+        else:
+            raise RuntimeError("Unsupported deSEC minimum accepted")
         fixture.setUp()
+        seeds = fixture.sink.source()
+        if (not seeds or any(r["ttl"] != 60 or r["proxied"] is not False
+                            for _,r in seeds.values())
+                or any(row is None or row.ttl != 60 for row in fixture.sink.snapshot().values())):
+            raise RuntimeError("Nonstandard synthetic apex inventory")
+        print("RESIDENT_APEX_TTL_VERIFIED 60", flush=True)
         # The shadow has its own synthetic seed. Never use this self-derived
         # expectation in the private installer, which requires external pins.
         seed = fixture.co.state()

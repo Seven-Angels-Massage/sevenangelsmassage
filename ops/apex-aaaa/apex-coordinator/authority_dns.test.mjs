@@ -8,13 +8,14 @@ const name=s=>[...s.split('.').flatMap(l=>[l.length,...Buffer.from(l)]),0];
 const signal=new AbortController().signal;
 const kind=p=>p[p.length-14];
 const host=p=>{let s=[],i=12;while(p[i]){const n=p[i++];s.push(Buffer.from(p.slice(i,i+n)).toString());i+=n;}return s.join('.');};
-function answer(packet,{ip,aa=true,sign=true,old=false,tc=false}={}){
+function answer(packet,{ip,aa=true,sign=true,old=false,tc=false,ttl,original}={}){
   const k=kind(packet),owner=host(packet),ptr=[192,12];
-  const rr=(t,data)=>[...ptr,...u(t),0,1,...d(300),...u(data.length),...data];
+  ttl??=owner===zone&&k!==6?60:300;
+  const rr=(t,data)=>[...ptr,...u(t),0,1,...d(ttl),...u(data.length),...data];
   const soa=[...name('hazel.ns.cloudflare.com'),...name('dns.cloudflare.com'),...Array(20).fill(1)];
   const value=k===6?soa:k===28?[38,6,71,0,...Array(11).fill(0),1]:ip??[104,21,65,87];
   const sec=Math.floor(Date.now()/1000);
-  const sig=rr(46,[...u(k),13,3,...d(300),...d(sec+(old?-1:100)),...d(sec-200),1,2,...name(zone),...Array(64).fill(1)]);
+  const sig=rr(46,[...u(k),13,3,...d(original??ttl),...d(sec+(old?-1:100)),...d(sec-200),1,2,...name(zone),...Array(64).fill(1)]);
   return Uint8Array.from([...packet.slice(0,2),128+(aa?4:0)+(tc?2:0),0,0,1,0,sign?2:1,0,0,0,0,
     ...name(owner),...u(k),0,1,...rr(k,value),...(sign?sig:[])]);
 }
@@ -114,4 +115,19 @@ test('signed routine source queries only authorities for the dedicated cloudflar
   assert.equal(queries.filter(([n])=>n===source).length,4);
   assert.equal(r.authority.names.length,2);
   await assert.rejects(observe('source',signal,async(ip,p)=>answer(p,{aa:false}),bootstrap));
+});
+
+test('direct apex publication requires TTL 60 on the data and original signature',()=>{
+  for(const kind of ['A','AAAA']){
+    const q=question(zone,kind,true);
+    for(const ttl of [0,1,59,61,300,900,65596]){
+      assert.throws(()=>decode(q,answer(q.packet,{ttl,original:60})));
+      assert.throws(()=>decode(q,answer(q.packet,{ttl:60,original:ttl})));
+    }
+    assert.equal(decode(q,answer(q.packet,{ttl:60,original:60})).length,1);
+    const recursive=question(zone,kind,false);
+    assert.equal(decode(recursive,answer(recursive.packet,{ttl:37,original:60})).length,1);
+    const discovery=question(source,kind,true);
+    assert.equal(decode(discovery,answer(discovery.packet,{ttl:300})).length,1);
+  }
 });

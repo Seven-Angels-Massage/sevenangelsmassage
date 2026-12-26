@@ -161,7 +161,7 @@ class DeSECA(c.DeSEC):
                 or item.get("type") != "A" or item.get("ttl", TTL) != TTL):
             raise c.ControllerError("DESEC_A_SCOPE_GUARD")
         records = d.apex_ipv4_records(item.get("records"))
-        if records and item.get("ttl") != TTL:
+        if records and (type(item.get("ttl")) is not int or item["ttl"] != TTL):
             raise c.ControllerError("DESEC_A_SCOPE_GUARD")
 
     def snapshot(self):

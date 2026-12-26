@@ -6,7 +6,7 @@ STOP can withdraw tagged managed apex records while www is DNS-only and points t
 
 ## Ordinary apex A
 
-- Cloudflare is the source of truth. Add ordinary apex A records in Cloudflare as DNS-only with TTL 900. An empty comment or a personal description is fine. Reserve `SAM managed apex IPv4 backup` for Cloudflare-managed rows and `IPv4 apex redirect via Bunny` for Bunny-managed rows.
+- Cloudflare is the source of truth. Add ordinary apex A records in Cloudflare as DNS-only with TTL 60. An empty comment or a personal description is fine. Reserve `SAM managed apex IPv4 backup` for Cloudflare-managed rows and `IPv4 apex redirect via Bunny` for Bunny-managed rows.
 - Ordinary A includes manually managed routes such as Netlify's `75.2.60.5` while configured. A Cloudflare addition, replacement or removal is mirrored to deSEC on the next eligible reconciliation. Removing the last ordinary A is valid. If there are also no managed addresses, the apex A RRset is absent.
 - The IPv4 step reads Cloudflare's apex records once on each healthy, unchanged run and does no deSEC management I/O when the saved destination matches. A new target or pending reconciliation triggers fresh reads before a deSEC write. The sole Python writer submits the complete desired apex A RRset using the dedicated `DESEC_APEX_A_TOKEN`. An unrecognized deSEC-only address holds that write for inspection.
 - A normal ordinary-only update does not trigger a managed IPv4 Google Chat notification. When managed DNS is inconclusive, the ordinary mirror can update deSEC while preserving its last verified managed addresses. If the last placement is unknown, a fresh verified managed decision is needed before writing the combined RRset.
@@ -14,7 +14,7 @@ STOP can withdraw tagged managed apex records while www is DNS-only and points t
 
 ## Ordinary apex AAAA
 
-Use a DNS-only apex AAAA record with TTL 900. Reserve `SAM managed apex IPv6 backup` for Cloudflare-managed rows and `IPv6 apex redirect via Bunny` for Bunny-managed rows. Python mirrors ordinary AAAA to deSEC while START or STOP is active. The Worker confirms ordinary changes through deSEC and reports them through its usual Telegram notifications and monthly summary.
+Use a DNS-only apex AAAA record with TTL 60. Reserve `SAM managed apex IPv6 backup` for Cloudflare-managed rows and `IPv6 apex redirect via Bunny` for Bunny-managed rows. Python mirrors ordinary AAAA to deSEC while START or STOP is active. The Worker confirms ordinary changes through deSEC and reports them through its usual Telegram notifications and monthly summary.
 
 ## Cloudflare-managed A and AAAA
 

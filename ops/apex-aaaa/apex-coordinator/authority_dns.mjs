@@ -44,6 +44,9 @@ export function dnsReaders(){
     requireDNS((flags&0xfa4f)===0x8000&&(!q.direct||(flags&1024))&&word()===1);
     const count=word(),ns=word(),ar=word(),type=codes[q.kind];
     requireDNS(count>0&&count+ns+ar<=256&&name()===q.host&&word()===type&&word()===1);
+    // Exact DNS-only apex publication, never a recursive cache lifetime,
+    // discovery subdomain, nameserver address or zone SOA.
+    const publication=q.direct&&q.host===zone&&(type===1||type===28);
     const answers=[];let signed=false;
     for(let i=0;i<count+ns+ar;i++){
       const owner=name(),t=word(),klass=word(),ttl=word()*65536+word(),len=word(),end=at+len;
@@ -52,14 +55,16 @@ export function dnsReaders(){
       requireDNS(owner===q.host&&klass===1);
       if(t===46){
         requireDNS(len>19&&word()===type);
-        at+=2;at+=4;
+        at+=2;
+        const original=word()*65536+word();
+        if(publication)requireDNS(original===60);
         const expires=word()*65536+word(),since=word()*65536+word(),now=Date.now()/1000;
         word();
         const signer=name();
         requireDNS(at<end&&since<=now&&now<expires&&(!q.direct||signer===zone));
         signed=true;at=end;continue;
       }
-      requireDNS(t===type);
+      requireDNS(t===type&&(!publication||ttl===60));
       if(t===1){requireDNS(len===4);answers.push(Array.from(b.subarray(at,end)).join('.'));at=end;}
       else if(t===28){
         requireDNS(len===16);

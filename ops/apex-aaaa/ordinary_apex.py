@@ -42,7 +42,7 @@ def record(raw):
     if (raw["name"] != DOMAIN or address.version != FAMILIES.get(rrtype)
             or not address.is_global or address.is_multicast
             or getattr(address, "ipv4_mapped", None) is not None or getattr(address, "scope_id", None) is not None
-            or raw.get("ttl") != TTL or raw.get("proxied") is not False):
+            or type(raw.get("ttl")) is not int or raw["ttl"] != TTL or raw.get("proxied") is not False):
         raise ControllerError("Ordinary apex address is outside the supported DNS-only configuration")
     row = {"name": DOMAIN, "type": rrtype, "content": str(address), "ttl": TTL, "proxied": False}
     comment = raw.get("comment")

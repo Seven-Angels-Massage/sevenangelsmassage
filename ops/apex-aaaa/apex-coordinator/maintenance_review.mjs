@@ -9,7 +9,7 @@ import {rotationReview} from './regional_enrollment.mjs';
 import {empty} from './first_enrollment.mjs';
 import {observerIdentity} from './observer_runtime.mjs';
 
-const sourceHash='06b6f0056d0d1f4e94d79bfd2ab49725cd9699897746b3799d8cb6daf98545c6';
+const sourceHash='886ecb09be0bf2d7249afe25eced17a8c11efe74c98b794c2fdae1c189ce3def';
 const release='sam-apex-ipv6-witness-prod-04';
 const hash=s=>typeof s==='string'&&/^[a-f0-9]{64}$/.test(s)&&!/^0+$/.test(s);
 export async function maintenancePlan({revision,profile,source}){

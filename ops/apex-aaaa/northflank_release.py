@@ -25,6 +25,7 @@ def check_run(name, log):
     mode = name.split("-")[0]
     def field(key):
         return [line.split()[1:] for line in lines if line.startswith(key+" ")]
+    require(field("RESIDENT_APEX_TTL_VERIFIED") == [["60"]])
     require(field("RESIDENT_BROKER_BOOT_VERIFIED") == [["1","1"]])
     require(field("RESIDENT_SHADOW_STARTUP") == [[mode]])
     require(field("RESIDENT_SHADOW_QUALIFIED") == [[str(RUNS[name])]])
