@@ -287,3 +287,88 @@ class Direct(TestCase):
         self.reopen()
         self.assertEqual(self.p.tick().status,"held-unsettled")
         self.assertFalse(self.f.wire.calls)
+
+
+class StandbyReview(TestCase):
+    def setUp(self):
+        from copy import deepcopy
+        f = adapters.AdaptersTests()
+        f.setUp()
+        self.addCleanup(f.doCleanups)
+        self.raw = ordinary_state.encode(f.wire.store)
+        self.controls = f.controls
+        self.rev = "1"*40
+        self.signers = {k:Ed25519PrivateKey.generate() for k in storage.HOT_ROLES}
+        self.pins = {k:v.public_key().public_bytes_raw() for k,v in self.signers.items()}
+        self.before = {k:dict(at=99,since=80,process=k+"-1",role=k,release=self.rev,
+            ready=True,resident=True,capacity=True,pending=False,epoch=6,www_clear=True,
+            independent=True,controls=storage.digest(f.controls),
+            recovery=ordinary_state.blob_sha(self.raw)) for k in self.signers}
+        self.current = deepcopy(self.before)
+        for row in self.current.values():
+            row["at"] = 101
+
+    def signed(self, rows):
+        return {k:(v,self.signers[k].sign(storage.readiness_bytes(v))) for k,v in rows.items()}
+
+    def review(self):
+        return storage.review_standby(self.rev,self.raw,self.raw,60,epoch=6,
+            controls=self.controls,pins=self.pins,before=self.signed(self.before),
+            current=self.signed(self.current),requested_at=100,now=102)
+
+    def test_complete_pair_no_authority(self):
+        self.assertEqual(ordinary_state.encode(self.review()), self.raw)
+
+    def test_all_roles_required_and_already_resident(self):
+        for k in self.signers:
+            orig = self.current.pop(k)
+            self.assertRaises(dns.ControllerError,self.review)
+            self.current[k] = orig
+            for field, value in dict(process="replacement",since=100,at=99,ready=False,
+                    resident=False,capacity=False,pending=True,epoch=7,release="2"*40).items():
+                with self.subTest(role=k,field=field),patch.dict(orig,{field:value}):
+                    self.assertRaises(dns.ControllerError,self.review)
+
+    def test_disagreement_pressure_and_wrong_identity(self):
+        for k in ("northflank","actions"):
+            for field, value in dict(independent=False,recovery="x",controls="x").items():
+                with patch.dict(self.before[k],{field:value}):
+                    self.assertRaises(dns.ControllerError,self.review)
+        with patch.dict(self.current["vm"],www_clear=False):
+            self.assertRaises(dns.ControllerError,self.review)
+        with patch.dict(self.pins,vm=Ed25519PrivateKey.generate().public_key().public_bytes_raw()):
+            self.assertRaises(dns.ControllerError,self.review)
+        for t in (100,84):
+            with patch.dict(self.before["actions"],at=t):
+                self.assertRaises(dns.ControllerError,self.review)
+
+
+class ResidentTransfer(TestCase):
+    def test_both_directions_without_reopening_hosts(self):
+        # Keep the actual Python hosts and JS coordinator alive during transfer.
+        primary, peer = Direct(), Direct()
+        for host in (primary,peer):
+            host.setUp()
+            self.addCleanup(host.doCleanups)
+        peer.f = primary.f
+        peer.host("actions")
+        co = primary.f.coordinator
+        wire = primary.f.wire
+        self.assertNotEqual(primary.local.actor,peer.local.actor)
+        with patch("warm_admission.read_states", side_effect=AssertionError("external control")), \
+                patch.object(Direct,"reopen",side_effect=AssertionError("restart")):
+            for old, new in ((peer,primary),(primary,peer)):
+                self.assertEqual(new.p.tick().status,"standby")
+                co.call("operator",dict(op="freeze",epoch=co.state["epoch"],evidence="c"*64))
+                self.assertEqual(old.p.tick().status,"standby")
+                self.assertEqual(new.p.tick().status,"standby")
+                self.assertFalse(wire.calls)
+                co.call("operator",dict(op="activate",epoch=co.state["epoch"],
+                    owner=new.actor,control=co.state["applied"],
+                    ordinaryCheckpoint=co.state["ordinaryCheckpoint"],evidence="d"*64))
+                self.assertEqual(old.p.tick().status,"standby")
+                self.assertRaises(dns.ControllerError,co.call,old.actor,
+                    dict(op="observe",control=old.local.snapshot()["controls"]))
+                self.assertFalse(wire.calls)
+            self.assertEqual(peer.p.command(*peer.signed(32,"STOP")).status,"api-verified")
+            self.assertCountEqual(wire.calls,["cloudflare","desec"])

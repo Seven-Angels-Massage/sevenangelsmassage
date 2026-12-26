@@ -172,3 +172,60 @@ class Local:
     def history(self, issue):
         entry = self.snapshot()["latest"][str(issue)]
         return entry["body"], bytes.fromhex(entry["signature"])
+
+
+HOT_ROLES = frozenset(("actions", "northflank", "vm", "cloud_run", "regional", "ownership"))
+
+
+def readiness_bytes(report):
+    return b"sam-apex-rc2-readiness-v1\n" + canonical(report).encode()
+
+
+def review_standby(release, active, protected, minimum, *, epoch, controls, pins,
+                   before, current, requested_at, now):
+    """Read-only review of independently signed observations. Never grant ownership.
+
+    Pinned observers must report the actual running instance, its ready-since
+    time, verified host recovery and current capacity. Collect before a switch
+    and again at decision time. No provisioning, DNS polling or key discovery.
+    """
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+    require(type(epoch) is int and epoch >= 0 and type(now) is int and
+            type(requested_at) is int and 0 <= now-requested_at <= 15,
+            "Invalid review interval")
+    states(controls)
+    require(set(pins) == HOT_ROLES == set(before) == set(current) and
+            all(type(k) is bytes and len(k) == 32 for k in pins.values()) and
+            len(set(pins.values())) == len(pins), "Missing or shared observer")
+    refs = {}
+    for role in sorted(HOT_ROLES):
+        key = Ed25519PublicKey.from_public_bytes(pins[role])
+        previous = None
+        for batch in (before, current):
+            row, signature = deepcopy(batch[role])
+            try:
+                key.verify(signature, readiness_bytes(row))
+            except InvalidSignature as exc:
+                raise dns.ControllerError("Invalid readiness evidence") from exc
+            at, since, process = row["at"], row["since"], row["process"]
+            require(type(at) is int and type(since) is int and
+                    0 < since <= at and type(process) is str and bool(process.strip())
+                    and row["role"] == role and row["release"] == release and
+                    type(row["epoch"]) is int and row["epoch"] == epoch and
+                    row["ready"] is True and row["resident"] is True and
+                    row["capacity"] is True and row["pending"] is False,
+                    "Unavailable or stale participant")
+            if role in ("actions", "northflank"):
+                require(row["controls"] == digest(controls) and
+                        row["recovery"] == ordinary_state.blob_sha(active) and
+                        row["independent"] is True, "Stale host state")
+            if role == "vm":
+                require(row["www_clear"] is True, "WWW has priority")
+            if previous is None:
+                require(0 < requested_at-at <= 15, "Missing pre-switch observation")
+                previous = (process, since)
+            else:
+                require(requested_at <= at <= now and previous == (process, since),
+                        "Late launch or replacement")
+            refs[role] = row["release"]
+    return release_check(release, refs, active, protected, minimum)

@@ -210,3 +210,26 @@ A delayed VM worker abandons an admitted observation after a sampling gap over
 2.5 seconds. Keep the existing pressure limits, four-second quiet interval and
 separate WWW priority signal. Probe coverage preflight is comparison-only.
 Its reservations count against the same 250 ceiling and 32 protected probes.
+
+### Hot standby and maintenance evidence
+
+Both controllers must already be running with their own current controls and
+recovery. Only the selected owner performs managed discovery and normal writes.
+A scheduled job, an image tag, an idle platform or a prior start test alone
+cannot demonstrate immediate takeover.
+
+The isolated review in rc2_storage.review_standby takes two signed observation
+sets around an operator request. Require six distinct pinned observers, the
+same process and ready-since time across the request, matching release and
+epoch, sufficient capacity, no pending work, WWW clearance on the VM and
+matching controls and TTL 60 inventory on both hosts. This draft uses a
+15-second evidence window on each side of the request. A missing observer or
+failed verification must hold. This read-only check does not grant authority.
+Trusted deployed collectors and real provider-side fencing remain necessary.
+
+Use Headroom.standby only with passive local pressure and WWW signals. Supply
+a single sampler per gate. Parked readiness spends no probe or reservation.
+Dispatch rechecks four quiet seconds before admission. Abandon a cancelled
+gate and never retry its operation. Emergency dispatch rechecks exclusion
+after witness callbacks and accounts for time spent collecting audit evidence.
+Handback stays fenced until a separate approved transfer.

@@ -170,3 +170,25 @@ class Emergency(unittest.TestCase):
                 self.assertTrue({*e.PROTECTED_ADDRESSES,'1.1.1.1'} <= set(target['A']))
                 for k in e.KINDS:
                     self.assertEqual(self.inv[group][k][0] in target[k],mode=='START')
+
+    def test_audit_delay_cannot_extend_authority(self):
+        now = [105]
+        def audit():
+            now[0] += 16
+            return self.audit
+        with self.assertRaises(e.Held):
+            e.execute(*self.request(), **dict(self.options, audit=audit, clock=lambda:now[0]))
+        self.assertFalse(self.calls)
+
+    def test_revoked_after_reservation_before_send(self):
+        audits = []
+        def audit():
+            audits.append(True)
+            return dict(self.audit, normal_writers_excluded=len(audits)<3)
+        with self.assertRaises(e.Held):
+            e.execute(*self.request(), **dict(self.options, audit=audit))
+        self.assertEqual(len(audits), 3)
+        self.assertFalse(self.calls)
+        with self.assertRaises(e.Held):
+            e.execute(*self.request(), **self.options)
+        self.assertFalse(self.calls)

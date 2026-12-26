@@ -82,6 +82,19 @@ class Headroom:
         self.previous = self.start = None
 
     def __call__(self):
+        return self._observe(admit=True)
+
+    def standby(self):
+        """Feed local signals without claiming a batch or spending a probe.
+
+        A parked worker must remain quiet until dispatch. A stale observation
+        cannot satisfy admission. Never recycle an admitted or cancelled gate.
+        """
+        if self.admitted or self.cancelled:
+            return False
+        return self._observe(admit=False)
+
+    def _observe(self, *, admit):
         if self.cancelled:
             return False
         try:
@@ -103,8 +116,9 @@ class Headroom:
             elif self.start is None or now-self.previous > 2.5:
                 self.start = now
             self.previous = now
-            self.admitted = self.start is not None and now-self.start >= 4
-            return self.admitted
+            ready = self.start is not None and now-self.start >= 4
+            self.admitted = admit and ready
+            return ready
         except Exception:
             self.cancelled = True
             return False

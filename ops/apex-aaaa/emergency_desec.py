@@ -111,6 +111,11 @@ def execute(ticket, signatures, *, trusted_keys, revision, identity, audit,
         require(identity() == ('northflank', PROFILE, revision, 'manual',
                                t['incident'], t['run'], '1'))
         evidence = audit()
+        # The audit can block. Check age after it returns, including handback.
+        sampled = clock()
+        require(type(sampled) is int and type(now) is int and sampled >= now
+                and type(evidence['at']) is int)
+        now = sampled
         require(type(now) is int and 0 <= now - t['issued'] <= 120
                 and 0 <= now - evidence['at'] <= 15 and evidence['incident'] == t['incident']
                 and evidence['broker_revoked'] is True and evidence['drained'] is True
@@ -133,6 +138,10 @@ def execute(ticket, signatures, *, trusted_keys, revision, identity, audit,
         if not handback and t['mode'] == 'START' and t['issue'] in ('4','25'):
             # A pre-outage archive alone cannot authorize a managed START.
             require(evidence['eligible'] == (t['issue'], digest(approved[t['issue']])))
+        # Re-reading local controls or inventory can itself exhaust the grant.
+        end = clock()
+        require(type(end) is int and now <= end <= min(t['issued'] + 120, evidence['at'] + 15)
+                and (handback or (type(evidence['expires']) is int and end < evidence['expires'])))
         return approved
 
     approved = guard()
@@ -161,6 +170,10 @@ def execute(ticket, signatures, *, trusted_keys, revision, identity, audit,
         witnesses.check(grant)
         require(0 <= witnesses.clock() - started < witnesses.timeout)
     if payload:
+        # Final independent exclusion check after the last witness callback.
+        guard()
+        if grant is not None:
+            require(0 <= witnesses.clock() - started < witnesses.timeout)
         require(send('PATCH', BULK_URL, payload, t['grant']) is True)
     require(snapshot(read()) == target)
     guard()

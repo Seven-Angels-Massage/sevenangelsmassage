@@ -73,3 +73,34 @@ with open(sys.argv[1]) as file:
         self.assertTrue(err.exception.subgroup(dns.ControllerError))
         self.assertEqual((self.f.claims,self.f.done),(1,1))
         self.assertFalse(self.f.sign.called or self.ready())
+
+    def test_passive_warm_window_rechecks_before_first_claim(self):
+        # Only the live priority signal and local pressure are sampled here.
+        gate = Headroom(lambda:self.f.ready, lambda:self.pressure, clock=lambda:self.t)
+        for self.t in range(361):
+            self.assertEqual(gate.standby(), self.t >= 4)
+        self.assertFalse(gate.admitted or self.f.claims or self.f.sign.called)
+        self.assertFalse(self.f.head.called)
+        self.pressure = (26,0,0,250000)  # below hard stop but no longer quiet
+        self.assertFalse(gate())
+        self.pressure = (2,0,0,250000)
+        for self.t in (361,363,365):
+            self.assertEqual(gate.standby(),self.t==365)
+        self.slot.ready = gate
+        self.assertEqual(set(self.measure()), {"vm4","vm6"})
+        self.assertTrue(gate.admitted)
+        self.assertFalse(gate.standby())
+
+    def test_parked_gap_and_www_priority(self):
+        gate = Headroom(lambda:self.f.ready,lambda:self.pressure,clock=lambda:self.t)
+        for self.t in (0,2,4):
+            self.assertEqual(gate.standby(), self.t==4)
+        self.t = 7
+        self.assertFalse(gate())
+        for self.t in (9,11):
+            self.assertEqual(gate.standby(), self.t==11)
+        self.f.ready = False
+        self.slot.ready = gate
+        self.assertRaises(dns.ControllerError,self.measure)
+        self.assertFalse(self.f.claims or self.f.sign.called)
+        self.assertTrue(gate.cancelled)
