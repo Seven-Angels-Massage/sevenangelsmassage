@@ -298,8 +298,8 @@ jobs:
           set -euo pipefail
           # Only the first run of the approved change on the reviewed draft base.
           if [[ "$GITHUB_RUN_ATTEMPT" != 1 ||
-                "$(git log -1 --format=%s)" != 'Qualify and publish the TTL 60 synthetic resident shadow and align rehearsal samples (2026-12-26)' ||
-                "$(git rev-parse HEAD^)" != '76d1a74d3e35f830d253b250568fe5c6d952931a' ]]; then
+                "$(git log -1 --format=%s)" != 'Release the TTL 60 synthetic shadow after verified issue reads (2026-12-26)' ||
+                "$(git rev-parse HEAD^)" != 'de96d5384dc4268b29e73692e02df75939316c5b' ]]; then
             echo "release=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
