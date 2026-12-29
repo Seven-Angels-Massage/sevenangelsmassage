@@ -1,0 +1,9 @@
+**
+!requirements.warm.lock
+!*.py
+test_*.py
+qualify_*.py
+*_qualification.py
+provision_*.py
+saved_token.py
+bulk_scope_audit.py

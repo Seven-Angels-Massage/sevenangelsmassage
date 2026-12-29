@@ -2,7 +2,7 @@
 
 The one-minute Python workflow owns the complete deSEC apex AAAA RRset.
 Cloudflare is the source for ordinary apex AAAA. Add an ordinary public IPv6
-address at the apex as DNS-only with TTL 900 and a blank or custom comment.
+address at the apex as DNS-only with TTL 60 and a blank or custom comment.
 The reserved comment `SAM managed apex IPv6 backup` identifies Cloudflare-managed
 rows. `IPv6 apex redirect via Bunny` is reserved for the independently controlled
 [Bunny group](README.md#bunny-managed-apex-a-and-aaaa).
@@ -25,8 +25,8 @@ is read-only and does not send Chat messages. Never enable live dual mode before
   Cloudflare's DNS Edit scope is zone-wide; the Python controller enforces its narrower exact apex AAAA scope.
 - Preserve `DESEC_APEX_AAAA_TOKEN` and its record-level write restriction.
 - Keep `PAUSE_APEX_AAAA_SYNC=true` in the Cloudflare Worker; no other writer may manage either apex AAAA.
-- Verify the `www.sevenangelsmassage.com` proxied CNAME to
-  `sevenangelsmassage.pages.dev`, and mark the existing managed apex AAAA rows before allowing
+- Verify the `cloudflare.sevenangelsmassage.com` proxied CNAME to
+  `public.r2.dev`, and mark the existing managed apex AAAA rows before allowing
   ordinary AAAA. The controller edits only tagged apex AAAA rows at Cloudflare.
 - Coordinate cutover while automatic writes are paused. Confirm both providers' authoritative apex A
   and AAAA values/TTL, direct HTTPS redirect and HSTS, and DNSSEC validation.
@@ -34,14 +34,14 @@ is read-only and does not send Chat messages. Never enable live dual mode before
 
 ## Decision policy
 
-- Managed IPv6 comes from `www.sevenangelsmassage.com AAAA` at Cloudflare's
+- Managed IPv6 comes from `cloudflare.sevenangelsmassage.com AAAA` at Cloudflare's
   Hazel and Nick authorities. Google, Quad9 and OpenDNS discover their IPv4
-  endpoints. Python queries those endpoints directly for www AAAA and the zone SOA,
-  with recursion disabled. The deSEC-side www failover target is outside this lookup.
+  endpoints. Python queries those endpoints directly for cloudflare AAAA and the zone SOA,
+  with recursion disabled. The www failover target on either provider is outside this lookup.
   If Cloudflare returns an unflattened CNAME, the evidence is inconclusive and managed
-  addresses are held. Keep the Cloudflare www record proxied for normal operation.
+  addresses are held. Keep the dedicated discovery CNAME proxied for normal operation.
 - Normal unchanged source: one observation, compare with the saved confirmed
-  source and last independently API-verified destination RRsets (TTL 900).
+  source and last independently API-verified destination RRsets (TTL 60).
   One Cloudflare apex API read observes ordinary AAAA. The healthy unchanged path
   skips deSEC management calls and DNS writes. Reconcile unknown or outdated destinations.
 - New or absent source: initial observation plus three confirmations at five
@@ -50,7 +50,7 @@ is read-only and does not send Chat messages. Never enable live dual mode before
 - Resolver discovery retries up to three times. If quorum is unavailable, use
   saved, previously directly verified CF nameserver endpoints (maximum 15
   minutes old) plus any newly reported valid endpoints. Four matching rounds of
-  transport failure from the complete stable endpoint set, both www AAAA and
+  transport failure from the complete stable endpoint set, both cloudflare AAAA and
   CF SOA, plus at least one successful independent authoritative root SOA per
   round, authorize a Cloudflare outage withdrawal even without current quorum.
   Never authorize sync or NODATA withdrawal from fallback-only observation.
@@ -79,8 +79,8 @@ is read-only and does not send Chat messages. Never enable live dual mode before
   state changes or five-minute endpoint refresh. Invalidate all trusted prior
   state artifacts before a needed management reconciliation, so a failed upload
   or interrupted write cannot leave an old checkpoint falsely marking success.
-  A checkpoint from the previous `cloudflare` hostname keeps verified destinations
-  and nameserver endpoints. Python requires four fresh www observations before using
+  A checkpoint from the previous `www` hostname keeps verified destinations
+  and nameserver endpoints. Python requires four fresh observations of `cloudflare` before using
   the unchanged-source fast path. A missing checkpoint bootstraps against live API state after confirming source;
   unreadable checkpoint holds. Retain at most two trusted checkpoint artifacts.
   Serialized main-only workflow and exclusive ownership are required.
@@ -91,13 +91,13 @@ is read-only and does not send Chat messages. Never enable live dual mode before
   DNSSEC; independent API writes can temporarily produce differing RRsets.
 - Closing Issue #4 withdraws Cloudflare-managed AAAA at both providers. It reads
   only the apex in Cloudflare, so STOP works while www points to Netlify for
-  certificate renewal. The normal www source guard still applies to START.
+  certificate renewal. The dedicated source guard still applies to START.
   Ordinary and Bunny-managed AAAA continue to reconcile while Issue #4 is closed.
   Use Issue #25 to withdraw Bunny separately. Python deletes the
   deSEC AAAA RRset only when the combined list is empty.
 - During a managed HOLD, ordinary AAAA can still sync when the last managed
   deSEC placement was verified.
-- Read-only preview checks both credentials and config after observing www at Cloudflare.
+- Read-only preview checks both credentials and config after observing the dedicated source at Cloudflare.
   It does not write DNS or persistent state, nor send Chat messages.
 - Chat reports the source, per-provider outcomes and resolver quorum transitions.
   Checkpoint evidence is labeled as prior verified API state, not a current API

@@ -73,6 +73,21 @@ class PublicationTests(unittest.TestCase):
         self.assertTrue(all(row["verified"] for row in result))
 
 
+    def test_apex_wire_ttl_and_original_signature_ttl_both_must_be_60(self):
+        for kind, ip in (("A", ADDRESS), ("AAAA", "2606:4700::1111")):
+            code = rrtype.from_text(kind)
+            for wire, original in ((60,60), (900,900), (60,900), (59,60)):
+                with self.subTest(kind=kind, wire=wire, original=original):
+                    data = dns.rrset.from_text(ZONE, original, "IN", kind, ip)
+                    answer = self.signed(data)
+                    data.ttl = wire
+                    args = self.reply(kind, answer), code, self.keys, switch.VALIDATE[kind], 60
+                    if wire == original == 60:
+                        self.assertEqual(publication.verify_answer(*args), (ip,))
+                    else:
+                        with self.assertRaises(control.ControllerError):
+                            publication.verify_answer(*args)
+
     def test_nsid_identifies_stale_signed_answer_without_changing_verdict(self):
         stale = dns.rrset.from_text(ZONE, 60, "IN", "A", "8.8.8.8")
         a = self.reply("A", self.signed(stale))

@@ -152,7 +152,6 @@ class SwitchTests(unittest.TestCase):
                 self.assertEqual({item["type"] for item in json}, {"A", "AAAA"})
                 self.assertTrue(kwargs["verify"])
                 self.assertFalse(kwargs["allow_redirects"])
-                self.assertTrue(cf.writes)
                 for item in json:
                     clients[item["type"]].current = snapshot(*item["records"])
                 return Mock(status_code=204)
@@ -198,7 +197,8 @@ class SwitchTests(unittest.TestCase):
                     count = 1 if state == self.closed else 2
                     methods = [call.args[0] for call in session.request.call_args_list]
                     self.assertEqual(methods.count("PATCH"), count)
-                    self.assertEqual(methods.count("GET"), 4 * count)
+                    self.assertEqual(methods.count("GET"), 3 * count)
+                    self.assertEqual(len(cf.writes), count)
                     records = json.loads(target.read_text())["desec"]
                     self.assertIn(NETLIFY_ADDRESS, records["A"])
                     self.assertIn("1.1.1.1", records["A"])
@@ -230,7 +230,6 @@ class SwitchTests(unittest.TestCase):
                             for kind, api in clients.items() if api.current]))
                     self.assertEqual(method, "PATCH")
                     self.assertEqual({item["type"] for item in kwargs["json"]}, {"A", "AAAA"})
-                    self.assertEqual(len(cf.writes), 1)
                     # STOP can only subtract known addresses, with no additions.
                     for item in kwargs["json"]:
                         api = clients[item["type"]]
@@ -258,8 +257,9 @@ class SwitchTests(unittest.TestCase):
                     api.request.side_effect = request
                     switch.switch("apply")
                     factory.assert_called_once()
+                    self.assertEqual(len(cf.writes), 1)
                     self.assertEqual([call.args[0] for call in api.request.call_args_list],
-                                     ["GET", "GET", "GET", "PATCH", "GET"])
+                                     ["GET", "GET", "PATCH", "GET"])
                     for forbidden in (legacy_a, legacy_aaaa, store, journal, historical,
                                       discovery, managed, publication):
                         forbidden.assert_not_called()

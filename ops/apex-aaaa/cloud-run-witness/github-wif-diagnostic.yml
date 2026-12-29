@@ -69,7 +69,7 @@ jobs:
                             "witness_cloudflare":cf,"witness_bunny":bunny}), flush=True)
           try:
               local = sorted({row[4][0] for row in
-                              socket.getaddrinfo("www.sevenangelsmassage.com", 443,
+                              socket.getaddrinfo("cloudflare.sevenangelsmassage.com", 443,
                                                  socket.AF_INET6, socket.SOCK_STREAM)})
               print(json.dumps({"runner_recursive_cloudflare":local,
                                 "sets_match":corroborates("cloudflare",local,response),

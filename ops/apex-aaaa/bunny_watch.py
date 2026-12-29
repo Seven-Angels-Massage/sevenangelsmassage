@@ -20,6 +20,8 @@ import time
 from urllib.parse import urlencode
 
 import chat_notify as chat
+from candidate_https import hsts_ok, HTTPS_APEX
+from bunny_tls import certificate_ok
 from dual_controller import TTL, confirmation_rounds
 
 
@@ -29,7 +31,9 @@ APEX = chat.DOMAIN
 DESTINATION = "https://www." + APEX + "/"
 PUBLISHED_SEED = {"169.150.207.217", "2400:52e0:1500::1094:1"}
 REGIONS = ("Manila", "Singapore", "Europe", "North America")
-BUNNY_AUTHORITIES = ("ns1.bunnydns.com", "ns2.bunnydns.com", "ns3.bunnydns.com")
+# Use the approved hostnames directly.
+BUNNY_BACKUP = "ns1.bunnydns.com"
+BUNNY_AUTHORITIES = ("kiki.bunny.net", "coco.bunny.net")
 GLOBALPING = "https://api.globalping.io/v1/measurements"
 ARTIFACT = "bunny-apex-watch-state-v1"
 MAX_CANDIDATES = 256
@@ -39,6 +43,7 @@ FAMILIES = {"A": 4, "AAAA": 6}
 SURVEY_INTERVAL = timedelta(minutes=10)
 VERIFICATION_MAX_AGE = timedelta(minutes=5)
 PROBE_HOURLY_LIMIT = 250
+ROUTINE_LIMIT = PROBE_HOURLY_LIMIT - 30
 ROUTINE_POLL_SECONDS = 2.0
 START_POLL_SECONDS = 0.7  # Above the provider’s documented 500 ms minimum.
 
@@ -58,7 +63,7 @@ def render_alert(alert, now, duration_ms, run_id):
         "restored": ("ACTIVE", "recovery", "Bunny-managed records are now published on both authoritative DNS providers."),
         "stop": ("STOPPED", "transition", "STOP requested. Both authoritative DNS providers confirm the Bunny withdrawal."),
         "withdraw": ("AUTO_WITHDRAWN", "transition", "Both authoritative DNS providers confirm automatic withdrawal of the Bunny records."),
-        "https_failure": ("HOLD", "transition", "The listed Bunny addresses failed two consecutive pinned HTTPS redirect surveys."),
+        "https_failure": ("HOLD", "transition", "The listed Bunny addresses failed two consecutive pinned HTTPS redirect surveys. Individual quarantine requires a healthy same-family peer and verified overlap. This alert does not confirm removal."),
         "https_recovery": ("ACTIVE", "recovery", "The listed Bunny addresses passed the pinned HTTPS redirect checks again."),
     }[alert.kind]
     redirect = alert.kind in {"https_failure", "https_recovery"}
@@ -108,6 +113,13 @@ def measure(http, kind, target, options, regions, *, poll_interval=ROUTINE_POLL_
             if 200 <= status < 300:
                 result = chat.decode_json(body)
                 if isinstance(result, dict) and result.get("status") == "finished":
+                    if kind == "dns" and regions == ("Manila",):
+                        rows = result.get("results")
+                        if not isinstance(rows, list) or len(rows) != 1 or not isinstance(rows[0], dict):
+                            return []
+                        probe = rows[0].get("probe")
+                        if not isinstance(probe, dict) or probe.get("country") != "PH" or probe.get("city") != "Manila":
+                            return []
                     return [row["result"] for row in result.get("results", [])
                             if isinstance(row, dict) and isinstance(row.get("result"), dict)]
                 if isinstance(result, dict) and result.get("status") == "in-progress":
@@ -154,6 +166,8 @@ def authoritative_reply(result):
 
 
 def source_answer(result, rrtype):
+    if result.get("status") == "finished" and result.get("statusCode") == 3 and authoritative_reply(result):
+        return set()  # An authoritative NXDOMAIN never invites a replacement.
     if result.get("status") != "finished" or result.get("statusCode") != 0 or not authoritative_reply(result):
         return None
     rows = result.get("answers")
@@ -191,43 +205,67 @@ def redirect_result(result, ip):
     if result.get("status") != "finished" or public_ip(result.get("resolvedAddress")) != ip:
         return "unknown"
     tls = result.get("tls") or {}
-    headers = {key.lower(): value for key, value in (result.get("headers") or {}).items()}
+    raw = result.get("headers")
+    if not isinstance(raw, dict) or not isinstance(tls, dict):
+        return "fail"
+    headers = {key.lower(): value for key, value in raw.items()}
+    if len(headers) != len(raw):
+        return "fail"
     sts = headers.get("strict-transport-security", "")
     if not isinstance(sts, str):
         return "fail"
-    directives = {item.strip().lower() for item in sts.split(";")}
-    ages = [m[1] for item in directives if (m := re.fullmatch(r"max-age\s*=\s*(\d{1,12})", item))]
-    good_hsts = len(ages) == 1 and int(ages[0]) >= 31536000 and {"includesubdomains", "preload"} <= directives
-    if (tls.get("authorized") is True and tls.get("protocol") in {"TLSv1.2", "TLSv1.3"}
+    good_hsts = hsts_ok(sts)
+    if (certificate_ok(tls, APEX)
             and result.get("statusCode") == 301 and headers.get("location") == DESTINATION and good_hsts):
         return "pass"
     return "fail"
 
 
-def probe(http, ip, *, poll_interval=ROUTINE_POLL_SECONDS):
-    rows = measure(http, "http", ip, {"protocol": "HTTPS", "request": {
-        "host": APEX, "method": "HEAD", "path": "/",
-    }}, ("Asia", "Europe"), poll_interval=poll_interval)
-    results = [redirect_result(row, ip) for row in rows]
-    if len(results) < 2 or "unknown" in results:
+def forced_http_result(result, ip):
+    if result.get("status") != "finished" or public_ip(result.get("resolvedAddress")) != ip:
         return "unknown"
-    return "fail" if "fail" in results else "pass"
+    raw = result.get("headers")
+    if not isinstance(raw, dict):
+        return "fail"
+    headers = {key.lower(): value for key, value in raw.items()}
+    return ("pass" if len(headers) == len(raw) and result.get("statusCode") == 301
+            and headers.get("location") == HTTPS_APEX else "fail")
+
+
+def probe(http, ip, *, poll_interval=ROUTINE_POLL_SECONDS):
+    # Same existing Asia/Europe eligibility, now explicitly checking forced
+    # SSL as well. Both calls use the same fixed apex SNI/Host; no redirects.
+    # Caller reserves four tests (2 regions x 2 protocols) before invoking.
+    def query(protocol):
+        return measure(http, "http", ip, {"protocol": protocol, "request": {
+            "host": APEX, "method": "HEAD", "path": "/",
+        }}, ("Asia", "Europe"), poll_interval=poll_interval)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        secure, clear = pool.map(query, ("HTTPS", "HTTP"))
+    checks = [redirect_result(row, ip) for row in secure] + [forced_http_result(row, ip) for row in clear]
+    if "fail" in checks:
+        return "fail"
+    if len(secure) != 2 or len(clear) != 2 or "unknown" in checks:
+        return "unknown"
+    return "pass"
 
 
 def empty():
     return {"candidates": {}, "published": {}, "pending": [], "manila": {},
             "checked_at": None, "surveyed_at": None, "confirmed": {}, "probe_minutes": {},
-            "reported_publication": {}}
+            "reported_publication": {}, "eligibility_version": 3}
 
 
 def validate(state):
     if isinstance(state, dict):
-        defaults = {"surveyed_at": None, "confirmed": {}, "probe_minutes": {}, "reported_publication": {}}
+        defaults = {"surveyed_at": None, "confirmed": {}, "probe_minutes": {}, "reported_publication": {}, "eligibility_version": 1}
         missing = set(empty()) - set(state)
         if missing <= defaults.keys():
             state = {**state, **{key: defaults[key] for key in missing}}
     if not isinstance(state, dict) or set(state) != set(empty()):
         raise chat.NotificationError("Invalid Bunny checkpoint")
+    if type(state["eligibility_version"]) is not int or state["eligibility_version"] not in (1, 2, 3):
+        raise chat.NotificationError("Unknown Bunny eligibility version")
     candidates, published, pending = (state[k] for k in ("candidates", "published", "pending"))
     if (not isinstance(candidates, dict)
             or not isinstance(published, dict)
@@ -266,24 +304,34 @@ def validate(state):
                 or type(record["failures"]) is not int or not 0 <= record["failures"] <= 2
                 or type(record["incident"]) is not bool):
             raise chat.NotificationError("Invalid Bunny health state")
+    if state["eligibility_version"] in (1, 2):
+        # Do not authorize an addition from legacy cache without exact certificate identity evidence. Retain
+        # existing published records and ownership; fresh eligibility needed.
+        state = {**state, "eligibility_version": 3, "candidates": {
+            ip: {**record, "checked_at": None, "https": "unknown"}
+            for ip, record in candidates.items()}}
     return state
 
 
 class ProbeBudget:
-    def __init__(self, minutes, now):
+    def __init__(self, minutes, now, *, reserve_probe=None, switching=False):
+        self.limit = PROBE_HOURLY_LIMIT if switching else ROUTINE_LIMIT
         minute = int(now.timestamp() // 60)
         self.minute = str(minute)
         self.minutes = {key: count for key, count in minutes.items() if minute - 60 <= int(key) <= minute}
         self.used = sum(self.minutes.values())
         self.lock = Lock()
+        self.reserve_probe = reserve_probe
 
     def reserve(self, count):
         with self.lock:
-            if self.used + count > PROBE_HOURLY_LIMIT:
+            if type(count) is not int or count < 1 or self.used + count > self.limit:
                 return False
             self.used += count
             self.minutes[self.minute] = self.minutes.get(self.minute, 0) + count
-            return True
+        # Charge durably before any external test. Uncertain or declined
+        # reservation is never refunded/replayed, even by another process.
+        return self.reserve_probe is None or self.reserve_probe(count) is True
 
 
 
@@ -305,9 +353,9 @@ def start_dns_candidates(replies):
     return tuple(sorted(votes)), True, ""
 
 
-def start_candidates(state, now):
+def start_candidates(state, now, *, reserve_probe=None):
     """Check explicit START in parallel, without running the periodic survey."""
-    budget = ProbeBudget(state["probe_minutes"], now)
+    budget = ProbeBudget(state["probe_minutes"], now, reserve_probe=reserve_probe, switching=True)
 
     started = time.monotonic()
 
@@ -318,17 +366,23 @@ def start_candidates(state, now):
         return None
 
     def check(ip):
-        return probe(chat.Http(timeout=16), ip, poll_interval=START_POLL_SECONDS) if budget.reserve(2) else "unknown"
+        return probe(chat.Http(timeout=16), ip, poll_interval=START_POLL_SECONDS) if budget.reserve(4) else "unknown"
 
     with ThreadPoolExecutor(max_workers=PROBES_PER_RUN) as pool:
         requests = {rrtype: [pool.submit(query, rrtype, resolver) for resolver in BUNNY_AUTHORITIES]
                     for rrtype in FAMILIES}
+        # Only an absent reply beside a positive reply can use NS1.
+        # Never replace a negative, a disagreement or an endpoint failure.
+        for rrtype, queries in requests.items():
+            primary = [job.result() for job in queries]
+            if primary.count(None) == 1 and any(primary):
+                queries.append(pool.submit(query, rrtype, BUNNY_BACKUP))
         candidates = {}
         for rrtype, queries in requests.items():
             replies = [job.result() for job in queries]
             values, rotating, reason = start_dns_candidates(replies)
             report = {source: sorted(reply) if reply is not None else None
-                      for source, reply in zip(BUNNY_AUTHORITIES, replies)}
+                      for source, reply in zip((*BUNNY_AUTHORITIES, BUNNY_BACKUP), replies)}
             print(f"Bunny {rrtype} Manila DNS · {json.dumps(report, sort_keys=True)}", flush=True)
             if reason:
                 print(f"Bunny {rrtype} START held · {reason}", flush=True)
@@ -370,25 +424,32 @@ def confirm_manila(first, previous, observe_again, sleep=None):
     return None
 
 
-def observe(state, now, *, published=None, sleep=None):
+def observe(state, now, *, published=None, sleep=None, reserve_probe=None):
     surveyed = state["surveyed_at"]
     survey_due = surveyed is None or now - chat.parsed_time(surveyed) >= SURVEY_INTERVAL
-    budget = ProbeBudget(state["probe_minutes"], now)
+    budget = ProbeBudget(state["probe_minutes"], now, reserve_probe=reserve_probe)
     def lookup(rrtype, regions, resolver=BUNNY_AUTHORITIES[0], *, evidence=False):
         if not budget.reserve(len(regions)):
             return None if evidence else set()
         return discover(chat.Http(timeout=16), rrtype, regions, resolver, evidence=evidence)
 
     def sample(rrtype):
-        authorities = cycle(BUNNY_AUTHORITIES)
+        pair = list(BUNNY_AUTHORITIES)
+        slots = cycle((0, 1))
         def read(_):
-            records = lookup(rrtype, ("Manila",), next(authorities), evidence=True)
+            slot = next(slots)
+            records = lookup(rrtype, ("Manila",), pair[slot], evidence=True)
+            if records is None and BUNNY_BACKUP not in pair:
+                # Keep the alternate in the failed slot for this round only.
+                # Never allow the same authority to fill both slots.
+                pair[slot] = BUNNY_BACKUP
+                records = lookup(rrtype, ("Manila",), BUNNY_BACKUP, evidence=True)
             return sorted(records) if records is not None else None
         first = read(None)
         return first, confirm_manila(first, state["confirmed"].get(rrtype), read, sleep)
 
     def check(ip):
-        return probe(chat.Http(timeout=16), ip) if budget.reserve(2) else "unknown"
+        return probe(chat.Http(timeout=16), ip) if budget.reserve(4) else "unknown"
 
     with ThreadPoolExecutor(max_workers=PROBES_PER_RUN) as pool:
         queries = {rrtype: pool.submit(sample, rrtype) for rrtype in FAMILIES}
@@ -441,9 +502,9 @@ def observe(state, now, *, published=None, sleep=None):
         changing_ips = {ip for rrtype, addresses in stable.items()
                         if rrtype in changes or addresses != state["confirmed"].get(rrtype)
                         for ip in addresses}
-        priority = {ip for ip in changing_ips if ip in candidates and
-                    (candidates[ip]["checked_at"] is None or
-                     now - chat.parsed_time(candidates[ip]["checked_at"]) >= VERIFICATION_MAX_AGE)}
+        # A v3 cached pass may predate the strict two-hop rule. Require
+        # fresh results on a change even when the prior sample is recent.
+        priority = changing_ips & candidates.keys()
         targets = sorted(priority)
         if survey_due:
             targets += sorted(published - priority)
@@ -476,6 +537,21 @@ def observe(state, now, *, published=None, sleep=None):
         if set(addresses) <= verified:
             state["confirmed"][rrtype] = addresses
     desired = {rrtype: addresses for rrtype, addresses in changes.items() if set(addresses) <= verified}
+    # Health-only retirement: no expansion, no empty family, no inference
+    # from missing probes. Normal regional changes keep their existing gates.
+    # reconcile() still requires signed overlap and a fresh control check.
+    if survey_due and not preview:
+        for rrtype, addresses in stable.items():
+            owned = current[rrtype]
+            if not owned or set(addresses) != owned:
+                continue
+            failed = {ip for ip in owned if state["published"][ip]["incident"]
+                      and state["published"][ip]["failures"] == 2 and checks.get(ip) == "fail"}
+            peers = owned - failed
+            if failed and peers and all(checks.get(ip) == "pass" for ip in peers):
+                desired[rrtype] = sorted(peers)
+                # Require full regional confirmation again before re-entry.
+                state["confirmed"].pop(rrtype, None)
     transitions = [Alert(rrtype, kind, tuple(records)) for (rrtype, kind), records in health_alerts.items()]
     return checks, transitions, desired
 
@@ -516,7 +592,7 @@ def publication_transitions(state, snapshot, verify, *, control):
     return transitions
 
 
-def production_cycle(state, now, api, read_state, *, verify=None, stop_only=False):
+def production_cycle(state, now, api, read_state, *, verify=None, stop_only=False, reserve_probe=None, probe_runner=None):
     from bunny_cloudflare import BunnyCloudflare, reconcile, verify_publication
     from dual_controller import CFError
 
@@ -528,16 +604,21 @@ def production_cycle(state, now, api, read_state, *, verify=None, stop_only=Fals
     audit = cache(verify if verify is not None else verify_publication)
     if control == "open":
         import managed_discovery
-        if managed_discovery.enabled():
-            proof = managed_discovery.run("bunny", {"state": state, "now": chat.stamp(now),
-                                                    "published": sorted(initial.owned)})
+        if probe_runner is not None or (reserve_probe is None and managed_discovery.enabled()):
+            probe = (lambda task, payload: probe_runner(task, payload, reserve_probe=reserve_probe)
+                     ) if probe_runner is not None else managed_discovery.run
+            proof = probe("bunny", {"state": state, "now": chat.stamp(now),
+                                     "published": sorted(initial.owned)})
             state.update(proof["state"])
             checks = proof["checks"]
             transitions = [Alert(**{**row, **{k: tuple(row[k]) for k in ("records", "added", "removed")}})
                            for row in proof["alerts"]]
             desired = {k: tuple(v) for k, v in proof["desired"].items()}
         else:
-            checks, transitions, desired = observe(state, now, published=initial.owned)
+            # The qualified warm path keeps the signing capability in the
+            # parent, never in a discovery subprocess. Old Actions unchanged.
+            options = {} if reserve_probe is None else {"reserve_probe":reserve_probe}
+            checks, transitions, desired = observe(state, now, published=initial.owned, **options)
         transitions = publication_transitions(state, initial, audit, control=control) + transitions
     else:
         # As for managed Cloudflare records, STOP does not require source DNS.

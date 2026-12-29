@@ -31,7 +31,7 @@ def rounds(left=HEALTHY, right=HEALTHY, control=True):
     return [c.Round((left, right), control) for _ in range(c.ROUNDS)]
 
 
-def api_rrset(records=AAAA, ttl=900, touched="one"):
+def api_rrset(records=AAAA, ttl=60, touched="one"):
     return {"domain": c.DOMAIN, "subname": "", "type": "AAAA",
             "records": list(records), "ttl": ttl, "touched": touched}
 
@@ -155,7 +155,7 @@ class MaintenanceReaderTests(unittest.TestCase):
 class MaintenanceRunTests(unittest.TestCase):
     def setUp(self):
         self.api = Mock()
-        self.api.minimum_ttl.return_value = 900
+        self.api.minimum_ttl.return_value = 60
         self.api.snapshot.return_value = None
         self.env = {"DESEC_APEX_AAAA_TOKEN": "test-token", "EXCLUSIVE_APEX_AAAA_OWNER": "true"}
         self.boundaries = {}
@@ -171,7 +171,7 @@ class MaintenanceRunTests(unittest.TestCase):
             self.boundaries[name].assert_not_called()
 
     def test_closed_issue_withdraws_even_when_dns_would_be_healthy(self):
-        present = c.Snapshot(AAAA, 900, "one")
+        present = c.Snapshot(AAAA, 60, "one")
         self.api.snapshot.side_effect = [present, present, None]
         reader = Mock(return_value=ISSUE_CLOSED)
         result = c.run(True, self.env, maintenance_reader=reader)
@@ -181,7 +181,7 @@ class MaintenanceRunTests(unittest.TestCase):
         self.assertEqual(result["maintenance"]["state"], "closed")
         self.assertEqual(result["rounds"], [])
         self.assertEqual(reader.call_count, 2)
-        self.api.replace.assert_called_once_with((), 900)
+        self.api.replace.assert_called_once_with((), 60)
         self.assert_no_dns_probes()
 
     def test_scheduled_run_does_not_restore_aaaa_while_issue_stays_closed(self):
@@ -226,7 +226,7 @@ class MaintenanceRunTests(unittest.TestCase):
                                      (ISSUE_CLOSED, requests.Timeout("SECRET failure"))):
             with self.subTest(initial=initial_state.state, latest=type(latest).__name__):
                 self.api.reset_mock()
-                present = c.Snapshot(AAAA, 900, "one") if initial_state.state == "closed" else None
+                present = c.Snapshot(AAAA, 60, "one") if initial_state.state == "closed" else None
                 self.api.snapshot.side_effect = [present, present]
                 reader = Mock(side_effect=[initial_state, latest])
                 result = c.run(True, self.env, maintenance_reader=reader)
@@ -250,7 +250,7 @@ class MaintenanceRunTests(unittest.TestCase):
         for kwargs in ({}, {"maintenance": ISSUE_CLOSED}, {"maintenance": ISSUE_OPEN}):
             with self.subTest(kwargs=kwargs):
                 self.api.reset_mock()
-                result = c.reconcile(self.api, None, c.Decision("sync", AAAA), 900, True, **kwargs)
+                result = c.reconcile(self.api, None, c.Decision("sync", AAAA), 60, True, **kwargs)
                 self.assertEqual(result["decision"]["action"], "hold")
                 self.api.replace.assert_not_called()
 
@@ -599,15 +599,15 @@ class APITests(unittest.TestCase):
             with self.subTest(failure=type(failure).__name__):
                 api, session = self.client(failure)
                 with self.assertRaises(c.ApiError) as caught:
-                    api.replace(AAAA, 900)
+                    api.replace(AAAA, 60)
                 self.assertTrue(caught.exception.uncertain)
                 self.assertEqual(len(session.calls), 1)
 
     def test_domain_minimum_ttl_is_respected_and_bounded(self):
-        for minimum, expected in ((60, 60), (300, 300), (900, 900), (3600, 3600), (86400, 86400)):
+        for minimum, expected in ((1, 60), (30, 60), (60, 60)):
             api, _ = self.client(Response(200, {"name": c.DOMAIN, "minimum_ttl": minimum}))
             self.assertEqual(api.minimum_ttl(), expected)
-        for invalid in (None, "900", True, 0, 86401):
+        for invalid in (None, "900", True, 0, 61, 300, 900, 86401):
             with self.subTest(invalid=invalid), self.assertRaises(c.ControllerError):
                 c.target_ttl(invalid)
 
@@ -627,52 +627,52 @@ class ReconciliationTests(unittest.TestCase):
         session = Session([Response(404), Response(404), Response(200, []), Response(200, api_rrset())])
         api = c.DeSEC("test-token", session=session)
         initial = api.snapshot()
-        result = self.reconcile(api, initial, c.Decision("sync", AAAA), 900, True)
+        result = self.reconcile(api, initial, c.Decision("sync", AAAA), 60, True)
         self.assertTrue(result["changed"])
         self.assertTrue(result["api_verified"])
         patch_call = [call for call in session.calls if call[0] == "PATCH"][0]
         self.assertEqual(patch_call[1], c.API_BULK)
-        self.assertEqual(patch_call[2]["json"], [{"subname": "", "type": "AAAA", "records": list(AAAA), "ttl": 900}])
+        self.assertEqual(patch_call[2]["json"], [{"subname": "", "type": "AAAA", "records": list(AAAA), "ttl": 60}])
 
     def test_confirmed_outage_deletes_only_apex_aaaa(self):
         session = Session([Response(200, api_rrset()), Response(200, []), Response(404)])
         api = c.DeSEC("test-token", session=session)
-        initial = c.Snapshot(AAAA, 900, "one")
-        result = self.reconcile(api, initial, c.Decision("withdraw"), 900, True)
+        initial = c.Snapshot(AAAA, 60, "one")
+        result = self.reconcile(api, initial, c.Decision("withdraw"), 60, True)
         self.assertTrue(result["changed"])
         self.assertEqual(session.calls[1][2]["json"], [{"subname": "", "type": "AAAA", "records": []}])
 
     def test_observe_and_hold_never_write(self):
         api = Mock()
         for decision in (c.Decision("sync", AAAA), c.Decision("withdraw"), c.Decision("hold")):
-            self.reconcile(api, None, decision, 900, False)
-        self.reconcile(api, None, c.Decision("hold"), 900, True)
+            self.reconcile(api, None, decision, 60, False)
+        self.reconcile(api, None, c.Decision("hold"), 60, True)
         api.replace.assert_not_called()
         api.snapshot.assert_not_called()
 
     def test_matching_records_and_ttl_do_not_write(self):
         api = Mock()
-        initial = c.Snapshot(AAAA, 900, "one")
+        initial = c.Snapshot(AAAA, 60, "one")
         api.snapshot.return_value = initial
-        result = self.reconcile(api, initial, c.Decision("sync", AAAA), 900, True)
+        result = self.reconcile(api, initial, c.Decision("sync", AAAA), 60, True)
         self.assertFalse(result["changed"])
         api.replace.assert_not_called()
 
     def test_race_during_sampling_holds_including_touched_only_change(self):
-        initial = c.Snapshot(AAAA, 900, "one")
-        for current in (None, c.Snapshot(OTHER_AAAA, 900, "two"), c.Snapshot(AAAA, 900, "two")):
+        initial = c.Snapshot(AAAA, 60, "one")
+        for current in (None, c.Snapshot(OTHER_AAAA, 60, "two"), c.Snapshot(AAAA, 60, "two")):
             with self.subTest(current=current):
                 api = Mock()
                 api.snapshot.return_value = current
-                result = self.reconcile(api, initial, c.Decision("withdraw"), 900, True)
+                result = self.reconcile(api, initial, c.Decision("withdraw"), 60, True)
                 self.assertIn("another writer", result["result"])
                 api.replace.assert_not_called()
 
     def test_post_write_disagreement_is_error_with_possible_mutation(self):
         api = Mock()
-        api.snapshot.side_effect = [None, c.Snapshot(OTHER_AAAA, 900)]
+        api.snapshot.side_effect = [None, c.Snapshot(OTHER_AAAA, 60)]
         with self.assertRaises(c.ApiError) as caught:
-            self.reconcile(api, None, c.Decision("sync", AAAA), 900, True)
+            self.reconcile(api, None, c.Decision("sync", AAAA), 60, True)
         self.assertTrue(caught.exception.uncertain)
         api.replace.assert_called_once()
 
@@ -680,7 +680,7 @@ class ReconciliationTests(unittest.TestCase):
         api = Mock()
         api.snapshot.side_effect = [None, c.ApiError("deSEC API rate-limited (429)")]
         with self.assertRaises(c.ApiError) as caught:
-            self.reconcile(api, None, c.Decision("sync", AAAA), 900, True)
+            self.reconcile(api, None, c.Decision("sync", AAAA), 60, True)
         self.assertTrue(caught.exception.uncertain)
         api.replace.assert_called_once()
 

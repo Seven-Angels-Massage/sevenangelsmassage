@@ -95,6 +95,7 @@ def blob_sha(data):
 
 
 class Store:
+    branch = BRANCH
     path = PATH
     message = "Update ordinary apex inventory"
     url = URL
@@ -121,7 +122,7 @@ class Store:
             self.timings_ms.append({"method": method, "elapsed_ms": round((monotonic() - started) * 1000, 3)})
 
     def read(self):
-        response = self.request("GET", params={"ref": BRANCH})
+        response = self.request("GET", params={"ref": self.branch})
         if response.status_code != 200:
             raise ControllerError("Durable ordinary inventory unavailable; initialize and verify before activation")
         try:
@@ -141,7 +142,7 @@ class Store:
         # version, or retry an ambiguous write on the DNS critical path.
         data = self.encode(payload)
         response = self.request("PUT", json={"message": self.message,
-                                "branch": BRANCH, "sha": revision,
+                                "branch": self.branch, "sha": revision,
                                 "content": base64.b64encode(data).decode()})
         if response.status_code != 200:
             raise ControllerError("Durable ordinary inventory update unconfirmed")

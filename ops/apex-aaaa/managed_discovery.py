@@ -17,6 +17,7 @@ from time import monotonic
 import apex_priority as priority
 import chat_notify as chat
 import controller as dns
+import ipv6_witness
 
 
 def enabled():
@@ -30,8 +31,11 @@ def control_snapshot():
                                           issue_id=priority.ISSUES[number])
     with ThreadPoolExecutor(max_workers=3) as pool:
         states = dict(zip(priority.ISSUES, pool.map(read, priority.ISSUES)))
-    if any(s.state not in {"open", "closed"} for s in states.values()):
-        raise dns.ControllerError("Managed discovery control unavailable")
+    unavailable = sorted(n for n,s in states.items() if s.state not in {"open", "closed"})
+    if unavailable:
+        # Never log response bodies or retry while a STOP may be pending.
+        raise dns.ControllerError("Managed discovery control unavailable: " +
+                                  ", ".join(f"#{n}" for n in unavailable))
     return {n: (s.state, s.closed_at) for n, s in states.items()}
 
 
@@ -71,15 +75,16 @@ def run(task, payload, *, snapshot=control_snapshot, guard=priority.guard_mutati
                    "PATH", "HOME", "SSL_CERT_FILE", "SSL_CERT_DIR", "REQUESTS_CA_BUNDLE",
                    "CURL_CA_BUNDLE", "PYTHONUNBUFFERED", "PYTHONDONTWRITEBYTECODE"}
         # Only enabled managed START or Cloudflare AAAA discovery children
-        # receive ephemeral OIDC request credentials. The unchanged AAAA
+        # receive the selected ephemeral OIDC configuration. The unchanged AAAA
         # routine fast path never invokes it; A, Bunny routine and ordinary
         # children never receive it.
         if ((task == "AAAA" or (task == "switch" and payload.get("number") in {4, 25}))
-                and os.getenv("APEX_IPV6_WITNESS_ENABLED") == "true"):
-            allowed.update({"APEX_IPV6_WITNESS_ENABLED", "ACTIONS_ID_TOKEN_REQUEST_URL",
-                            "ACTIONS_ID_TOKEN_REQUEST_TOKEN", "GITHUB_REPOSITORY_OWNER_ID",
-                            "GITHUB_REF", "GITHUB_WORKFLOW_REF", "GITHUB_EVENT_NAME",
-                            "RUNNER_ENVIRONMENT"})
+                and ipv6_witness.enabled()):
+            allowed.add(ipv6_witness.ENABLE)
+            if ipv6_witness.RUNTIME in os.environ:
+                allowed.update({ipv6_witness.RUNTIME, ipv6_witness.NF_TOKEN_FILE})
+            else:
+                allowed.update({*ipv6_witness.OIDC_ENV, *ipv6_witness.CONTEXT_ENV})
         env = {k: v for k, v in os.environ.items() if k in allowed}
         process = subprocess.Popen([sys.executable, "-u", str(Path(__file__).resolve()),
                                     str(request), str(result)], env=env, start_new_session=True)

@@ -84,7 +84,7 @@ def validate(saved):
             raise n.NotificationError("Invalid reconciliation endpoint set")
         n.parsed_time(saved["endpoints_verified_at"])
     if saved["source_owner"] != SOURCE_NAME:
-        # Preserve destination and nameserver evidence, but confirm www from scratch.
+        # Preserve destination and nameserver evidence, but confirm the dedicated source from scratch.
         saved = {**saved, "source_owner": SOURCE_NAME, "source": None}
     return saved
 

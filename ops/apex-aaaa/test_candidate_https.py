@@ -19,33 +19,59 @@ HEADER = ("HTTP/2 301\nLocation: https://www.sevenangelsmassage.com/\n"
 class CandidateTests(TestCase):
     def test_pin_both_families_without_provider_prefix_and_keep_tls_verify(self):
         for value, pin in (("8.8.8.8", "8.8.8.8"), ("2620:fe::fe", "[2620:fe::fe]")):
-            with self.subTest(value=value), patch.object(candidate.subprocess, "run",
-                    return_value=SimpleNamespace(returncode=0, stdout=HEADER)) as run:
+            def response(args, **kwargs):
+                return SimpleNamespace(returncode=0, stdout=(HEADER if args[-1].startswith("https:") else HEADER.replace("www.","")) + "\nSAM_METRICS:301|0|" + value + "\n")
+            with self.subTest(value=value), patch.object(candidate.subprocess, "run", side_effect=response) as run:
                 self.assertTrue(candidate.https_ok(value))
-            args = run.call_args.args[0]
-            self.assertEqual(args[:2], ["curl", "--disable"])
-            self.assertIn(dns.DOMAIN + ":443:" + pin, args)
-            self.assertNotIn("--insecure", args)
-            self.assertNotIn("-k", args)
-            self.assertNotIn("--location", args)
-            self.assertEqual(args[-1], f"https://{dns.DOMAIN}/")
+            calls = {call.args[0][-1]: call.args[0] for call in run.call_args_list}
+            for scheme, port in (("https", 443), ("http", 80)):
+                args = calls[f"{scheme}://{dns.DOMAIN}/"]
+                self.assertEqual(args[:2], ["curl", "--disable"])
+                self.assertIn(f"{dns.DOMAIN}:{port}:{pin}", args)
+                self.assertNotIn("--insecure", args)
+                self.assertNotIn("-k", args)
+                self.assertNotIn("--location", args)
 
     def test_reject_wrong_redirect_incomplete_hsts_duplicate_and_tls_failure(self):
-        for code, header in ((60, HEADER),
-                             (0, HEADER.replace("301", "302")),
-                             (0, HEADER.replace("https://www.", "http://www.")),
-                             (0, HEADER.replace("31536000", "86400")),
-                             (0, HEADER.replace("includeSubDomains", "notincludesubdomains")),
-                             (0, HEADER.replace("; preload", "; notpreload")),
-                             (0, HEADER.replace("; preload", "; preload; max-age=0")),
-                             (0, HEADER.replace("\n\n", "\nStrict-Transport-Security: max-age=0\n\n"))):
-            with patch.object(candidate.subprocess, "run",
-                              return_value=SimpleNamespace(returncode=code, stdout=header)):
-                self.assertFalse(candidate.https_ok("2620:fe::fe"))
+        ip = "2620:fe::fe"
+        for code, header, metrics in ((60, HEADER, "301|0|"+ip),
+                             (0, HEADER.replace("301", "302"), "302|0|"+ip),
+                             (0, HEADER.replace("https://www.", "http://www."), "301|0|"+ip),
+                             (0, HEADER.replace("31536000", "86400"), "301|0|"+ip),
+                             (0, HEADER.replace("includeSubDomains", "notincludesubdomains"), "301|0|"+ip),
+                             (0, HEADER.replace("; preload", "; notpreload"), "301|0|"+ip),
+                             (0, HEADER.replace("; preload", "; preload; max-age=0"), "301|0|"+ip),
+                             (0, HEADER.replace("\n\n", "\nStrict-Transport-Security: max-age=0\n\n"), "301|0|"+ip),
+                             (0, HEADER, "301|1|"+ip), (0, HEADER, "301|0|2620:fe::1")):
+            def response(args, **kwargs):
+                if args[-1].startswith("http://"):
+                    return SimpleNamespace(returncode=0, stdout=HEADER.replace("www.","")+"\nSAM_METRICS:301|0|"+ip)
+                return SimpleNamespace(returncode=code, stdout=header+"\nSAM_METRICS:"+metrics)
+            with patch.object(candidate.subprocess, "run", side_effect=response):
+                self.assertFalse(candidate.https_ok(ip))
         with patch.object(candidate.subprocess, "run") as run:
             for value in ("10.0.0.1", "fd00::1", "::ffff:8.8.8.8", "2606:4700::1111%eth0", "224.0.0.1", "ff0e::1"):
                 self.assertFalse(candidate.https_ok(value))
             run.assert_not_called()
+
+    def test_http_upgrade_is_independently_mandatory(self):
+        ip = "2620:fe::fe"
+        for code, location, expected in ((301, "https://"+dns.DOMAIN+"/", True),
+                                         (308, candidate.DESTINATION, False),
+                                         (301, candidate.DESTINATION, False),
+                                         (308, candidate.HTTPS_APEX, False),
+                                         (302, candidate.DESTINATION, False),
+                                         (301, "http://"+dns.DOMAIN+"/", False),
+                                         (200, candidate.DESTINATION, False),
+                                         (301, "https://elsewhere.example/", False)):
+            def response(args, **kwargs):
+                header, status = HEADER, 301
+                if args[-1].startswith("http://"):
+                    header = f"HTTP/1.1 {code}\nLocation: {location}\n\n"
+                    status = code
+                return SimpleNamespace(returncode=0, stdout=header+f"\nSAM_METRICS:{status}|0|{ip}")
+            with self.subTest(code=code, location=location), patch.object(candidate.subprocess,"run",side_effect=response):
+                self.assertEqual(candidate.https_ok(ip), expected)
 
     def test_dual_aaaa_uses_same_compatibility_gate_as_a(self):
         for kind, validator, value, module in (("A", a.validate_ipv4_candidate, "8.8.8.8", a),
@@ -226,10 +252,10 @@ class CandidateTests(TestCase):
 
     def test_rotating_bunny_requires_two_authorities_not_two_ips_from_one(self):
         import bunny_watch as bunny
-        first, second, third = bunny.BUNNY_AUTHORITIES
+        first, second = bunny.BUNNY_AUTHORITIES
         a1, a2, a3 = "8.8.8.1", "8.8.8.2", "8.8.8.3"
         v6 = "2620:fe::fe"
-        answers = {first: {a1, a2}, second: {a3}, third: None}
+        answers = {first: {a1, a2}, second: {a3}}
         def discovered(_, family, __, resolver, **kw):
             return answers[resolver] if family == "A" else {v6}
         with patch.object(bunny, "discover", side_effect=discovered), patch.object(

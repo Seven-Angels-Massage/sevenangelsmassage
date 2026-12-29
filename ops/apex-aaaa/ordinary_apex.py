@@ -42,7 +42,7 @@ def record(raw):
     if (raw["name"] != DOMAIN or address.version != FAMILIES.get(rrtype)
             or not address.is_global or address.is_multicast
             or getattr(address, "ipv4_mapped", None) is not None or getattr(address, "scope_id", None) is not None
-            or raw.get("ttl") != TTL or raw.get("proxied") is not False):
+            or type(raw.get("ttl")) is not int or raw["ttl"] != TTL or raw.get("proxied") is not False):
         raise ControllerError("Ordinary apex address is outside the supported DNS-only configuration")
     row = {"name": DOMAIN, "type": rrtype, "content": str(address), "ttl": TTL, "proxied": False}
     comment = raw.get("comment")
@@ -171,11 +171,13 @@ def planned_changes(rows, saved, issue):
             raise ControllerError("The current ordinary apex set differs from the saved STOP inventory")
         for address in current:
             del expected[address]
-        return {"deletes": [{"id": identifier} for identifier, _ in current.values()]}, expected
+        # Match the private broker's canonical address order regardless of
+        # API listing order. Each ID remains bound to its verified address.
+        return {"deletes": [{"id": current[ip][0]} for ip in sorted(current)]}, expected
     if issue.state != "open":
         raise ControllerError("Ordinary apex issue state was not verified")
     expected.update(wanted)
-    return {"posts": [row for address, row in wanted.items() if address not in current]}, expected
+    return {"posts": [wanted[ip] for ip in sorted(wanted.keys() - current.keys())]}, expected
 
 
 def apply(api, saved, issue, read_control=control):

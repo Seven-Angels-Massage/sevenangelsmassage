@@ -1,0 +1,36 @@
+# Candidate only. No enrollment, runtime dependencies downloaded, or deployment by default.
+# Build: docker build --platform linux/amd64 -f ops/apex-aaaa/Dockerfile.warm ops/apex-aaaa
+FROM python:3.12.16-slim-trixie@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
+ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 PIP_DISABLE_PIP_VERSION_CHECK=1
+# Freeze the signed Debian package indices instead of resolving mutable apt mirrors.
+# Refresh the base digest, snapshot and wheel lock together in a reviewed rebuild.
+RUN rm -f /etc/apt/sources.list /etc/apt/sources.list.d/debian.sources \
+    && printf '%s\n' \
+       'deb [check-valid-until=no signed-by=/usr/share/keyrings/debian-archive-keyring.gpg] https://snapshot.debian.org/archive/debian/20261212T000000Z/ trixie main' \
+       'deb [check-valid-until=no signed-by=/usr/share/keyrings/debian-archive-keyring.gpg] https://snapshot.debian.org/archive/debian/20261212T000000Z/ trixie-updates main' \
+       'deb [check-valid-until=no signed-by=/usr/share/keyrings/debian-archive-keyring.gpg] https://snapshot.debian.org/archive/debian-security/20261212T000000Z/ trixie-security main' \
+       > /etc/apt/sources.list \
+    && apt-get -o Acquire::Retries=2 update \
+    && apt-get install -y --no-install-recommends curl ca-certificates \
+    && rm -rf /var/lib/apt/lists/* \
+    && groupadd --system --gid 10001 controller \
+    && useradd --system --uid 10001 --gid 10001 --no-create-home controller
+WORKDIR /controller
+COPY requirements.warm.lock /controller/requirements.warm.lock
+RUN python -m pip install --no-cache-dir --no-input --require-hashes --only-binary=:all: -r requirements.warm.lock \
+    && python -m pip check
+# Explicit runtime import closure. Do not ship tests, credentials, provisioning or fixture tools.
+COPY apex_ipv4.py apex_priority.py apex_publication.py apex_switch.py bunny_cloudflare.py bunny_watch.py bunny_tls.py \
+     bunny_ecs_gate.py bunny_ecs_shadow.py bunny_edge_shadow.py bunny_regional_shadow.py \
+     candidate_https.py parallel_witness.py rc2_exchange.py rc2_host.py rc2_readers.py rc2_planner.py rc2_history.py rc2_storage.py rc2_direct.py rc2_emergency.py emergency_desec.py northflank_ledger.py warm_scheduler.py chat_notify.py controller.py desec_atomic.py desec_bulk_transport.py dual_controller.py \
+     ipv6_witness.py managed_discovery.py monthly_event.py monthly_report.py ordinary_apex.py \
+     ordinary_fanout_preview.py ordinary_state.py provider_settlement.py publication_handoff.py publication_watch.py \
+     reconcile_state.py routine_atomic.py switch_atomic_adapter.py switch_receipt.py warm_admission.py \
+     warm_broker.py warm_broker_entrypoint.py warm_checkpoint.py warm_notifications.py warm_probe.py warm_provider_adapters.py warm_reporting.py \
+     warm_routine.py warm_runtime.py warm_service.py warm_shadow.py witness_evidence.py /controller/
+RUN printf '/controller\n' > /usr/local/lib/python3.12/site-packages/sam-controller.pth
+USER 10001:10001
+EXPOSE 8080
+# No CLI enrollment until the private broker and real credential custody qualify.
+ENTRYPOINT ["python","-u","warm_broker_entrypoint.py"]
+CMD ["--check-config"]

@@ -5,13 +5,16 @@ lack of IPv6 routing. It cannot override an attempted curl failure, local
 source quorum, or Bunny's independent geographic discovery/probe policy.
 """
 from concurrent.futures import ThreadPoolExecutor
+import base64
 import errno
 import ipaddress
 import json
 import os
+import re
 import socket
+import stat
 import threading
-from time import monotonic
+from time import monotonic, time
 from urllib.parse import quote, urlencode, urlsplit
 import urllib.request
 
@@ -25,6 +28,17 @@ INVOKER = "sam-apex-witness-invoker@backup-proxy-483015.iam.gserviceaccount.com"
 PROD_PROVIDER = ("projects/796339105798/locations/global/workloadIdentityPools/"
                  "sam-apex-witness-main/providers/github-apex-main")
 PROD_INVOKER = "sam-apex-main-witness-invoker@backup-proxy-483015.iam.gserviceaccount.com"
+NF_PROVIDER = ("projects/796339105798/locations/global/workloadIdentityPools/"
+               "sam-apex-northflank/providers/northflank-shadow")
+NF_INVOKER = "sam-apex-nf-witness-invoker@backup-proxy-483015.iam.gserviceaccount.com"
+NF_ISSUER = "https://api.northflank.com"
+NF_SUBJECT = "oidc:oidc:6b1d54a6ce24b66ebfcde15c"
+NF_AUDIENCE = "https://iam.googleapis.com/" + NF_PROVIDER
+NF_LIFETIME = 600
+MAX_JWT = 16384
+RUNTIME = "APEX_IPV6_WITNESS_RUNTIME"
+NF_RUNTIME = "northflank-shadow"
+NF_TOKEN_FILE = "OIDC_TOKEN_FILE"
 SERVICE = "https://sam-apex-ipv6-witness-796339105798.us-central1.run.app"
 BUDGET = 8.0
 FRESHNESS = 5.0
@@ -59,6 +73,56 @@ def identity_profile(env):
     return None
 
 
+def selected_profile(env):
+    """Explicit shadow opt-in; mixed or unknown profiles fail closed.
+
+    The runtime marker/file path is not an authentication assertion. Only
+    Google validates the signed subject against the dedicated trust policy.
+    GitHub's existing default and identity checks remain unchanged.
+    """
+    if RUNTIME not in env:
+        return identity_profile(env) if all(env.get(k) for k in OIDC_ENV) else None
+    if (env.get(RUNTIME) == NF_RUNTIME and env.get(NF_TOKEN_FILE)
+            and not any(k in env for k in (*OIDC_ENV, *CONTEXT_ENV[1:]))
+            and env.get("GITHUB_ACTIONS") != "true"):
+        return NF_PROVIDER, NF_INVOKER
+    return None
+
+
+def _northflank_assertion(path, *, wall_clock=time):
+    """Read each rotated JWT anew, bounded and without logging credentials.
+
+    Claims here are untrusted fail-fast checks, not signature verification.
+    Projected token volumes may legitimately use symlinks during rotation.
+    """
+    if not os.path.isabs(path):
+        raise ValueError("Witness token path invalid")
+    with open(path, "rb", opener=lambda p, flags: os.open(p, flags | os.O_NONBLOCK)) as stream:
+        if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+            raise ValueError("Witness token file invalid")
+        raw = stream.read(MAX_JWT + 1)
+    if len(raw) > MAX_JWT:
+        raise ValueError("Witness token exceeds limit")
+    try:
+        assertion = raw.decode("ascii").strip()
+        parts = assertion.split(".")
+        if len(parts) != 3 or any(not re.fullmatch(r"[A-Za-z0-9_-]+", p) for p in parts):
+            raise ValueError
+        header, claims = (json.loads(base64.urlsafe_b64decode(p + "=" * (-len(p) % 4)))
+                          for p in parts[:2])
+        now = wall_clock()
+        iat, exp = claims.get("iat"), claims.get("exp")
+        if (header.get("alg") != "RS256" or claims.get("iss") != NF_ISSUER
+                or claims.get("aud") != NF_AUDIENCE or claims.get("sub") != NF_SUBJECT
+                or type(iat) is not int or type(exp) is not int
+                or not 0 < exp - iat <= NF_LIFETIME or iat > now + 30 or exp <= now
+                or ("nbf" in claims and (type(claims["nbf"]) is not int or claims["nbf"] > now))):
+            raise ValueError
+    except (AttributeError, TypeError, UnicodeError, ValueError, OverflowError):
+        raise ValueError("Witness token is malformed, expired or outside fixed trust") from None
+    return assertion
+
+
 class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         return None
@@ -74,14 +138,30 @@ def _oidc_url(value):
     return value
 
 
-def fetch(*, environ=None, clock=monotonic):
+def fetch(*, environ=None, clock=monotonic, wall_clock=time):
     """One short-lived OIDC -> STS -> service-audience ID token -> fresh GET."""
+    return _federate(environ, clock, wall_clock, SERVICE, BUDGET, False)
+
+
+def diagnostic_token(actor, audience, seconds, *, environ=None):
+    """Keyless, short-lived private test invocations only. Never select main."""
     env = os.environ if environ is None else environ
-    profile = identity_profile(env)
+    expected = {"actions": (PROVIDER, INVOKER), "northflank": (NF_PROVIDER, NF_INVOKER)}
+    if (actor not in expected or selected_profile(env) != expected[actor]
+            or not isinstance(audience, str) or not re.fullmatch(
+                r"https://sam-apex-rc2-[a-f0-9]{12}-796339105798[.]us-central1[.]run[.]app", audience)
+            or not 0 < seconds <= 30):
+        raise ValueError("Isolated witness profile held")
+    return _federate(env, monotonic, time, audience, min(seconds, BUDGET), True)
+
+
+def _federate(environ, clock, wall_clock, audience, budget, token_only):
+    env = os.environ if environ is None else environ
+    profile = selected_profile(env)
     if profile is None:
         raise ValueError("Witness identity context not allowed")
     provider, invoker = profile
-    deadline = clock() + BUDGET
+    deadline = clock() + budget
     opener = urllib.request.build_opener(NoRedirect())
 
     def call(url, *, token=None, body=None):
@@ -107,10 +187,13 @@ def fetch(*, environ=None, clock=monotonic):
             raise ValueError("Invalid witness response")
         return value
 
-    url = _oidc_url(env[OIDC_ENV[0]])
-    query = urlencode({"audience": "https://iam.googleapis.com/" + provider})
-    oidc = call(url + ("&" if "?" in url else "?") + query,
-                token=env[OIDC_ENV[1]])["value"]
+    if provider == NF_PROVIDER:
+        oidc = _northflank_assertion(env[NF_TOKEN_FILE], wall_clock=wall_clock)
+    else:
+        url = _oidc_url(env[OIDC_ENV[0]])
+        query = urlencode({"audience": "https://iam.googleapis.com/" + provider})
+        oidc = call(url + ("&" if "?" in url else "?") + query,
+                    token=env[OIDC_ENV[1]])["value"]
     access = call("https://sts.googleapis.com/v1/token", body={
         "audience": "//iam.googleapis.com/" + provider,
         "grantType": "urn:ietf:params:oauth:grant-type:token-exchange",
@@ -121,8 +204,10 @@ def fetch(*, environ=None, clock=monotonic):
     del oidc
     identity = call("https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/"
                     + quote(invoker, safe="@.") + ":generateIdToken",
-                    token=access, body={"audience": SERVICE, "includeEmail": True})["token"]
+                    token=access, body={"audience": audience, "includeEmail": True})["token"]
     del access
+    if token_only:
+        return identity
     return call(SERVICE + "/probe", token=identity)
 
 
@@ -195,8 +280,7 @@ class ParallelWitness:
 
 
 def enabled():
-    return (os.getenv(ENABLE) == "true" and all(os.getenv(key) for key in OIDC_ENV)
-            and identity_profile(os.environ) is not None)
+    return os.getenv(ENABLE) == "true" and selected_profile(os.environ) is not None
 
 
 def start_if_enabled():

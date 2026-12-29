@@ -101,7 +101,7 @@ function Invoke-RestMethod {
     [void]$script:State.Calls.Add([pscustomobject]@{ Method = $Method; Path = $path })
     switch ("$Method $path") {
         'GET domains/sevenangelsmassage.com/' {
-            return [pscustomobject]@{ name = 'sevenangelsmassage.com'; minimum_ttl = 900 }
+            return [pscustomobject]@{ name = 'sevenangelsmassage.com'; minimum_ttl = 60 }
         }
         'POST auth/tokens/' {
             Assert-True ($script:State.Variables[$script:ModeVariable] -ceq $script:SafeMode) 'The non-writing mode must be set before minting.'
